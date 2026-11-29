@@ -328,11 +328,12 @@ export class GoveePresetLightingAdapter implements LightingAdapter {
     } catch (error) {
       if (!current()) return;
       // A partial mask failure must not leave an accidentally illuminated second zone.
-      await this.ordinary.dispatch({
-        id: `${command.id}-govee-failed-off`,
-        target: command.target,
-        values: { power: false },
-      });
+      if (!intent?.keepLitOnFailure)
+        await this.ordinary.dispatch({
+          id: `${command.id}-govee-failed-off`,
+          target: command.target,
+          values: { power: false },
+        });
       throw error;
     }
   }

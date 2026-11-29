@@ -769,6 +769,13 @@ const FileConfigSchema = z
         message: 'Window light must be mapped in homeAssistant.entities',
       });
     }
+    for (const target of config.windowLighting?.seasonal?.switches ?? [])
+      if (!(target in config.homeAssistant.switches))
+        context.addIssue({
+          code: 'custom',
+          path: ['windowLighting', 'seasonal', 'switches'],
+          message: 'Seasonal switches must be mapped in homeAssistant.switches',
+        });
     if (
       config.windowLighting &&
       config.windowLighting.target in config.homeAssistant.wledCct

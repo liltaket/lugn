@@ -695,3 +695,28 @@ it('sends only changed toggles for a lit fixture with a known mask', async () =>
     { ...base, zones: { main: true, ring: true }, ...white },
   ]);
 });
+it.each([
+  ['switches a failed preset off', undefined, 1],
+  ['leaves a failed seasonal effect lit', true as const, 0],
+])('%s', async (_name, keepLitOnFailure, offs) => {
+  const f = fixture();
+  f.client.apply = async () => {
+    throw new Error('delivery failed');
+  };
+  await expect(
+    f.adapter.dispatch({
+      id: 'c1',
+      target,
+      values: { power: true, brightness: 25 },
+      isCurrent: () => true,
+      govee: {
+        controlId: 'g1',
+        effect: 'Aurora',
+        ...(keepLitOnFailure ? { keepLitOnFailure } : {}),
+      },
+    }),
+  ).rejects.toThrow('delivery failed');
+  expect(f.writes.filter((write) => write.values.power === false)).toHaveLength(
+    offs,
+  );
+});
