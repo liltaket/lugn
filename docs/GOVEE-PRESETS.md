@@ -297,3 +297,8 @@ home permission revokes pending steps before OFF; dusk/new permission can resume
 the saved mode at its first effect. The window mode survives room continuity
 expiry, and restart restores it only after the window policy permits ON.
 Other fixtures still wait for ordinary entry permission.
+
+A [seasonal window loop](LIGHTING.md#season-christmas-loop-and-decorations)
+replaces the preset's window mode during its dates. Unlike an ordinary preset, a
+failed seasonal effect does not switch the lamp off; the engine requests it
+again.

@@ -446,6 +446,73 @@ Existing RGB and white scene modes apply; simultaneous
 independent RGB and white channels are not provided. Restart after changing
 configuration. Dedicated WLED CCT mappings cannot be used as window lights.
 
+### Brighter at dusk
+
+`twilight` makes the window brighter while the sky is still light, where a dim
+lamp disappears, and lets it fall back to `brightness` in darkness:
+
+```json
+"windowLighting": {
+  "target": "lighting.window_strip",
+  "presenceMode": "always",
+  "brightness": 40,
+  "maxSunElevation": 6,
+  "twilight": { "brightness": 90, "brightElevation": 0, "darkElevation": -8 }
+}
+```
+
+At or above `brightElevation` the lamp uses `twilight.brightness`, at or below
+`darkElevation` it uses `brightness`, and between them it moves linearly in
+steps of 5. A brightness set by hand wins until the next scene. A running Govee
+effect rotation receives the new level together with its next step.
+
+### Season: Christmas loop and decorations
+
+`seasonal` adds a yearly period in which the window runs a Govee app-effect loop
+and on/off decorations follow the same schedule:
+
+```json
+"homeAssistant": { "switches": { "switch.window_candles": "switch.smart_plug" } },
+"windowLighting": {
+  "target": "lighting.window_strip",
+  "seasonal": {
+    "from": "11-20",
+    "to": "01-13",
+    "intervalSeconds": 60,
+    "effects": ["Christmas · B", "Snow flake · B", "Christmas · A", "Winter"],
+    "switches": ["switch.window_candles"]
+  }
+}
+```
+
+Dates are `MM-DD` in Europe/Stockholm, both inclusive, and may wrap the new year.
+Effect names come from the lamp's own catalog through the
+[Govee preset companion](GOVEE-PRESETS.md); names it does not offer are skipped,
+and with fewer than two the window behaves as an ordinary window light.
+
+While the season is active and the window is permitted to light:
+
+- the loop replaces the scene's colour or effect in **every** scene, including
+  Dynamisk, and the clock picks the effect it starts on;
+- Helt släckt, sleep, daylight, presence rules, switching the lamp off by hand
+  and external effect control still win;
+- a colour chosen by hand replaces the loop until a scene is selected;
+  brightness chosen by hand keeps the loop running at that level;
+- colour temperature changes made through other lamps do not reach the window;
+- a failed effect leaves the lamp lit and is requested again after one minute,
+  backing off to ten minutes while it keeps failing.
+
+The season is never saved with the lighting intent. When it ends the window
+returns to the scene's own colour or animation.
+
+Seasonal `switches` must be mapped in `homeAssistant.switches`. They are on
+whenever the daylight, scene and presence rules above permit light; switching
+the window lamp itself off does not affect them. Each change is repeated until
+the switch reports it. A hand toggle after that stands until the next change,
+although a Lugn restart applies the schedule again. A switch that was
+unreachable is set when it returns. At the end of the season Lugn sends one OFF
+and then leaves the switch alone, so the plug can be used for something else.
+
 ## Govee app effects
 
 The optional [local Govee effect companion](GOVEE-EFFECTS.md) adds Home Assistant

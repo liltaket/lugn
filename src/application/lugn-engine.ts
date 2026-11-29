@@ -105,6 +105,8 @@ import { synchronizeSceneColorTemperature } from './dashboard-scenes.js';
 
 import {
   WindowLightingSchema,
+  seasonActive,
+  windowBrightnessAt,
   type WindowLighting,
 } from '../core/window-lighting.js';
 
@@ -214,12 +216,26 @@ const prelightRestoreReason =
 const prelightHandoffGraceMs = 1_000;
 // An OFF after the normal window still leaves time for the sensor's ENTRY.
 const prelightPreviewOffGraceMs = 2_000;
+// A failed seasonal loop is requested again, backing off while it keeps failing.
+const seasonRetryMs = 60_000;
+const maxSeasonRetryMs = 600_000;
 
 const runtimeHistoryLimit = 256;
 
 export class LugnEngine {
   private readonly windowLighting: WindowLighting | undefined;
   private sunElevation: number | undefined;
+  /** Govee intents the season owns; scene and manual intents are never listed. */
+  private readonly seasonalIntents = new WeakMap<
+    object,
+    { failedAt?: number }
+  >();
+  private seasonFailures = 0;
+  /** What the window schedule last asked of each seasonal switch. */
+  private readonly seasonSwitches = new Map<
+    string,
+    { state: boolean; settled: boolean; attempts: number; attemptedAt: number }
+  >();
 
   async handleSunElevation(elevation: number | null): Promise<void> {
     // Brief HA outages retain the last known daylight state. At startup no
@@ -242,6 +258,8 @@ export class LugnEngine {
   private applyWindowLightingPolicy(): boolean {
     const settings = this.windowLighting;
     if (!settings) return false;
+    // Before the lamp's own hand-off: the decorations are separate fixtures.
+    this.followWindowSchedule();
     const device = this.requireDevice(settings.target);
     if (device.externalControl) return false;
     const scene = this.activeSceneDefinition ?? this.defaultSceneOnOccupancy;
@@ -254,6 +272,27 @@ export class LugnEngine {
         device.effectiveDesired = { ...values };
       }
     }
+    const power =
+      this.windowSchedulePermits() &&
+      !this.holds.blocks('lighting.activation', settings.target) &&
+      !(
+        device.ownership.brightness?.kind === 'override' &&
+        device.effectiveDesired.brightness === 0
+      );
+    const brightness =
+      device.ownership.brightness?.kind === 'override'
+        ? (device.effectiveDesired.brightness ?? this.windowBrightness())
+        : this.windowBrightness();
+    const changed =
+      device.effectiveDesired.power !== power ||
+      device.effectiveDesired.brightness !== brightness;
+    // Daylight/home/OFF policy owns power even while an app effect owns color.
+    // Revoke queued steps synchronously and let the pending mode resume at dusk.
+    if (device.govee && device.effectiveDesired.power !== power)
+      this.invalidateLightingTarget(settings.target);
+    device.effectiveDesired.power = power;
+    device.effectiveDesired.brightness = brightness;
+    const seasonChanged = this.applyWindowSeason(settings.target, power);
     if (
       !device.govee &&
       device.effectiveDesired.rgb === undefined &&
@@ -269,40 +308,163 @@ export class LugnEngine {
         device.effectiveDesired.colorTemperature =
           colour?.colorTemperature ?? 2700;
     }
-    const presenceAllows =
-      settings.presenceMode === 'always' ||
-      (settings.presenceMode === 'home'
-        ? this.state.presence.home.state !== 'away'
-        : this.lastConfirmedPresence === 'occupied');
-    const power =
+    return changed || seasonChanged;
+  }
+
+  /** Scene, daylight and presence: everything not specific to one fixture. */
+  private windowSchedulePermits(): boolean {
+    const settings = this.windowLighting!;
+    return (
       !this.hasExplicitAllLightsOffScene() &&
       this.state.lighting.currentScene !== 'scene.all_off' &&
       this.state.lighting.currentScene !== 'scene.sleep' &&
-      !this.holds.blocks('lighting.activation', settings.target) &&
-      !(
-        device.ownership.brightness?.kind === 'override' &&
-        device.effectiveDesired.brightness === 0
-      ) &&
       this.sunElevation !== undefined &&
       this.sunElevation <= settings.maxSunElevation &&
-      presenceAllows;
-    const brightness =
-      device.ownership.brightness?.kind === 'override'
-        ? (device.effectiveDesired.brightness ?? settings.brightness)
-        : settings.brightness;
-    const changed =
-      device.effectiveDesired.power !== power ||
-      device.effectiveDesired.brightness !== brightness;
-    // Daylight/home/OFF policy owns power even while an app effect owns color.
-    // Revoke queued steps synchronously and let the pending mode resume at dusk.
-    if (device.govee && device.effectiveDesired.power !== power)
-      this.invalidateLightingTarget(settings.target);
-    device.effectiveDesired.power = power;
-    device.effectiveDesired.brightness = brightness;
-    return changed;
+      (settings.presenceMode === 'always' ||
+        (settings.presenceMode === 'home'
+          ? this.state.presence.home.state !== 'away'
+          : this.lastConfirmedPresence === 'occupied'))
+    );
+  }
+
+  /**
+   * Seasonal switches take each change of the window schedule. A change is
+   * repeated until the switch reports it; after that a hand toggle stands until
+   * the next change. Outside the season the switches are left alone, apart from
+   * the one OFF that ends it.
+   */
+  private followWindowSchedule(): void {
+    const season = this.windowLighting?.seasonal;
+    if (!season || this.disposed || this.sunElevation === undefined) return;
+    const now = this.clock.now();
+    const inSeason = seasonActive(season, now);
+    const state = inSeason && this.windowSchedulePermits();
+    for (const target of season.switches) {
+      let scheduled = this.seasonSwitches.get(target);
+      if (!inSeason && !scheduled) continue;
+      const device = this.requireSwitch(target);
+      if (!scheduled || scheduled.state !== state) {
+        scheduled = { state, settled: false, attempts: 0, attemptedAt: 0 };
+        this.seasonSwitches.set(target, scheduled);
+      }
+      // A switch that dropped out may come back in either position, so it is
+      // asked again on return.
+      if (device.observedAt !== null && device.observed === null) {
+        scheduled.settled = false;
+        scheduled.attempts = 0;
+        if (!inSeason) this.seasonSwitches.delete(target);
+        continue;
+      }
+      if (device.observed === state) scheduled.settled = true;
+      if (scheduled.settled) {
+        if (!inSeason) this.seasonSwitches.delete(target);
+        continue;
+      }
+      const delay = Math.min(
+        seasonRetryMs * 2 ** (scheduled.attempts - 1),
+        maxSeasonRetryMs,
+      );
+      if (scheduled.attempts > 0 && now - scheduled.attemptedAt < delay)
+        continue;
+      scheduled.attempts += 1;
+      scheduled.attemptedAt = now;
+      void this.setSwitch(target, state, {
+        actor: systemActor,
+        source: 'window_season',
+        reason: 'Window schedule',
+      }).catch(() => undefined);
+    }
+  }
+
+  private windowBrightness(): number {
+    return windowBrightnessAt(this.windowLighting!, this.sunElevation);
+  }
+
+  private isSeasonal(target: string): boolean {
+    const govee = this.state.lighting.devices[target]?.govee;
+    return govee !== undefined && this.seasonalIntents.has(govee);
+  }
+
+  /**
+   * In season the window shows the effect loop in every scene that lights it.
+   * Daylight, off intent, external control and a hand-picked colour still win.
+   */
+  private applyWindowSeason(target: string, power: boolean): boolean {
+    const season = this.windowLighting?.seasonal;
+    if (!season) return false;
+    const device = this.requireDevice(target);
+    const current = device.govee && this.seasonalIntents.get(device.govee);
+    const available = this.adapter.goveeCapabilities?.[target]?.effects ?? [];
+    const effects = season.effects.filter((name) => available.includes(name));
+    const wanted =
+      power &&
+      effects.length >= 2 &&
+      device.ownership.rgb?.kind !== 'override' &&
+      device.ownership.colorTemperature?.kind !== 'override' &&
+      seasonActive(season, this.clock.now());
+    if (!wanted) {
+      if (!current) return false;
+      this.invalidateLightingTarget(target);
+      const intent = this.activeSceneDefinition?.govee?.[target];
+      this.setGoveeIntent(target, intent);
+      if (!intent) {
+        const scene = this.sceneColour(device);
+        Object.assign(device.effectiveDesired, scene.values);
+        Object.assign(device.ownership, scene.ownership);
+      }
+      return true;
+    }
+    const now = this.clock.now();
+    if (current) {
+      if (device.govee!.status !== 'failed') return false;
+      current.failedAt ??= now;
+      const delay = Math.min(
+        seasonRetryMs * 2 ** this.seasonFailures,
+        maxSeasonRetryMs,
+      );
+      if (now - current.failedAt < delay) return false;
+      this.seasonFailures += 1;
+    }
+    this.invalidateLightingTarget(target);
+    // The clock picks the first effect, so a new scene or a restart does not
+    // always begin the loop from the same one.
+    const first =
+      Math.floor(now / (season.intervalSeconds * 1000)) % effects.length;
+    this.setGoveeIntent(target, {
+      rotation: {
+        effects: [...effects.slice(first), ...effects.slice(0, first)],
+        intervalSeconds: season.intervalSeconds,
+      },
+    });
+    this.seasonalIntents.set(device.govee!, {});
+    delete device.effectiveDesired.rgb;
+    delete device.effectiveDesired.colorTemperature;
+    delete device.ownership.rgb;
+    delete device.ownership.colorTemperature;
+    return true;
+  }
+
+  /** The active scene's own colour for a lamp, as scene-owned intent. */
+  private sceneColour(device: DeviceRuntime): {
+    values: LightingValues;
+    ownership: DeviceRuntime['ownership'];
+  } {
+    const { rgb, colorTemperature } = device.baselineDesired;
+    const owner = {
+      kind: 'scene' as const,
+      revision: this.state.lighting.sceneRevision,
+    };
+    if (rgb) return { values: { rgb }, ownership: { rgb: owner } };
+    return colorTemperature === undefined
+      ? { values: {}, ownership: {} }
+      : {
+          values: { colorTemperature },
+          ownership: { colorTemperature: owner },
+        };
   }
 
   private async reconcileWindowLighting(force = false): Promise<void> {
+    this.followWindowSchedule();
     if (
       !this.windowLighting ||
       this.requireDevice(this.windowLighting.target).externalControl
@@ -312,8 +474,15 @@ export class LugnEngine {
     if (guard && !guard())
       this.lightingExecutionGuards.delete(this.windowLighting.target);
     const changed = this.applyWindowLightingPolicy();
-    if (!changed && !force) return;
     const target = this.windowLighting.target;
+    // A new mode can find the previous step still in flight; it has no
+    // generation yet and is requested on the next pass.
+    const { govee, effectiveDesired } = this.requireDevice(target);
+    const unsent =
+      govee?.status === 'pending' &&
+      !govee.controlId &&
+      effectiveDesired.power === true;
+    if (!changed && !force && !unsent) return;
     this.ledger.supersedePending('Window lighting conditions changed', target);
     this.startConvergenceAttempt(this.state.lighting.sceneRevision, target);
     this.publish(['lighting', 'commands']);
@@ -448,15 +617,32 @@ export class LugnEngine {
         (govee.intent.zones && !capability.zones)
       )
         throw new Error('Govee rotation capability unavailable');
+      // A running effect is not reconciled, so the window's daylight
+      // brightness travels with the next step.
+      const device = this.requireDevice(target);
+      const brightness = device.effectiveDesired.brightness;
+      const dim =
+        target === this.windowLighting?.target &&
+        brightness !== undefined &&
+        device.observed.power === true &&
+        !lightingFeedbackMatches(
+          'brightness',
+          brightness,
+          device.observed.brightness,
+        );
       await this.adapter.dispatch({
         id,
         target,
-        values: {},
-        goveeOnly: true,
+        ...(dim
+          ? { values: { power: true, brightness } }
+          : { values: {}, goveeOnly: true as const }),
         isCurrent: current,
         govee: {
           effect,
           ...(govee.intent.zones ? { zones: govee.intent.zones } : {}),
+          ...(this.seasonalIntents.has(govee)
+            ? { keepLitOnFailure: true as const }
+            : {}),
           controlId,
         },
       });
@@ -470,6 +656,7 @@ export class LugnEngine {
       if (current()) {
         govee.status = 'sent';
         sent = true;
+        if (this.seasonalIntents.has(govee)) this.seasonFailures = 0;
         this.addDiagnostic(
           'lighting.govee_sent',
           `Govee rotation step sent for ${target}; scene feedback unavailable`,
@@ -804,6 +991,9 @@ export class LugnEngine {
           `Window light is not a configured device: ${this.windowLighting.target}`,
         );
       this.enforcedLightingTargets.add(this.windowLighting.target);
+      for (const id of this.windowLighting.seasonal?.switches ?? [])
+        if (!options.switchDeviceIds?.includes(id))
+          throw new Error(`Seasonal switch is not a configured device: ${id}`);
     }
     const controlModes = LightingControlModesSchema.parse(
       options.lightingControlModes ?? {},
@@ -1713,19 +1903,30 @@ export class LugnEngine {
       sceneRevision: this.state.lighting.sceneRevision,
       continuityExpiresAt: this.state.presence.continuityExpiresAt,
       devices: Object.fromEntries(
-        Object.entries(this.state.lighting.devices).map(([id, device]) => [
-          id,
-          {
-            govee: device.govee?.intent ?? null,
-            baselineDesired: device.baselineDesired,
-            effectiveDesired:
-              this.externalLightingIntent.get(id)?.effectiveDesired ??
-              device.effectiveDesired,
-            ownership:
-              this.externalLightingIntent.get(id)?.ownership ??
-              device.ownership,
-          },
-        ]),
+        Object.entries(this.state.lighting.devices).map(([id, device]) => {
+          const external = this.externalLightingIntent.get(id);
+          // The season is never saved: a restart after it ends must find the
+          // scene's own intent.
+          const seasonal = this.isSeasonal(id);
+          const sceneIntent = this.activeSceneDefinition?.govee?.[id];
+          const scene =
+            seasonal && !sceneIntent ? this.sceneColour(device) : undefined;
+          return [
+            id,
+            {
+              govee: (seasonal ? sceneIntent : device.govee?.intent) ?? null,
+              baselineDesired: device.baselineDesired,
+              effectiveDesired: {
+                ...(external?.effectiveDesired ?? device.effectiveDesired),
+                ...scene?.values,
+              },
+              ownership: {
+                ...(external?.ownership ?? device.ownership),
+                ...scene?.ownership,
+              },
+            },
+          ];
+        }),
       ),
     });
   }
@@ -2578,6 +2779,7 @@ export class LugnEngine {
     this.restoreExternalLightingIntent(target);
     if (
       targetDevice.govee &&
+      !this.isSeasonal(target) &&
       values.power !== false &&
       values.rgb === undefined &&
       values.colorTemperature === undefined
@@ -2623,6 +2825,7 @@ export class LugnEngine {
                     this.requireDevice(sceneTarget).effectiveDesired.power ===
                       true)) &&
                 !this.requireDevice(sceneTarget).externalControl &&
+                (sceneTarget === target || !this.isSeasonal(sceneTarget)) &&
                 (sceneValues.colorTemperature !== undefined ||
                   (sceneTarget === this.windowLighting?.target &&
                     this.requireDevice(sceneTarget).effectiveDesired
@@ -2701,8 +2904,7 @@ export class LugnEngine {
       deviceBeforeUpdate.effectiveDesired.brightness === 0
     ) {
       delete deviceBeforeUpdate.ownership.brightness;
-      deviceBeforeUpdate.effectiveDesired.brightness =
-        this.windowLighting.brightness;
+      deviceBeforeUpdate.effectiveDesired.brightness = this.windowBrightness();
     }
     if (
       values.power === true &&
@@ -3846,6 +4048,9 @@ export class LugnEngine {
       );
     }
     this.publish(['switches', 'diagnostics']);
+    // Settle at once, so a hand toggle right after confirmation is respected.
+    if (this.seasonSwitches.has(observation.target))
+      this.followWindowSchedule();
   }
 
   private schedulePrelightDeadline(at: number): void {
@@ -4072,7 +4277,7 @@ export class LugnEngine {
         const device = this.requireDevice(target);
         delete device.ownership.power;
         delete device.ownership.brightness;
-        device.effectiveDesired.brightness = this.windowLighting.brightness;
+        device.effectiveDesired.brightness = this.windowBrightness();
       }
       if (scene.id === 'scene.all_off' || scene.id === 'scene.sleep')
         for (const [target, values] of Object.entries(scene.lighting))
@@ -4398,6 +4603,9 @@ export class LugnEngine {
                   // A static zone mask may sit on a stale vendor scene/ring color.
                   ...(freshZoneStatic ? { staticColor: freshZoneStatic } : {}),
                   ...(goveeStageZones ? { stageZones: true as const } : {}),
+                  ...(this.seasonalIntents.has(govee)
+                    ? { keepLitOnFailure: true as const }
+                    : {}),
                   ...(govee.intent.zones && knownZones
                     ? { knownZones: { ...knownZones } }
                     : {}),
@@ -4422,6 +4630,7 @@ export class LugnEngine {
               this.requireDevice(target).govee === govee
             ) {
               govee.status = 'sent';
+              if (this.seasonalIntents.has(govee)) this.seasonFailures = 0;
               this.goveeTransitionTargets.delete(target);
               this.addDiagnostic(
                 'lighting.govee_sent',
@@ -5610,6 +5819,9 @@ export class LugnEngine {
     this.lightingEnforcementTimer = this.clock.setTimeout(() => {
       this.lightingEnforcementTimer = undefined;
       this.scheduleLightingEnforcement();
+      // A season can start, end or need a retry without any sun or room event.
+      if (this.windowLighting?.seasonal && !this.prelightActive)
+        void this.reconcileWindowLighting();
       void this.enforceLighting();
     }, lightingEnforcementIntervalMs);
   }

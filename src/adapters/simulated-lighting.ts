@@ -30,6 +30,8 @@ export type LightingCommand = {
     staticColor?: GoveeStaticColor;
     /** Fixture reported OFF: light it dimly and mask it before the baseline. */
     stageZones?: true;
+    /** A failed effect leaves the lamp lit; the engine asks for it again. */
+    keepLitOnFailure?: true;
     /** Mask Lugn last delivered, kept by the fixture through OFF/ON; only changed toggles are sent. */
     knownZones?: { main: boolean; ring: boolean };
   };
