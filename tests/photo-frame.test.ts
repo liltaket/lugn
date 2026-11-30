@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
@@ -543,6 +543,76 @@ describe('processing and places', () => {
     );
     expect(place(55.52987, 13.3773)).toBe('Svedala');
     expect(place(0, -30)).toBeNull();
+  });
+  it('finds what reading the whole list would find, also at the edges', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'lugn-places-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'places.tsv');
+    // A fixed spread: ordinary places, both sides of the date line, the poles,
+    // cell borders and two places in the same spot.
+    const rows: Array<[string, number, number]> = [
+      ['first twin', 10, 10],
+      ['second twin', 10, 10],
+    ];
+    let seed = 1;
+    const random = () => (seed = (seed * 48_271) % 2_147_483_647) / 2 ** 31;
+    const centres = [
+      [59.5, 18],
+      [0, 0],
+      [-0.5, -0.5],
+      [10, 179.9],
+      [10, -179.9],
+      [89.9, 40],
+      [-89.9, -40],
+    ] as const;
+    for (const [lat, lon] of centres)
+      for (let i = 0; i < 120; i += 1)
+        rows.push([
+          `p${rows.length}`,
+          Math.max(-90, Math.min(90, lat + (random() - 0.5) * 2)),
+          Math.max(-180, Math.min(180, lon + (random() - 0.5) * 3)),
+        ]);
+    await writeFile(
+      file,
+      rows.map((row) => `${row.join('\t')}\tSE`).join('\n'),
+    );
+    const place = loadPlaceLookup(file);
+    const everyRow = (latitude: number, longitude: number) => {
+      const scale = Math.cos((latitude * Math.PI) / 180);
+      let best: string | null = null;
+      let bestDistance = 30;
+      for (const [name, lat, lon] of rows) {
+        const distance = Math.hypot(
+          (lon - longitude) * 111.32 * scale,
+          (lat - latitude) * 111.32,
+        );
+        if (distance < bestDistance) [best, bestDistance] = [name, distance];
+      }
+      return best;
+    };
+    let found = 0;
+    for (const [lat, lon] of centres)
+      for (let i = 0; i < 300; i += 1) {
+        const at = [
+          Math.max(-90, Math.min(90, lat + (random() - 0.5) * 3)),
+          Math.max(-180, Math.min(180, lon + (random() - 0.5) * 4)),
+        ] as const;
+        const expected = everyRow(...at);
+        if (expected) found += 1;
+        expect(place(...at), at.join(', ')).toBe(expected);
+      }
+    expect(found).toBeGreaterThan(500);
+    expect(place(10, 10)).toBe('first twin');
+    expect(place(90, 0)).toBe(everyRow(90, 0));
+  });
+  it('looks up a whole album of places without holding Lugn up', () => {
+    const place = loadPlaceLookup(
+      new URL('../data/places.tsv', import.meta.url).pathname,
+    );
+    const started = performance.now();
+    for (let i = 0; i < 1000; i += 1) place(59.33 + i / 10_000, 18.06);
+    // Reading the whole list takes seconds here, and tens of seconds on a Pi.
+    expect(performance.now() - started).toBeLessThan(750);
   });
 });
 
