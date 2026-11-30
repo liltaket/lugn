@@ -149,6 +149,7 @@ function dashboard(hash = '', themed = false) {
   const windowListeners = new Map<string, Listener>();
   const calls: { url: string; body: Record<string, unknown> }[] = [];
   const streams: Stream[] = [];
+  const reports: Record<string, unknown>[] = [];
   const scripts: Array<Element & { src?: string }> = [];
   const pager = new Element();
   class Stream {
@@ -200,6 +201,10 @@ function dashboard(hash = '', themed = false) {
       url: string,
       options: { method: string; body?: string; signal?: AbortSignal },
     ) => {
+      if (url.endsWith('display-api/probe')) {
+        reports.push(JSON.parse(options.body!).data);
+        return { ok: true, status: 202, json: async () => ({}) };
+      }
       if (options.method === 'POST') {
         calls.push({ url, body: JSON.parse(options.body!) });
         let onAbort = () => {};
@@ -233,6 +238,7 @@ function dashboard(hash = '', themed = false) {
     context,
     calls,
     streams,
+    reports,
     scripts,
     pager,
     windowListeners,
@@ -268,6 +274,13 @@ function dashboard(hash = '', themed = false) {
     stateGets: () => stateGets,
     dispose: () => windowListeners.get('pagehide')?.(),
   };
+}
+/** Lugn stops answering and the stream breaks after a long silence. */
+async function loseLugn(target: ReturnType<typeof dashboard>) {
+  target.setOffline(true);
+  vi.setSystemTime(Date.now() + 20_000);
+  target.streams.at(-1)!.onerror?.();
+  await settle();
 }
 function actions(element: Element): Element[] {
   return element.children.flatMap((item) =>
@@ -535,9 +548,7 @@ describe('Hub optional Lugn 2 presentation', () => {
     const data = ui.payload();
     data.role = 'desk';
     ui.render(data);
-    ui.setOffline(true);
-    ui.streams[0]!.onerror?.();
-    await settle();
+    await loseLugn(ui);
     expect(ui.get('#connection-notice').dataset['state']).toBe('offline');
     expect(
       actions(ui.get('#context-actions')).every((button) => button.disabled),
@@ -555,6 +566,67 @@ describe('Hub optional Lugn 2 presentation', () => {
       actions(ui.get('#context-actions')).every((button) => !button.disabled),
     ).toBe(true);
     expect(ui.calls).toEqual([]);
+  });
+  it('rides out a short interruption without calling the connection lost', async () => {
+    const data = ui.payload();
+    const notice = () => ui.get('#connection-notice').dataset['state'];
+    ui.render(data);
+    ui.setOffline(true);
+    ui.streams[0]!.onerror?.();
+    await settle();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(notice()).toBe('connected');
+    expect(
+      actions(ui.get('#context-actions')).every((button) => !button.disabled),
+    ).toBe(true);
+    ui.setOffline(false);
+    ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 2 });
+    await settle();
+    expect(ui.reports).toEqual([
+      expect.objectContaining({
+        cause: 'error',
+        shown: false,
+        readError: 'simulated offline',
+      }),
+    ]);
+  });
+  it('shows a lost connection once nothing fresh has arrived for a while, and reports it', async () => {
+    const data = ui.payload();
+    const notice = () => ui.get('#connection-notice').dataset['state'];
+    ui.render(data);
+    ui.setOffline(true);
+    ui.streams[0]!.onerror?.();
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(notice()).toBe('connected');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(notice()).toBe('offline');
+    ui.setOffline(false);
+    ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 2 });
+    await settle();
+    expect(notice()).toBe('connected');
+    expect(ui.reports).toHaveLength(1);
+    expect(ui.reports[0]).toMatchObject({ cause: 'error', shown: true });
+    expect(ui.reports[0]!['lostMs']).toBeGreaterThanOrEqual(22_000);
+    // The next message has nothing left to report.
+    ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 3 });
+    await settle();
+    expect(ui.reports).toHaveLength(1);
+  });
+  it('does not call the page stale for the time it spent hidden', async () => {
+    const data = ui.payload();
+    const document = runInContext('document', ui.context) as {
+      visibilityState: string;
+    };
+    ui.render(data);
+    document.visibilityState = 'hidden';
+    ui.documentListeners.get('visibilitychange')?.();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(ui.get('#connection-notice').dataset['state']).toBe('connected');
+    document.visibilityState = 'visible';
+    ui.documentListeners.get('visibilitychange')?.();
+    // The clock ticks before the first answer is back.
+    runInContext('setClock()', ui.context);
+    expect(ui.get('#connection-notice').dataset['state']).toBe('connected');
   });
   it('does not redraw for a stream message that only moves its counters', async () => {
     const data = ui.payload();
@@ -1073,9 +1145,7 @@ describe('Hub lighting pictograms', () => {
     ui.render(data);
     expect(button.dataset['state']).toBe('confirmed');
     expect(button.getAttribute('aria-label')).toContain('Bekräftat');
-    ui.setOffline(true);
-    ui.streams[0]!.onerror?.();
-    await settle();
+    await loseLugn(ui);
     expect(button.dataset['state']).toBe('offline');
     expect(button.disabled).toBe(true);
     expect(button.getAttribute('aria-label')).toContain('Frånkopplad');
@@ -1624,9 +1694,7 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
     const data = withBedtime();
     ui.get('#bedtime-night').click();
     ui.get('#bedtime-time').value = '09:15';
-    ui.setOffline(true);
-    ui.streams[0]!.onerror?.();
-    await settle();
+    await loseLugn(ui);
     expect(ui.get('#bedtime-confirm').disabled).toBe(true);
     expect(ui.get('#bedtime-night').disabled).toBe(true);
     expect(ui.get('#scene-off').disabled).toBe(true);

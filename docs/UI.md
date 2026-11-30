@@ -27,6 +27,17 @@ every two seconds and reconnect backoff from one to thirty seconds. Displays
 without EventSource keep polling. Healthy streams retain a fifteen-second
 verification poll; hidden pages close the stream and visible pages reconnect.
 
+While a stream message is still on its way to a slow Hub, Lugn queues nothing
+more on that stream; the newest snapshot follows once it has drained. A stream
+that drains nothing for fifteen seconds is closed, and Lugn logs each stream it
+loses as `display stream closed` with whether the Hub left, it stalled or it
+failed. A Hub shows the lost-connection notice and disables its controls only
+when a read fails with nothing fresh for twenty seconds, when nothing fresh has
+arrived for thirty seconds of visible time, or when Lugn's answer cannot be
+used. Shorter interruptions keep the last picture. Once the stream is back the
+Hub reports the interruption (cause, length, whether the notice showed) as a
+`link` report, which Lugn writes to its log.
+
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
 Reported music volume is labelled `Nu`, or `Senast` when the player or Lugn is
 unavailable. Requested volume is a separate fact in Details. Command acceptance triggers a

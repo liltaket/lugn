@@ -95,6 +95,8 @@ const PROBE_PHASES = [
   'press',
   'done',
   'error',
+  // An interrupted connection to Lugn, reported once it is back.
+  'link',
 ] as const;
 /** Small, shallow JSON: a phase is a few dozen numbers and short strings. */
 function isSmallJson(value: unknown, depth = 0): boolean {
@@ -129,6 +131,9 @@ const DisplayProbeSchema = z
   })
   .strict();
 const PROBE_REPORTS_PER_MINUTE = 30;
+/** A stream that takes nothing for this long is closed; the page gives up on a
+ * silent stream after the same time. */
+const STREAM_STALL_LIMIT_MS = 15_000;
 const DisplaySceneRequestSchema = z
   .object({ sceneId: z.string().min(1).max(128) })
   .strict();
@@ -1411,11 +1416,30 @@ export class LugnDisplayServer {
     // A publish that changes nothing the page shows (only counters and
     // evaluation clocks) is not sent; the heartbeat always is.
     let lastKey: string | undefined;
+    const openedAt = Date.now();
+    let closedBy: 'client' | 'stalled' | 'error' = 'client';
+    // A slow kiosk gets no history: while its last message is still on the way
+    // nothing is queued, and the newest snapshot follows once it has caught up.
+    let stall: NodeJS.Timeout | undefined;
+    let heldHeartbeat = false;
+    const caughtUp = (): void => {
+      clearTimeout(stall);
+      stall = undefined;
+      const heartbeat = heldHeartbeat;
+      heldHeartbeat = false;
+      send(heartbeat);
+    };
     const send = (heartbeat = false): void => {
       if (response.destroyed) return;
-      // A slow kiosk reconnects to a fresh snapshot instead of buffering history.
       if (response.writableNeedDrain) {
-        response.destroy();
+        heldHeartbeat ||= heartbeat;
+        if (!stall) {
+          response.once('drain', caughtUp);
+          stall = setTimeout(() => {
+            closedBy = 'stalled';
+            response.destroy();
+          }, STREAM_STALL_LIMIT_MS);
+        }
         return;
       }
       if (
@@ -1443,6 +1467,7 @@ export class LugnDisplayServer {
         lastKey = key;
         response.write(`id: ${payload.state.revision}\ndata: ${json}\n\n`);
       } catch {
+        closedBy = 'error';
         response.destroy();
       }
     };
@@ -1474,8 +1499,14 @@ export class LugnDisplayServer {
       unsubscribeCamera?.();
       unsubscribePrinter?.();
       clearInterval(heartbeat);
+      clearTimeout(stall);
       if (pendingUpdate) clearImmediate(pendingUpdate);
       this.eventStreams.delete(response);
+      // A server stop closes every stream; only the others are worth a line.
+      if (this.server)
+        console.info(
+          `[lugn] display stream closed hub=${hub.id} by=${closedBy} after=${Math.round((Date.now() - openedAt) / 1000)}s`,
+        );
     });
     // Reconnect always sends current truth, including after a revision history gap.
     send();

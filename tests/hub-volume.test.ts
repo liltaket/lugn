@@ -1680,6 +1680,7 @@ describe('truthful Hub music and presence labels', () => {
       payload.state.music.devices['music.room']!.observed.playback = 'playing';
       ui.streams[0]!.emit(payload);
       const release = ui.holdNextState(503);
+      vi.setSystemTime(Date.now() + 20_000);
       ui.streams[0]!.fail();
       release();
       await microtasks();
