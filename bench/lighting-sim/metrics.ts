@@ -1,4 +1,8 @@
-import type { EventMeasurement, SimulationResult } from './simulation.js';
+import type {
+  CheckpointState,
+  EventMeasurement,
+  SimulationResult,
+} from './simulation.js';
 
 export type Percentiles = {
   n: number;
@@ -118,6 +122,51 @@ export function summarize(
   };
 }
 
+/**
+ * Parses a checkpoint light value. Older result files omit the color part, so
+ * `color` is undefined for them.
+ */
+function parseLightValue(value: string): {
+  state: string;
+  brightness?: string | undefined;
+  colorMode?: string | undefined;
+  color?: string | undefined;
+} {
+  const parts = value.split(':');
+  const state = parts[0] ?? '';
+  if (state !== 'on') return { state };
+  return { state, brightness: parts[1], colorMode: parts[2], color: parts[3] };
+}
+
+/**
+ * Compares two checkpoints. The actual light color is only compared when both
+ * sides have it; older result files predate that field and must not count as
+ * differences.
+ */
+export function checkpointsEqual(
+  a: CheckpointState,
+  b: CheckpointState,
+): boolean {
+  if (a.episode !== b.episode || a.label !== b.label) return false;
+  if (a.presence !== b.presence || a.scene !== b.scene) return false;
+  if (JSON.stringify(a.overrides) !== JSON.stringify(b.overrides)) return false;
+  const keys = new Set([...Object.keys(a.lights), ...Object.keys(b.lights)]);
+  for (const key of keys) {
+    const left = parseLightValue(a.lights[key] ?? '');
+    const right = parseLightValue(b.lights[key] ?? '');
+    if (left.state !== right.state) return false;
+    if (left.brightness !== right.brightness) return false;
+    if (left.colorMode !== right.colorMode) return false;
+    if (
+      left.color !== undefined &&
+      right.color !== undefined &&
+      left.color !== right.color
+    )
+      return false;
+  }
+  return true;
+}
+
 /** Checkpoints whose settled light/presence state differs between runs. */
 export function checkpointDifferences(
   baseline: readonly SimulationResult[],
@@ -143,7 +192,7 @@ export function checkpointDifferences(
       const match = other.checkpoints.find(
         (entry) => entry.episode === checkpoint.episode,
       );
-      if (JSON.stringify(match) !== JSON.stringify(checkpoint))
+      if (match === undefined || !checkpointsEqual(checkpoint, match))
         differences.push({
           workload: base.workload,
           profile: base.profile,

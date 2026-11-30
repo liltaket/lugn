@@ -172,11 +172,26 @@ export type EventMeasurement = {
 export type CheckpointState = {
   episode: number;
   label: string;
+  /**
+   * Settled state per entity: `off`, or `on:<brightness>:<color_mode>:<color>`
+   * where the color is the Kelvin value or `r,g,b`. Older result files omit
+   * the color part; comparisons must not treat that as a difference.
+   */
   lights: Record<string, string>;
   presence: string;
   scene: string | null;
   overrides: string[];
 };
+
+/** The actual color of a lit lamp: Kelvin or RGB, as reported by HA. */
+function lightColor(attributes: Record<string, unknown>): string {
+  if (attributes['color_mode'] === 'rgb') {
+    const rgb = attributes['rgb_color'];
+    return Array.isArray(rgb) ? rgb.join(',') : 'unknown';
+  }
+  const kelvin = attributes['color_temp_kelvin'];
+  return typeof kelvin === 'number' ? String(kelvin) : 'unknown';
+}
 
 export type SimulationResult = {
   workload: string;
@@ -510,7 +525,7 @@ export async function runSimulation(
         return [
           entity,
           state?.state === 'on'
-            ? `on:${String(brightness)}:${String(state.attributes['color_mode'])}`
+            ? `on:${String(brightness)}:${String(state.attributes['color_mode'])}:${lightColor(state.attributes)}`
             : String(state?.state),
         ];
       }),

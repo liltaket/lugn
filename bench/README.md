@@ -52,7 +52,12 @@ prints comparison tables. Results and method are in
 - `runSimulation` returns per-event measurements (event -> decision,
   decision -> first/last command on the wire, modeled physical response),
   command counts (including no-op commands that would not change HA state)
-  and settled checkpoints for differential correctness checks.
+  and settled checkpoints for differential correctness checks. Checkpoints
+  record each lamp's settled state as `off` or
+  `on:<brightness>:<color_mode>:<color>` (Kelvin or `r,g,b`), so runs with
+  different light colors compare unequal. `compare-results` compares
+  checkpoints field by field and treats the color as unknown when an older
+  result file predates it, so old baselines do not count as differences.
 
 Custom workloads are plain `WorkloadStep[]` timelines, for example:
 
