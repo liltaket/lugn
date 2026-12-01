@@ -1298,6 +1298,12 @@ export async function startRuntime(
         hubRules: config.display.rules,
         hubGreetings: config.display.greetings,
         hubSettings,
+        onHubScene: (role, sceneId) => {
+          if (role !== 'bed' || sceneId !== 'scene.all_off') return;
+          for (const [deviceId, controller] of displayControllers)
+            if (displayConfigs[deviceId]?.sleepOnBedAllOff)
+              controller.requestSleep();
+        },
         scenes: Array.from(engine.scenes.values()),
         scenesProvider: () => Array.from(engine.scenes.values()),
         stateProvider: () => engine.state,

@@ -326,6 +326,7 @@ doing.
         "deviceId": "kuffe",
         "display": {
           "offAfterEmptyMs": 120000,
+          "sleepOnBedAllOff": true,
           "ensureOffWhenAway": true,
           "wakeOnEntry": true,
           "wakeInQuietHours": false,
@@ -407,6 +408,23 @@ times, and a request that changed nothing backs off to an hourly try instead of
 giving up. Recent input at the computer still holds it (someone is there), and
 returning home wakes it as for any return. Switch it off to treat `away` exactly
 like an empty room, with the limits above.
+
+### Släck from the bed
+
+Choosing **Släck** (`scene.all_off`) on the Hub with the `bed` role also puts the
+display to sleep, at once. `sleepOnBedAllOff: false` turns this off; there is no
+panel setting. The control panel's main switch for display control still applies.
+
+It is a person's own request, so occupancy, recent input, playing video and quiet
+hours do not hold it, and it needs no empty room. Like inactivity sleep it earns
+no wake, including after Lugn restarts: the keyboard or mouse brings the picture
+back. A request that changes
+nothing is tried three times, ten seconds apart, and stops early if someone starts
+using the computer in between. If the computer cannot be reached within a minute
+the request is dropped, so the screen never goes dark later by surprise.
+
+Only the bed Hub's choice does this. Släck from the desk Hub, the control panel,
+a remote or a voice assistant changes the lamps only.
 
 ### Sleep after inactivity
 
