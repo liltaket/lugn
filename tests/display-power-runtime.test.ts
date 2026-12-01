@@ -13,6 +13,7 @@ import type {
   Stl27lPresenceMqttSubscriber,
 } from '../src/adapters/stl27l-mqtt-presence.js';
 import { ComputerDisplayCommandSchema } from '../src/adapters/computer-display-mqtt.js';
+import { DashCastAdapter } from '../src/adapters/dashcast.js';
 import { startRuntime } from '../src/runtime/main.js';
 import type { MqttSubscriberStatus } from '../src/runtime/mqttjs-subscriber.js';
 
@@ -118,6 +119,16 @@ describe('display power in the composed runtime', () => {
     vi.stubEnv('LUGN_TEST_HA_TOKEN', 'test-ha-token');
     vi.stubEnv('LUGN_TEST_MQTT_USERNAME', 'test-mqtt-user');
     vi.stubEnv('LUGN_TEST_MQTT_PASSWORD', 'test-mqtt-password');
+    const displayPort = await findEphemeralLoopbackPort();
+    const hubTokens = { bed: 'b'.repeat(32), desk: 'd'.repeat(32) };
+    vi.stubEnv('LUGN_TEST_BED_HUB_TOKEN', hubTokens.bed);
+    vi.stubEnv('LUGN_TEST_DESK_HUB_TOKEN', hubTokens.desk);
+    const cast = new DashCastAdapter();
+    vi.spyOn(cast, 'getReceiverStatus').mockResolvedValue({
+      address: '127.0.0.1',
+      state: 'other_app_active',
+      applications: [],
+    });
     const mqtt = new FakeMqtt();
     const socket = new InertSocket();
     let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
@@ -223,11 +234,23 @@ describe('display power in the composed runtime', () => {
             ],
           },
           scenes: [],
+          display: {
+            host: '0.0.0.0',
+            port: displayPort,
+            publicUrl: `http://127.0.0.1:${displayPort}`,
+            hubs: (['bed', 'desk'] as const).map((role) => ({
+              id: role,
+              role,
+              castHost: '127.0.0.1',
+              tokenEnv: `LUGN_TEST_${role.toUpperCase()}_HUB_TOKEN`,
+            })),
+          },
         }),
       );
       runtime = await startRuntime(configPath, {
         lightingIntentPath: join(directory, 'state.json'),
         createMqttSubscriber: () => mqtt,
+        createDashCastAdapter: () => cast,
         createHomeAssistantSocket: () => socket,
         homeAssistantFetch: async (input) =>
           String(input).endsWith('/api/states')
@@ -342,6 +365,34 @@ describe('display power in the composed runtime', () => {
       await plug(32);
       await advance(30 * MINUTE);
       expect(mqtt.publications).toHaveLength(2);
+
+      // Släck on the desk Hub changes lamps only; from the bed it also sleeps
+      // the display, although the room is occupied.
+      const release = async (role: 'bed' | 'desk') => {
+        const origin = `http://127.0.0.1:${displayPort}`;
+        const response = await fetch(
+          `${origin}/k/${hubTokens[role]}/display-api/scene`,
+          {
+            method: 'POST',
+            headers: {
+              Connection: 'close',
+              Origin: origin,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ sceneId: 'scene.all_off' }),
+          },
+        );
+        expect(response.status).toBe(200);
+        await advance(5_000);
+      };
+      await release('desk');
+      expect(mqtt.publications).toHaveLength(2);
+      await release('bed');
+      expect(mqtt.publications).toHaveLength(3);
+      expect(
+        ComputerDisplayCommandSchema.parse(JSON.parse(lastDisplayCommand!))
+          .action,
+      ).toBe('off');
     } finally {
       await runtime?.stop();
       await rm(directory, { recursive: true, force: true });

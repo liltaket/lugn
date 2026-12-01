@@ -287,8 +287,8 @@ export const HubEffectsSchema = z
       .optional(),
     /**
      * The greeting scene: lets the greeting page in, brings it up once when the
-     * rule starts, and tells it which scene it is. `natt` also locks the Hub to
-     * it (the dimmed night sheet).
+     * rule starts, and tells it which scene it is. `natt` is the dimmed night
+     * sheet, which an untouched Hub also goes back to.
      */
     scene: z.enum(HUB_SCENE_KINDS).optional(),
     /** The pager contains only these pages. */
@@ -618,13 +618,6 @@ export function composeHubPolicy(
         idleSeconds: then.focus.idleSeconds ?? null,
       };
   }
-
-  // The dimmed night sheet locks the Hub to it, but only while it is the scene
-  // that wins: a scene ranked above the night is not locked by it.
-  if (scene?.kind === 'natt')
-    limit.only = new Set(
-      [...(limit.only ?? ['halsning'])].filter((page) => page === 'halsning'),
-    );
 
   let pages: HubPageId[] | null = null;
   const list = HUB_PAGE_IDS.filter(

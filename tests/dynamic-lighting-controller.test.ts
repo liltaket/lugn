@@ -78,8 +78,8 @@ class FakeGameCovers implements GameCoverSource {
   }
 }
 
-async function fixture(over: { settleMs?: number } = {}) {
-  const clock = new FakeClock(Date.parse('2026-11-22T19:00:00Z'));
+async function fixture(over: { settleMs?: number; at?: string } = {}) {
+  const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T19:00:00Z'));
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
     deviceIds: targets,
@@ -177,6 +177,26 @@ async function fixture(over: { settleMs?: number } = {}) {
 const user = { type: 'user' as const, id: 'bruno' };
 
 describe('dynamic lighting controller', () => {
+  it('is softer in the morning and eases back while activity stays the same', async () => {
+    // 09:30 in Stockholm: half an hour before the fade begins.
+    const f = await fixture({ at: '2026-11-22T08:30:00Z' });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(100);
+    expect(f.desired('lighting.desk')).toMatchObject({
+      brightness: 48,
+      colorTemperature: 2700,
+    });
+    for (let minute = 0; minute < 91; minute += 1) {
+      f.computer('desktop');
+      await f.advance(60_000);
+    }
+    expect(f.desired('lighting.desk')).toMatchObject({
+      brightness: 80,
+      colorTemperature: 4000,
+    });
+  });
+
   it('leaves ordinary scenes completely alone', async () => {
     const f = await fixture();
     await f.engine.activateScene('scene.plain', user);

@@ -95,6 +95,7 @@ import {
 } from '../adapters/stl27l-sensor-stream.js';
 import { PresenceBlackbox } from './presence-blackbox.js';
 import {
+  keepRestoredEverydayCeilingOff,
   resolveRoomDefaultSceneId,
   withRoomPresets,
 } from '../application/dashboard-scenes.js';
@@ -320,6 +321,8 @@ export async function startRuntime(
     )
       restoredLightingIntent.detachedOffScene = true;
   }
+  if (restoredLightingIntent)
+    keepRestoredEverydayCeilingOff(restoredLightingIntent);
   lightingIntentStore.setKnownSceneIds(scenes.map((scene) => scene.id));
   const volumeSettingsStore = new MusicVolumeSettingsStore(
     `${lightingIntentPath}.volume.json`,
@@ -1298,6 +1301,12 @@ export async function startRuntime(
         hubRules: config.display.rules,
         hubGreetings: config.display.greetings,
         hubSettings,
+        onHubScene: (role, sceneId) => {
+          if (role !== 'bed' || sceneId !== 'scene.all_off') return;
+          for (const [deviceId, controller] of displayControllers)
+            if (displayConfigs[deviceId]?.sleepOnBedAllOff)
+              controller.requestSleep();
+        },
         scenes: Array.from(engine.scenes.values()),
         scenesProvider: () => Array.from(engine.scenes.values()),
         stateProvider: () => engine.state,

@@ -55,15 +55,16 @@ lamp you never want these modes to touch.
 
 Optional tuning (defaults shown):
 
-| Key                   | Default  | Meaning                                                 |
-| --------------------- | -------- | ------------------------------------------------------- |
-| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.    |
-| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).   |
-| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow. |
-| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.    |
-| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.          |
-| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.      |
-| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.       |
+| Key                   | Default  | Meaning                                                    |
+| --------------------- | -------- | ---------------------------------------------------------- |
+| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.       |
+| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).      |
+| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.    |
+| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.       |
+| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.             |
+| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.         |
+| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.          |
+| `morning`             | on       | A softer Dynamisk after waking; see [Mornings](#mornings). |
 
 Every target must also be a mapped light in `homeAssistant.entities`, and
 `computerDeviceId` must be listed in `mqtt.computers`.
@@ -119,6 +120,38 @@ sensor says only whether the room is occupied and by how many people. A nearby
 position (at the desk or on the sofa) would need the finer network and
 placement work that is not in place, so the computer's activity stands in for it.
 
+## Mornings
+
+From 06:00 to 11:00 (Europe/Stockholm) Dynamisk is dimmer and warmer in the
+`desk` and `lounge` situations: every lamp that is on gets 60% of its usual
+brightness, and whites are no cooler than 2700 K. The `backlight` role is dimmed
+but keeps its white. Over the last hour of the window the lamps ease back to the
+usual look. A film (`cinema`) and the Musik scene are unchanged, and so is the
+scene's own look while the situation is `unknown`.
+
+A lamp that should be softer still gets a share of its own:
+
+```json
+"dynamicLighting": {
+  "targets": { "lighting.desk": "front", "lighting.table": "accent" },
+  "morning": {
+    "targets": { "lighting.desk": 0.3, "lighting.table": 0.3 }
+  }
+}
+```
+
+| `morning` key    | Default          | Meaning                                                     |
+| ---------------- | ---------------- | ----------------------------------------------------------- |
+| `enabled`        | `true`           | `false` keeps the same look all day.                        |
+| `from`, `to`     | `06:00`, `11:00` | The window, within one day.                                 |
+| `fadeOutMinutes` | `60`             | How much of the end of the window eases back (0–240).       |
+| `brightness`     | `0.6`            | Share of the usual brightness (0.05–1).                     |
+| `maxKelvin`      | `2700`           | Coolest white in the morning (2200–6500).                   |
+| `targets`        | none             | Shares per lamp; each lamp needs a role in `targets` above. |
+
+The change happens by itself while Dynamisk is selected: Lugn re-evaluates at
+the start of the window and once a minute while it eases back.
+
 ## Game covers in Dynamisk
 
 While a Steam game is the focused window, the accent lamps take the colours of
@@ -172,7 +205,7 @@ a game cover or dimming for a film, and the thresholds above are starting values
 
 ## Where to explore next
 
-- Brightness curve by time of day and daylight.
+- A brightness curve over the whole day, and daylight.
 - Per-situation values in configuration or the preset editor.
 - Presence position, once a finer-grained location signal exists.
 - Palette smoothing for fast track changes, and a settings panel with a live

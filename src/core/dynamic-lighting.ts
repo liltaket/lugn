@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { rgbToHsv, type Rgb } from './artwork-palette.js';
 import { ComputerDeviceIdSchema } from './computer.js';
+import { stockholmClock } from './hub-rules.js';
 import { SemanticLightingIdSchema, type LightingValues } from './schemas.js';
 
 /**
@@ -23,6 +24,35 @@ export const DynamicRoleSchema = z.enum([
   'backlight',
 ]);
 export type DynamicRole = z.infer<typeof DynamicRoleSchema>;
+
+const ClockTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+/**
+ * A softer Dynamisk after waking: lamps that are on get dimmer and warmer in a
+ * Stockholm wall-clock window, easing back to the usual look before it ends.
+ */
+const DynamicMorningSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    from: ClockTimeSchema.default('06:00'),
+    to: ClockTimeSchema.default('11:00'),
+    /** The last part of the window, over which the usual look returns. */
+    fadeOutMinutes: z.number().int().min(0).max(240).default(60),
+    /** Share of the usual brightness. */
+    brightness: z.number().min(0.05).max(1).default(0.6),
+    /** Whites are no cooler than this. */
+    maxKelvin: z.number().int().min(2200).max(6500).default(2700),
+    /** Lamps with a share of their own instead of `brightness`. */
+    targets: z
+      .record(SemanticLightingIdSchema, z.number().min(0.05).max(1))
+      .default({}),
+  })
+  .strict()
+  .refine((morning) => morning.from < morning.to, {
+    message: 'The morning window must end after it starts, the same day',
+    path: ['to'],
+  });
+export type DynamicMorning = z.output<typeof DynamicMorningSchema>;
 
 export const DynamicLightingConfigSchema = z
   .object({
@@ -48,8 +78,18 @@ export const DynamicLightingConfigSchema = z
      * Lugn fetches the public cover image from Steam's CDN, once per game.
      */
     gameCovers: z.boolean().default(true),
+    morning: DynamicMorningSchema.prefault({}),
   })
-  .strict();
+  .strict()
+  .superRefine((config, context) => {
+    for (const target of Object.keys(config.morning.targets))
+      if (!Object.hasOwn(config.targets, target))
+        context.addIssue({
+          code: 'custom',
+          path: ['morning', 'targets', target],
+          message: 'A morning share needs a lamp with a dynamic role',
+        });
+  });
 export type DynamicLightingConfig = z.infer<typeof DynamicLightingConfigSchema>;
 
 export type DynamicSituation = 'cinema' | 'desk' | 'lounge' | 'unknown';
@@ -102,6 +142,8 @@ export type DynamicInputs = {
   musicPlaying: boolean;
   /** True when `palette` is the colours of the running game's cover, not of the music. */
   gameCover?: boolean;
+  /** How much of the morning softening applies, from 0 (none) to 1. */
+  morning?: number;
 };
 
 /** A lamp setting, or `release` to hand the lamp back to the scene's own look. */
@@ -117,6 +159,43 @@ export type DynamicPlan = {
 
 const ARTWORK_EVIDENCE = 'Accent lamps carry the artwork colours';
 const GAME_COVER_EVIDENCE = 'Accent lamps carry the colours of the game cover';
+const MORNING_EVIDENCE = 'Morning: dimmer and warmer lamps';
+
+/** The softening in force at `at` (epoch ms): 1 in full, 0 outside the window. */
+export function morningStrength(at: number, morning: DynamicMorning): number {
+  if (!morning.enabled) return 0;
+  const { from, to, fade } = morningMinutes(morning);
+  const now = stockholmClock(at).minutes;
+  if (now < from || now >= to) return 0;
+  return fade === 0 ? 1 : Math.min(1, (to - now) / fade);
+}
+
+/**
+ * How long until the strength may differ, or null when it never does. Capped,
+ * so a clock change overnight is caught up with.
+ */
+export function msUntilMorningChange(
+  at: number,
+  morning: DynamicMorning,
+): number | null {
+  if (!morning.enabled) return null;
+  const { from, to, fade } = morningMinutes(morning);
+  const now = stockholmClock(at).minutes;
+  // Inside the fade the next change is the next minute.
+  const next =
+    now < from || now >= to
+      ? from + (now >= to ? 24 * 60 : 0)
+      : Math.max(now + 1, to - fade);
+  return Math.min(15 * 60_000, (next - now) * 60_000 - (at % 60_000));
+}
+
+function morningMinutes(morning: DynamicMorning) {
+  const minutes = (time: string) =>
+    Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+  const from = minutes(morning.from);
+  const to = minutes(morning.to);
+  return { from, to, fade: Math.min(morning.fadeOutMinutes, to - from) };
+}
 
 export function classifySituation(
   inputs: DynamicInputs,
@@ -305,19 +384,69 @@ export function adaptivePlan(
       warmAccent,
     ),
   );
+  // A film is already dim, and its bias light is left as it is.
+  const strength = situation === 'cinema' ? 0 : (inputs.morning ?? 0);
+  if (strength > 0)
+    for (const [target, role] of roles) {
+      const values = targets[target];
+      if (values && values !== 'release')
+        targets[target] = softened(
+          values,
+          strength,
+          config.morning.targets[target] ?? config.morning.brightness,
+          role === 'backlight' ? null : config.morning.maxKelvin,
+        );
+    }
   return {
     situation,
     reason,
     evidence: [
       ...evidence.filter(
-        (line) => line !== ARTWORK_EVIDENCE && line !== GAME_COVER_EVIDENCE,
+        (line) =>
+          line !== ARTWORK_EVIDENCE &&
+          line !== GAME_COVER_EVIDENCE &&
+          line !== MORNING_EVIDENCE,
       ),
       ...(following
         ? [inputs.gameCover === true ? GAME_COVER_EVIDENCE : ARTWORK_EVIDENCE]
         : []),
+      ...(strength > 0 ? [MORNING_EVIDENCE] : []),
     ],
     targets,
   };
+}
+
+/** A lamp that is on, dimmed towards `share` and warmed towards `maxKelvin`. */
+function softened(
+  values: LightingValues,
+  strength: number,
+  share: number,
+  maxKelvin: number | null,
+): LightingValues {
+  if (values.power === false) return values;
+  const next = { ...values };
+  if (next.brightness !== undefined)
+    next.brightness = Math.max(
+      1,
+      Math.round(next.brightness * (1 - strength * (1 - share))),
+    );
+  if (
+    maxKelvin !== null &&
+    next.colorTemperature !== undefined &&
+    next.colorTemperature > maxKelvin
+  )
+    next.colorTemperature =
+      strength === 1
+        ? maxKelvin
+        : Math.max(
+            maxKelvin,
+            Math.round(
+              (next.colorTemperature -
+                strength * (next.colorTemperature - maxKelvin)) /
+                100,
+            ) * 100,
+          );
+  return next;
 }
 
 function roleValues(

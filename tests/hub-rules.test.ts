@@ -693,7 +693,7 @@ describe('lights, music, scenes and greeting days', () => {
     ).toBeNull();
   });
 
-  it('turns a scene into a page, a focus and, at night, a lock', () => {
+  it('turns a scene into a page and a focus, and leaves the other pages in', () => {
     const rules = parse([
       { id: 'morning', when: { home: 'home' }, then: { scene: 'godmorgon' } },
       {
@@ -712,7 +712,8 @@ describe('lights, music, scenes and greeting days', () => {
       returnTo: 'home',
       token: 'morning@7',
     });
-    // The higher-priority scene wins, locks the Hub and carries no skin.
+    // The higher-priority scene wins and carries no skin. The night is no
+    // lock: every usual page stays within a swipe.
     const night = composeHubPolicy(
       rules,
       new Map([
@@ -722,37 +723,9 @@ describe('lights, music, scenes and greeting days', () => {
       skin,
     );
     expect(night.scene).toEqual({ kind: 'natt', skin: null, rule: 'night' });
-    expect(night.pages).toEqual(['halsning']);
+    expect(night.pages).toEqual(morning.pages);
+    expect(night.pages).toContain('home');
     expect(night.focus?.token).toBe('night@9');
-  });
-
-  it('locks the Hub to the night sheet only while it is the scene that wins', () => {
-    const rules = parse([
-      {
-        id: 'night',
-        priority: 10,
-        when: { home: 'home' },
-        then: { scene: 'natt' },
-      },
-      {
-        id: 'bedtime',
-        priority: 20,
-        when: { home: 'home' },
-        then: { scene: 'godnatt' },
-      },
-    ]);
-    const both = composeHubPolicy(
-      rules,
-      new Map([
-        ['night', 1],
-        ['bedtime', 2],
-      ]),
-    );
-    expect(both.scene?.kind).toBe('godnatt');
-    expect(both.pages).toContain('music');
-    expect(composeHubPolicy(rules, new Map([['night', 1]])).pages).toEqual([
-      'halsning',
-    ]);
   });
 
   it('carries the limits of a focus to the Hub', () => {

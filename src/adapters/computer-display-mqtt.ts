@@ -12,6 +12,14 @@ const Identity = {
   session_id: UUID,
   connection_id: UUID,
 };
+// DISPLAY v1 echoes command IDs in state. Mark explicit sleeps using a
+// custom UUID v8 so they stay distinguishable after a controller restart.
+const REQUESTED_SLEEP_ID = /^bed0ff00-[0-9a-f]{4}-8/;
+
+export function isRequestedSleepCommand(id: string): boolean {
+  return REQUESTED_SLEEP_ID.test(id);
+}
+
 const Action = z.enum(['off', 'on']);
 const Outcome = z.enum(['applied', 'rejected', 'uncertain']);
 const Reason = z.enum([
@@ -107,6 +115,7 @@ export interface ComputerDisplayTransport {
   sendCommand(
     action: ComputerDisplayAction,
     signal?: AbortSignal,
+    requestedSleep?: boolean,
   ): Promise<ComputerDisplayAck>;
 }
 export type ComputerDisplayMqttOptions = {
@@ -219,6 +228,7 @@ export class ComputerDisplayMqttAdapter implements ComputerDisplayTransport {
   sendCommand(
     action: ComputerDisplayAction,
     signal?: AbortSignal,
+    requestedSleep = false,
   ): Promise<ComputerDisplayAck> {
     const snapshot = this.getSnapshot();
     const now = this.clock.now();
@@ -228,12 +238,16 @@ export class ComputerDisplayMqttAdapter implements ComputerDisplayTransport {
       );
     if (signal?.aborted)
       return Promise.reject(new Error('Computer display command aborted'));
+    const id = (this.options.uuid ?? randomUUID)();
+    const commandId = requestedSleep
+      ? `bed0ff00${id.slice(8, 14)}8${id.slice(15)}`
+      : id;
     const parsed = ComputerDisplayCommandSchema.safeParse({
       schema_version: 1,
       device_id: this.options.deviceId,
       session_id: snapshot.state.session_id,
       connection_id: snapshot.state.connection_id,
-      command_id: (this.options.uuid ?? randomUUID)(),
+      command_id: commandId,
       action,
       issued_at_ms: now,
       expires_at_ms: now + 10_000,

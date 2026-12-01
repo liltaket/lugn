@@ -4,6 +4,8 @@ import { isHumanActor } from '../core/automation-holds.js';
 import {
   adaptivePlan,
   blockersShowVideo,
+  morningStrength,
+  msUntilMorningChange,
   planDynamicLighting,
   sameDynamicValues,
   steamAppIdFromResourceClass,
@@ -192,7 +194,13 @@ export class DynamicLightingController {
       palette: game.length > 0 ? game : music.palette,
       musicPlaying: music.playing,
       ...(game.length > 0 ? { gameCover: true } : {}),
+      morning: morningStrength(clock.now(), config.morning),
     };
+    // Nothing else may happen when the morning starts, fades or ends.
+    if (kind === 'adaptive') {
+      const next = msUntilMorningChange(clock.now(), config.morning);
+      if (next !== null) this.armWake(next);
+    }
     const raw = planDynamicLighting(kind, inputs, config);
 
     const now = clock.monotonicNow();

@@ -17,7 +17,10 @@
 //          where it goes when the rule ends, if the Hub is still on the page it
 //          was taken to and nobody has touched it since.
 //   scene  the greeting page's scene ({ kind, skin }), handed to
-//          `lugnGreeting.setScene`.
+//          `lugnGreeting.setScene`. Like any page it can be swiped away from.
+//          Another scene taking over does not pull back a Hub someone is
+//          using, unless it is the night; and during `natt` a Hub left alone
+//          goes back to the night sheet.
 //   dim    1 leaves the screen as it is. Smaller is darker. The Hub cannot dim
 //          its own panel, so this lays a black sheet over the page. A touch
 //          lifts it for half a minute; on a nearly black screen that first tap
@@ -50,6 +53,7 @@
   let autoPage = null; // the page the Hub was taken to, until someone moves on
   let retryTimer = 0;
   let lastTouch = clockMs();
+  let night = false; // the scene is the night sheet
   // A dimmed Hub lights up while someone uses it. A nearly black one takes the
   // first tap on its sheet, so nothing unseen is pressed.
   const WAKE_MS = 30_000;
@@ -161,6 +165,7 @@
   }
 
   const RETURN_IDLE_SECONDS = 30;
+  const SWIPED_AWAY_SECONDS = 30;
 
   function applyScene(scene) {
     globalThis.lugnGreeting?.setScene?.(scene ?? null);
@@ -243,10 +248,21 @@
     const now =
       next.focus && typeof next.focus === 'object' ? next.focus : null;
     offered = now;
+    setNight(scene?.kind === 'natt');
     if (now && now.token !== actedOn) {
+      // Swiped away from the greeting and still at it: the scene that was
+      // waiting behind the one left (bedtime behind the night, say) does not
+      // pull the Hub back. The night itself does come up when it begins.
+      const left =
+        !preview &&
+        focus?.page === 'halsning' &&
+        now.page === 'halsning' &&
+        !night &&
+        pagesApi.current() !== 'halsning' &&
+        !idleFor(SWIPED_AWAY_SECONDS);
       actedOn = now.token;
       focus = { page: now.page, returnTo: now.returnTo || null };
-      if (mayTake(now)) goTo(now.page, now.token);
+      if (!left && mayTake(now)) goTo(now.page, now.token);
     } else if (!now && focus) {
       const ended = focus;
       focus = null;
@@ -402,6 +418,41 @@
   window.addEventListener?.('lugn:page', () => {
     quietSince = null;
     watchMusic();
+  });
+
+  // ── Back to the night ──
+  //
+  // The night sheet can be swiped away from like any page. A bedroom screen
+  // should not then stay bright until morning, so while the scene is `natt` a
+  // Hub that nobody has used for a while goes back to it. Musik is kept as long
+  // as something may be playing there.
+  const NIGHT_RETURN_MS = 2 * 60_000;
+  const NIGHT_CHECK_MS = 5_000;
+  let nightTimer = 0;
+  let pageSince = clockMs();
+
+  function setNight(on) {
+    if (night === on) return;
+    night = on;
+    pageSince = clockMs();
+    watchNight();
+  }
+
+  function watchNight() {
+    window.clearTimeout(nightTimer);
+    if (!night || pagesApi.current() === 'halsning') return;
+    const still = clockMs() - Math.max(pageSince, lastTouch, lastMove);
+    const listening = pagesApi.current() === 'music' && !musicQuiet();
+    // Refused while a finger drags or a dialog is open: the next check asks.
+    if (still >= NIGHT_RETURN_MS && !listening && pagesApi.go('halsning')) {
+      autoPage = 'halsning';
+      return;
+    }
+    nightTimer = window.setTimeout(watchNight, NIGHT_CHECK_MS);
+  }
+  window.addEventListener?.('lugn:page', () => {
+    pageSince = clockMs();
+    watchNight();
   });
 
   // The Info page's buttons.
