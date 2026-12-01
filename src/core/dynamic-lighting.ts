@@ -436,11 +436,16 @@ function softened(
     next.colorTemperature > maxKelvin
   )
     next.colorTemperature =
-      Math.round(
-        (next.colorTemperature -
-          strength * (next.colorTemperature - maxKelvin)) /
-          100,
-      ) * 100;
+      strength === 1
+        ? maxKelvin
+        : Math.max(
+            maxKelvin,
+            Math.round(
+              (next.colorTemperature -
+                strength * (next.colorTemperature - maxKelvin)) /
+                100,
+            ) * 100,
+          );
   return next;
 }
 

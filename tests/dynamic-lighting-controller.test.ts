@@ -177,7 +177,7 @@ async function fixture(over: { settleMs?: number; at?: string } = {}) {
 const user = { type: 'user' as const, id: 'bruno' };
 
 describe('dynamic lighting controller', () => {
-  it('is softer in the morning and eases back without any other event', async () => {
+  it('is softer in the morning and eases back while activity stays the same', async () => {
     // 09:30 in Stockholm: half an hour before the fade begins.
     const f = await fixture({ at: '2026-11-22T08:30:00Z' });
     f.computer('desktop');

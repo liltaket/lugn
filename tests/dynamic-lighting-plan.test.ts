@@ -467,4 +467,19 @@ describe('mornings', () => {
         }).success,
       ).toBe(false);
   });
+
+  it('honors a morning Kelvin maximum between rounding steps', () => {
+    const custom = DynamicLightingConfigSchema.parse({
+      targets: { 'lighting.desk': 'desk' },
+      morning: { maxKelvin: 2750 },
+    });
+    const result = planDynamicLighting(
+      'adaptive',
+      inputs({ morning: 1 }),
+      custom,
+    );
+    expect(result.targets['lighting.desk']).toMatchObject({
+      colorTemperature: 2750,
+    });
+  });
 });
