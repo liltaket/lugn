@@ -3,6 +3,8 @@ import {
   blockersShowVideo,
   DynamicLightingConfigSchema,
   classifySituation,
+  morningStrength,
+  msUntilMorningChange,
   planDynamicLighting,
   sameDynamicValues,
   steamAppIdFromResourceClass,
@@ -354,5 +356,130 @@ describe('game cover', () => {
     expect(steamAppIdFromResourceClass('steam_app_12/../x')).toBeNull();
     expect(steamAppIdFromResourceClass('steam')).toBeNull();
     expect(steamAppIdFromResourceClass(null)).toBeNull();
+  });
+});
+
+describe('mornings', () => {
+  // The room's own shares: the table lamp and the desk spot softer than the rest.
+  const cozy = DynamicLightingConfigSchema.parse({
+    targets: config.targets,
+    morning: {
+      targets: { 'lighting.front': 0.3, 'lighting.strip_a': 0.3 },
+    },
+  });
+  const plan = (over: Partial<DynamicInputs>) =>
+    planDynamicLighting('adaptive', inputs(over), cozy);
+
+  it.each([
+    ['05:59', 0],
+    ['06:00', 1],
+    ['10:00', 1],
+    ['10:30', 0.5],
+    ['11:00', 0],
+    ['20:00', 0],
+  ])('%s Stockholm has strength %s', (time, strength) => {
+    expect(
+      morningStrength(Date.parse(`2026-12-01T${time}:00+01:00`), cozy.morning),
+    ).toBeCloseTo(strength);
+  });
+
+  it.each([
+    ['05:55:30', 4.5 * 60_000],
+    ['06:00:00', 15 * 60_000],
+    ['09:59:00', 60_000],
+    ['10:20:15', 45_000],
+    ['11:00:00', 15 * 60_000],
+  ])('%s Stockholm is looked at again in %i ms', (time, wait) => {
+    expect(
+      msUntilMorningChange(
+        Date.parse(`2026-12-01T${time}+01:00`),
+        cozy.morning,
+      ),
+    ).toBe(wait);
+  });
+
+  it('follows the wall clock in summer time and can be switched off', () => {
+    const at = Date.parse('2026-07-01T08:00:00+02:00');
+    expect(morningStrength(at, cozy.morning)).toBe(1);
+    expect(morningStrength(at, { ...cozy.morning, enabled: false })).toBe(0);
+  });
+
+  it('dims and warms the desk, each lamp by its share', () => {
+    const morning = plan({ morning: 1 });
+    expect(morning.targets).toMatchObject({
+      'lighting.front': { brightness: 20, colorTemperature: 2700 },
+      'lighting.strip_a': { brightness: 14, colorTemperature: 2700 },
+      'lighting.strip_b': { brightness: 27, colorTemperature: 2700 },
+      'lighting.desk': { brightness: 48, colorTemperature: 2700 },
+      // Already warm whites keep their own colour; the bias light stays white.
+      'lighting.under_bed': { brightness: 12, colorTemperature: 2400 },
+      'lighting.monitor': { brightness: 21, colorTemperature: 6500 },
+    });
+    expect(morning.evidence).toContain('Morning: dimmer and warmer lamps');
+  });
+
+  it('is halfway back in the middle of the fade', () => {
+    expect(plan({ morning: 0.5 }).targets['lighting.desk']).toMatchObject({
+      brightness: 64,
+      colorTemperature: 3400,
+    });
+  });
+
+  it('dims music colours without changing them, and leaves off lamps off', () => {
+    const morning = plan({
+      morning: 1,
+      computer: computer({ locked: true }),
+      musicPlaying: true,
+      palette: [[200, 30, 30]],
+    });
+    expect(morning.targets['lighting.strip_a']).toEqual({
+      power: true,
+      brightness: 17,
+      rgb: [200, 30, 30],
+    });
+    expect(morning.targets['lighting.desk']).toEqual({ power: false });
+  });
+
+  it('leaves films, the Musik scene and an unknown computer alone', () => {
+    for (const over of [
+      { computer: computer({ fullscreen: true, activity: 'video' }) },
+      { computer: null },
+    ])
+      expect(plan({ ...over, morning: 1 }).targets).toEqual(plan(over).targets);
+    const music: Partial<DynamicInputs> = {
+      musicPlaying: true,
+      palette: [[200, 30, 30]],
+    };
+    expect(
+      planDynamicLighting('music', inputs({ ...music, morning: 1 }), cozy),
+    ).toEqual(planDynamicLighting('music', inputs(music), cozy));
+  });
+
+  it('refuses a share for a lamp without a role, and a window past midnight', () => {
+    for (const morning of [
+      { targets: { 'lighting.other': 0.5 } },
+      { from: '22:00', to: '06:00' },
+    ])
+      expect(
+        DynamicLightingConfigSchema.safeParse({
+          targets: config.targets,
+          morning,
+        }).success,
+      ).toBe(false);
+  });
+
+  it('honors a morning Kelvin maximum between rounding steps', () => {
+    const custom = DynamicLightingConfigSchema.parse({
+      targets: { 'lighting.desk': 'desk' },
+      morning: { maxKelvin: 2750 },
+    });
+    const result = planDynamicLighting(
+      'adaptive',
+      inputs({ morning: 1 }),
+      custom,
+    );
+    expect(result.targets['lighting.desk']).toMatchObject({
+      colorTemperature: 2750,
+    });
   });
 });
