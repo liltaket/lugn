@@ -377,7 +377,11 @@ export class LugnEngine {
   }
 
   private windowBrightness(): number {
-    return windowBrightnessAt(this.windowLighting!, this.sunElevation);
+    return windowBrightnessAt(
+      this.windowLighting!,
+      this.sunElevation,
+      this.clock.now(),
+    );
   }
 
   private isSeasonal(target: string): boolean {

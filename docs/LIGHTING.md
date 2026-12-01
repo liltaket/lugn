@@ -482,15 +482,24 @@ and on/off decorations follow the same schedule:
 "homeAssistant": { "switches": { "switch.window_candles": "switch.smart_plug" } },
 "windowLighting": {
   "target": "lighting.window_strip",
+  "brightness": 55,
   "seasonal": {
     "from": "11-20",
     "to": "01-13",
-    "intervalSeconds": 60,
-    "effects": ["Christmas · B", "Snow flake · B", "Christmas · A", "Winter"],
+    "brightness": 70,
+    "twilight": { "brightness": 100 },
+    "intervalSeconds": 600,
+    "effects": ["Candlelight", "Watermelon", "Mother's Hug", "Reading"],
     "switches": ["switch.window_candles"]
   }
 }
 ```
+
+`brightness` and `twilight` inside `seasonal` replace the window's own levels
+during the season, for example to keep a strip visible beside candle arches in
+the same window. Each is optional, and the ordinary value applies when it is
+left out. A `twilight` given here replaces the whole ordinary one, so repeat any
+elevations that differ from the defaults.
 
 Dates are `MM-DD` in Europe/Stockholm, both inclusive, and may wrap the new year.
 Effect names come from the lamp's own catalog through the
@@ -511,6 +520,26 @@ While the season is active and the window is permitted to light:
 
 The season is never saved with the lighting intent. When it ends the window
 returns to the scene's own colour or animation.
+
+#### Choosing calm effects
+
+The example loop is picked for an H612A strip from the colours and movement
+settings in Govee's effect data. Nobody has compared these effects on a lamp, so
+try them from the effect selector and adjust the list to taste.
+
+| Effect       | Colours                 | Movement in the effect data   |
+| ------------ | ----------------------- | ----------------------------- |
+| Candlelight  | warm candle light       | built into the lamp; not read |
+| Watermelon   | red and green           | none                          |
+| Mother's Hug | red-orange to soft pink | none; the brightness varies   |
+| Reading      | amber to gold           | none                          |
+
+Lively app effects named after the season can read as colour blinking from
+outside: Christmas A and B move quickly with dark gaps (A adds cyan), Snow
+flake B is a fast twinkle in white, blue and violet, and Christmas Tree and
+Sled mix many colours. Dark gaps also make a strip look dimmer. A long
+`intervalSeconds` keeps changes between effects rare; a twilight brightness step
+waits for the next change of effect.
 
 Seasonal `switches` must be mapped in `homeAssistant.switches`. They are on
 whenever the daylight, scene and presence rules above permit light; switching
