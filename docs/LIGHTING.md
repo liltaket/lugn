@@ -482,15 +482,35 @@ and on/off decorations follow the same schedule:
 "homeAssistant": { "switches": { "switch.window_candles": "switch.smart_plug" } },
 "windowLighting": {
   "target": "lighting.window_strip",
+  "brightness": 50,
   "seasonal": {
     "from": "11-20",
     "to": "01-13",
-    "intervalSeconds": 60,
-    "effects": ["Christmas · B", "Snow flake · B", "Christmas · A", "Winter"],
+    "brightness": 65,
+    "twilight": { "brightness": 95 },
+    "intervalSeconds": 600,
+    "effects": [
+      "Classic Christmas",
+      "Christmas red, green and white",
+      "Breathing red",
+      "Candy Cane",
+      "Reading",
+      "Christmas red, green and gold",
+      "Breathing green",
+      "Santa Hat",
+      "Winter Twilight",
+      "Still red and green"
+    ],
     "switches": ["switch.window_candles"]
   }
 }
 ```
+
+`brightness` and `twilight` inside `seasonal` replace the window's own levels
+during the season, for example to keep a strip visible beside candle arches in
+the same window. Each is optional, and the ordinary value applies when it is
+left out. A `twilight` given here replaces the whole ordinary one, so repeat any
+elevations that differ from the defaults.
 
 Dates are `MM-DD` in Europe/Stockholm, both inclusive, and may wrap the new year.
 Effect names come from the lamp's own catalog through the
@@ -511,6 +531,30 @@ While the season is active and the window is permitted to light:
 
 The season is never saved with the lighting intent. When it ends the window
 returns to the scene's own colour or animation.
+
+#### Choosing calm effects
+
+The example loop was picked by watching each effect on an H612A strip at full
+brightness. All but Reading are [extra effects](GOVEE-EFFECTS.md#extra-effects-other-models-and-colours),
+which the companion configuration must define:
+
+| Name                           | Source model and effect | Colours replaced     |
+| ------------------------------ | ----------------------- | -------------------- |
+| Classic Christmas              | H70C1 Classic Christmas |                      |
+| Christmas red, green and white | H7020 Christmas B       |                      |
+| Christmas red, green and gold  | H702A Christmas         |                      |
+| Candy Cane                     | H7020 Candy Cane        |                      |
+| Santa Hat                      | H61D3 Santa Hat         |                      |
+| Winter Twilight                | H70C4 Winter Twilight   |                      |
+| Breathing red                  | own Mother's Hug        | all to `ff0000`      |
+| Breathing green                | own Mother's Hug        | all to `00ff00`      |
+| Still red and green            | own Watermelon          | `ff5149` to `ff0000` |
+| Reading                        | own Reading             |                      |
+
+The H612A catalog's own Christmas A and B move quickly with dark gaps, which can
+read as colour blinking from outside and makes the strip look dimmer. A long
+`intervalSeconds` keeps changes between effects rare; a twilight brightness step
+waits for the next change of effect.
 
 Seasonal `switches` must be mapped in `homeAssistant.switches`. They are on
 whenever the daylight, scene and presence rules above permit light; switching

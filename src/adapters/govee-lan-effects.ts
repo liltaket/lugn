@@ -148,9 +148,75 @@ export function parseGoveeEffectLibrary(
   return effects;
 }
 
+const RawLibrarySchema = z.object({
+  data: z.looseObject({
+    categories: z.array(
+      z.looseObject({
+        scenes: z.array(z.looseObject({ sceneName: z.string() })),
+      }),
+    ),
+  }),
+});
+
+/**
+ * Keep only the scenes that can carry one of the labels. Some models' libraries
+ * contain entries that fail validation; they must not hide the others.
+ */
+export function selectGoveeScenes(
+  input: unknown,
+  labels: readonly string[],
+): unknown {
+  const { data } = RawLibrarySchema.parse(input);
+  return {
+    data: {
+      categories: data.categories.map((category) => ({
+        ...category,
+        scenes: category.scenes.filter(({ sceneName }) =>
+          labels.some(
+            (label) =>
+              label === sceneName || label.startsWith(`${sceneName} · `),
+          ),
+        ),
+      })),
+    },
+  };
+}
+
+/**
+ * Replace colours in every layer of a type-2 (RGBIC) scene parameter. Keys and
+ * values are `rrggbb`; the key `*` matches every colour not listed. Each layer
+ * is length-prefixed and lists its colours after the brightness settings.
+ */
+export function recolorGoveeScene(
+  sceneParam: string,
+  colors: Readonly<Record<string, string>>,
+): string {
+  const value = Buffer.from(SceneParameterSchema.parse(sceneParam), 'base64');
+  let offset = 1;
+  for (let layer = 0; layer < (value[0] ?? 0); layer++) {
+    const end = offset + 1 + (value[offset] ?? 0);
+    // Style, mode, mode parameter and brightness algorithm precede the count.
+    const brightness = offset + 6;
+    // Each brightness entry is six bytes; colour layout, speed and duration follow.
+    const count = brightness + 1 + (value[brightness] ?? 0) * 6 + 3;
+    const first = count + 1;
+    const last = first + (value[count] ?? 0) * 3;
+    if (end > value.length || count >= end || last > end)
+      throw new Error('Invalid Govee scene layer');
+    for (let at = first; at < last; at += 3) {
+      const next = colors[value.toString('hex', at, at + 3)] ?? colors['*'];
+      if (next !== undefined) value.write(next, at, 3, 'hex');
+    }
+    offset = end;
+  }
+  if (!value[0]) throw new Error('Govee scene has no layers to recolor');
+  return value.toString('base64');
+}
+
 export async function fetchGoveeEffectLibrary(
   sku: string,
   transport: typeof fetch = fetch,
+  labels?: readonly string[],
 ): Promise<GoveeEffect[]> {
   const normalizedSku = SkuSchema.parse(sku.toUpperCase());
   const response = await transport(
@@ -179,9 +245,10 @@ export async function fetchGoveeEffectLibrary(
     await reader.cancel();
     reader.releaseLock();
   }
+  const library = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
   return parseGoveeEffectLibrary(
     normalizedSku,
-    JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown,
+    labels ? selectGoveeScenes(library, labels) : library,
   );
 }
 

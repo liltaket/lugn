@@ -160,6 +160,56 @@ describe('window twilight brightness', () => {
   });
 });
 
+describe('season brightness', () => {
+  const seasonal = {
+    ...settings.seasonal!,
+    brightness: 70,
+    twilight: { brightness: 100, brightElevation: 0, darkElevation: -8 },
+  };
+  const raised = { ...settings, seasonal };
+  const january = Date.UTC(2027, 0, 20, 16);
+
+  it('replaces the dark and twilight levels only inside the season', () => {
+    const levels = (at?: number) =>
+      [3, -4, -12].map((elevation) =>
+        windowBrightnessAt(raised, elevation, at),
+      );
+    expect(levels(december)).toEqual([100, 85, 70]);
+    expect(levels(january)).toEqual([90, 65, 40]);
+    expect(levels()).toEqual([90, 65, 40]);
+    expect(windowBrightnessAt(raised, undefined, december)).toBe(70);
+  });
+
+  it('keeps the ordinary level the season does not replace', () => {
+    const darkOnly = {
+      ...settings,
+      seasonal: { ...settings.seasonal!, brightness: 70 },
+    };
+    expect(windowBrightnessAt(darkOnly, -12, december)).toBe(70);
+    expect(windowBrightnessAt(darkOnly, 3, december)).toBe(90);
+    const twilightOnly = {
+      ...settings,
+      seasonal: { ...settings.seasonal!, twilight: seasonal.twilight },
+    };
+    expect(windowBrightnessAt(twilightOnly, -12, december)).toBe(40);
+    expect(windowBrightnessAt(twilightOnly, 3, december)).toBe(100);
+  });
+
+  it('lights the window at the season level and drops back afterwards', async () => {
+    const fixture = setup(
+      { windowLighting: raised },
+      new FakeClock(Date.UTC(2027, 0, 13, 22, 58)),
+    );
+    await dark(fixture);
+    expect(fixture.adapter.observed.get(window)?.brightness).toBe(70);
+    fixture.clock.advanceBy(Date.UTC(2027, 0, 13, 23, 1) - fixture.clock.now());
+    await flush();
+    await tick(fixture.clock, 30_000);
+    expect(fixture.device().govee).toBeUndefined();
+    expect(fixture.adapter.observed.get(window)?.brightness).toBe(40);
+  });
+});
+
 describe('season calendar', () => {
   it('wraps the new year using the Stockholm date', () => {
     const season = { from: '11-20', to: '01-13' };

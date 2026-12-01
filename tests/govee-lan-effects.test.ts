@@ -4,6 +4,8 @@ import {
   encodeGoveeEffectFrames,
   fetchGoveeEffectLibrary,
   parseGoveeEffectLibrary,
+  recolorGoveeScene,
+  selectGoveeScenes,
 } from '../src/adapters/govee-lan-effects.js';
 
 const forest = {
@@ -497,5 +499,62 @@ describe('Govee public effects and LAN frames', () => {
         async () => new Response(' '.repeat(8_000_001)),
       ),
     ).rejects.toThrow('too large');
+  });
+});
+
+/** One layer: header, one brightness entry, two colours and the movement bytes. */
+function layer(first: string, second: string): Buffer {
+  const body = Buffer.from(
+    '0000000100' +
+      '01ff5001c8140a' +
+      '03bc0a' +
+      `02${first}${second}` +
+      '0000f800008000',
+    'hex',
+  );
+  return Buffer.concat([Buffer.from([body.length]), body]);
+}
+function scene(...layers: Buffer[]): string {
+  return Buffer.concat([Buffer.from([layers.length]), ...layers]).toString(
+    'base64',
+  );
+}
+
+describe('recoloured Govee scenes', () => {
+  const source = scene(layer('00ff00', 'ff5149'), layer('ff5149', 'ff0000'));
+
+  it('replaces listed colours in every layer and nothing else', () => {
+    expect(recolorGoveeScene(source, { ff5149: 'ff0000' })).toBe(
+      scene(layer('00ff00', 'ff0000'), layer('ff0000', 'ff0000')),
+    );
+  });
+
+  it('lets * cover the colours that are not listed', () => {
+    expect(recolorGoveeScene(source, { '*': '0000ff', ff0000: 'ffffff' })).toBe(
+      scene(layer('0000ff', '0000ff'), layer('0000ff', 'ffffff')),
+    );
+  });
+
+  it('rejects a parameter whose layers do not fit', () => {
+    const truncated = Buffer.from(source, 'base64')
+      .subarray(0, 12)
+      .toString('base64');
+    for (const broken of ['', 'AQ==', truncated])
+      expect(() => recolorGoveeScene(broken, { '*': 'ff0000' })).toThrow();
+  });
+});
+
+describe('selected Govee scenes', () => {
+  it('reads wanted scenes although another entry fails validation', () => {
+    const payload = library();
+    payload.data.categories[0]!.scenes[1]!.lightEffects[0]!.scenceParam =
+      'not base64';
+    expect(() => parseGoveeEffectLibrary('H612A', payload)).toThrow();
+    expect(
+      parseGoveeEffectLibrary(
+        'H612A',
+        selectGoveeScenes(payload, ['Universe · B']),
+      ).map((effect) => effect.name),
+    ).toEqual(['Universe · A', 'Universe · B']);
   });
 });

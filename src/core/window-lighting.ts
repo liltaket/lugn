@@ -35,6 +35,10 @@ const WindowSeasonSchema = z
       .max(16)
       .refine((effects) => new Set(effects).size === effects.length),
     intervalSeconds: z.number().int().min(15).max(3600).default(60),
+    /** Replaces the window's own dark level during the season. */
+    brightness: z.number().int().min(1).max(100).optional(),
+    /** Replaces the window's own twilight level during the season. */
+    twilight: WindowTwilightSchema.optional(),
     /** Switches that are on whenever the window schedule permits light. */
     switches: z
       .array(SemanticSwitchIdSchema)
@@ -61,26 +65,32 @@ export type WindowLighting = z.infer<typeof WindowLightingSchema>;
 const brightnessStep = 5;
 
 /**
- * The window's own brightness for a sun elevation. Between the two twilight
- * elevations it moves in steps, so a slowly sinking sun causes few writes.
+ * The window's own brightness for a sun elevation, using the season's levels
+ * when `at` falls inside it. Between the two twilight elevations it moves in
+ * steps, so a slowly sinking sun causes few writes.
  */
 export function windowBrightnessAt(
-  settings: Pick<WindowLighting, 'brightness' | 'twilight'>,
+  settings: Pick<WindowLighting, 'brightness' | 'twilight' | 'seasonal'>,
   sunElevation: number | undefined,
+  at?: number,
 ): number {
-  const twilight = settings.twilight;
-  if (!twilight || sunElevation === undefined) return settings.brightness;
+  const season =
+    at !== undefined && settings.seasonal && seasonActive(settings.seasonal, at)
+      ? settings.seasonal
+      : undefined;
+  const dark = season?.brightness ?? settings.brightness;
+  const twilight = season?.twilight ?? settings.twilight;
+  if (!twilight || sunElevation === undefined) return dark;
   if (sunElevation >= twilight.brightElevation) return twilight.brightness;
-  if (sunElevation <= twilight.darkElevation) return settings.brightness;
+  if (sunElevation <= twilight.darkElevation) return dark;
   const light =
     (sunElevation - twilight.darkElevation) /
     (twilight.brightElevation - twilight.darkElevation);
-  const level =
-    settings.brightness + light * (twilight.brightness - settings.brightness);
+  const level = dark + light * (twilight.brightness - dark);
   const stepped = Math.round(level / brightnessStep) * brightnessStep;
   return Math.max(
-    Math.min(settings.brightness, twilight.brightness),
-    Math.min(Math.max(settings.brightness, twilight.brightness), stepped),
+    Math.min(dark, twilight.brightness),
+    Math.min(Math.max(dark, twilight.brightness), stepped),
   );
 }
 
