@@ -244,6 +244,7 @@ describe('runtime configuration cross references', () => {
       offAfterEmptyMs: 120_000,
       reassertOffMs: 900_000,
       ensureOffWhenAway: true,
+      sleepOnBedAllOff: true,
       wakeOnEntry: true,
       wakeInQuietHours: false,
       quietWakeMaxAbsenceMs: 1_200_000,

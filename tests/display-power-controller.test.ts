@@ -1131,6 +1131,117 @@ describe('DisplayPowerController', () => {
     });
   });
 
+  describe('a requested sleep', () => {
+    const request = async () => {
+      h.controller.requestSleep();
+      await flush();
+    };
+    const atDesk = () => {
+      h.transport.power = 'on';
+      h.transport.inputIdle = true;
+    };
+
+    it('sleeps at once in an occupied room, through recent input and video', async () => {
+      atDesk();
+      h.transport.inputIdle = false;
+      h.transport.blockers = [{ app: 'zen', reason: 'Playing video' }];
+      await h.set({ activity: 'video', idle: false });
+      await request();
+      expect(h.transport.sent).toEqual(['off']);
+      await h.advance(60 * MINUTE);
+      expect(h.transport.sent).toEqual(['off']);
+    });
+
+    it('sends nothing to a display that is already dark, then or later', async () => {
+      h.transport.power = 'off';
+      await request();
+      h.transport.power = 'on';
+      h.controller.observe();
+      await h.advance(10 * MINUTE);
+      expect(h.transport.sent).toEqual([]);
+    });
+
+    it('earns no wake, also when the empty room had put it to sleep first', async () => {
+      atDesk();
+      await h.set({ presence: 'confirmed_empty' });
+      await h.advance(2 * MINUTE);
+      expect(h.transport.sent).toEqual(['off']);
+      await request();
+      await h.set({ presence: 'occupied' });
+      expect(h.transport.sent).toEqual(['off']);
+    });
+
+    it('retries a request that changed nothing three times, then stops', async () => {
+      atDesk();
+      h.transport.outcome = 'uncertain';
+      h.transport.reason = 'not_observed';
+      await request();
+      expect(h.transport.sent).toHaveLength(1);
+      await h.advance(10_000);
+      await h.advance(10_000);
+      expect(h.transport.sent).toHaveLength(3);
+      await h.advance(10 * MINUTE);
+      expect(h.transport.sent).toHaveLength(3);
+    });
+
+    it('does not retry once someone takes the keyboard', async () => {
+      atDesk();
+      h.transport.outcome = 'uncertain';
+      h.transport.reason = 'not_observed';
+      await request();
+      h.transport.inputIdle = false;
+      h.controller.observe();
+      await h.advance(MINUTE);
+      expect(h.transport.sent).toEqual(['off']);
+    });
+
+    it('waits briefly for the computer, and drops a request that grows old', async () => {
+      atDesk();
+      h.transport.fresh = false;
+      await request();
+      await h.advance(30_000);
+      h.transport.fresh = true;
+      h.controller.observe();
+      await flush();
+      expect(h.transport.sent).toEqual(['off']);
+
+      h = harness();
+      atDesk();
+      h.transport.fresh = false;
+      await request();
+      await h.advance(MINUTE);
+      h.transport.fresh = true;
+      h.controller.observe();
+      await h.advance(10 * MINUTE);
+      expect(h.transport.sent).toEqual([]);
+    });
+
+    it('follows a wake that was already on its way', async () => {
+      atDesk();
+      await h.set({ presence: 'confirmed_empty' });
+      await h.advance(2 * MINUTE);
+      let release = () => {};
+      h.transport.hold = new Promise<void>((resolve) => (release = resolve));
+      await h.set({ presence: 'occupied' });
+      await request();
+      expect(h.transport.sent).toEqual(['off', 'on']);
+      h.transport.hold = undefined;
+      release();
+      await flush();
+      await flush();
+      expect(h.transport.sent).toEqual(['off', 'on', 'off']);
+    });
+
+    it('does nothing while display control is switched off', async () => {
+      atDesk();
+      h.setEnabled(false);
+      await request();
+      h.setEnabled(true);
+      await h.advance(10 * MINUTE);
+      expect(h.transport.sent).toEqual([]);
+    });
+  });
+
   it('publishes status only when it changes', async () => {
     h.controller.observe();
     h.controller.observe();

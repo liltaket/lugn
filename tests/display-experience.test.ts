@@ -35,7 +35,9 @@ describe('Hub experience authorization and delivery', () => {
     const request = vi.fn<ExperienceApi['request']>(async () => ({
       accepted: true,
     }));
+    const onHubScene = vi.fn();
     const server = new LugnDisplayServer({
+      onHubScene,
       host: '127.0.0.1',
       port,
       hubs: [
@@ -71,6 +73,8 @@ describe('Hub experience authorization and delivery', () => {
     return {
       origin,
       server,
+      onHubScene,
+      sceneId: [...engine.scenes.keys()][0]!,
       request,
       snapshot,
       unsubscribe,
@@ -125,6 +129,25 @@ describe('Hub experience authorization and delivery', () => {
     );
     expect(disabled.status).toBe(409);
     expect(await disabled.json()).toEqual({ error: 'routine_disabled' });
+  });
+
+  it('reports an accepted scene with the authenticated Hub’s role only', async () => {
+    const f = await fixture();
+    const known = f.sceneId;
+    const choose = (role: 'bed' | 'desk', sceneId: string) =>
+      fetch(`${f.origin}${f.server.pathForHub(role)}display-api/scene`, {
+        method: 'POST',
+        headers: { Origin: f.origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneId }),
+      });
+    expect((await choose('bed', 'scene.unknown')).status).toBe(400);
+    expect(f.onHubScene).not.toHaveBeenCalled();
+    expect((await choose('bed', known)).status).toBe(200);
+    expect((await choose('desk', known)).status).toBe(200);
+    expect(f.onHubScene.mock.calls).toEqual([
+      ['bed', known],
+      ['desk', known],
+    ]);
   });
 
   it('streams routine-only state changes and removes its listener on disconnect', async () => {

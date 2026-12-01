@@ -227,6 +227,8 @@ export type LugnDisplayServerOptions = {
   castStatus?: (hubId: string) => LugnDisplayCastStatus;
   /** The few settings a Hub may change, shown on its settings page. */
   hubSettings?: HubSettingsService;
+  /** A Hub's scene choice was accepted by the room. */
+  onHubScene?: (role: LugnDisplayHub['role'], sceneId: string) => void;
 };
 
 function playerTrack(player: {
@@ -1565,6 +1567,7 @@ export class LugnDisplayServer {
       request,
       response,
       hub,
+      () => this.options.onHubScene?.(hub.role, input.sceneId),
     );
   }
 
@@ -1680,6 +1683,7 @@ export class LugnDisplayServer {
     request: IncomingMessage,
     response: ServerResponse,
     hub: LugnDisplayHub,
+    accepted?: () => void,
   ): Promise<void> {
     try {
       const result = await this.options.capabilities.invoke(
@@ -1687,6 +1691,7 @@ export class LugnDisplayServer {
         input,
         hubProvenance(hub),
       );
+      accepted?.();
       this.sendCommandResult(request, response, hub, result);
     } catch (error) {
       if (error instanceof ZodError) {

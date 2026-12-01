@@ -108,6 +108,8 @@ const DisplayPowerConfigSchema = z
       .default(900_000),
     /** While nobody is home, keep ensuring the display is off. */
     ensureOffWhenAway: z.boolean().default(true),
+    /** The bed Hub's Släck (`scene.all_off`) also sleeps this display. */
+    sleepOnBedAllOff: z.boolean().default(true),
     wakeOnEntry: z.boolean().default(true),
     wakeInQuietHours: z.boolean().default(false),
     /** In quiet hours, still wake after an absence of at most this long. */
