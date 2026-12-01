@@ -127,6 +127,7 @@ async function settle() {
 function dashboard(hash = '', themed = false) {
   let payload = structuredClone(initial);
   let offline = false;
+  let stateAnswer: { status?: number; body?: string } | undefined;
   let postGate: Promise<void> | undefined;
   let postStatus = 200;
   let postResponse: Record<string, unknown> = { accepted: true };
@@ -229,6 +230,10 @@ function dashboard(hash = '', themed = false) {
       }
       stateGets += 1;
       if (offline) throw new Error('simulated offline');
+      if (stateAnswer) {
+        const { status = 200, body = '' } = stateAnswer;
+        return { ok: status === 200, status, text: async () => body };
+      }
       return { ok: true, json: async () => structuredClone(payload) };
     },
   });
@@ -257,6 +262,10 @@ function dashboard(hash = '', themed = false) {
     },
     setOffline: (value: boolean) => {
       offline = value;
+    },
+    /** Answer state reads with this status, or with this unreadable body. */
+    answerState: (answer: { status?: number; body?: string } | undefined) => {
+      stateAnswer = answer;
     },
     holdPost: () => {
       let release = () => {};
@@ -586,7 +595,7 @@ describe('Hub optional Lugn 2 presentation', () => {
       expect.objectContaining({
         cause: 'error',
         shown: false,
-        readError: 'simulated offline',
+        readError: 'Error',
       }),
     ]);
   });
@@ -611,6 +620,68 @@ describe('Hub optional Lugn 2 presentation', () => {
     ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 3 });
     await settle();
     expect(ui.reports).toHaveLength(1);
+  });
+  it.each([
+    ['an unknown Hub path', { status: 404 }],
+    ['a failing Lugn', { status: 500 }],
+    ['an unreadable body', { body: '{"state":' }],
+  ])('shows %s at once, however fresh the page is', async (_name, answer) => {
+    ui.render(ui.payload());
+    ui.answerState(answer);
+    ui.streams[0]!.onerror?.();
+    await settle();
+    expect(ui.get('#connection-notice').dataset['state']).toBe('offline');
+    expect(
+      actions(ui.get('#context-actions')).every((button) => button.disabled),
+    ).toBe(true);
+  });
+  it('shows an unusable stream message at once when the read fails too', async () => {
+    const data = ui.payload();
+    const notice = () => ui.get('#connection-notice').dataset['state'];
+    ui.render(data);
+    ui.setOffline(true);
+    ui.streams[0]!.onmessage?.({ data: '{"state":' });
+    await settle();
+    expect(notice()).toBe('offline');
+    // A good message clears it: the next plain break is ridden out again.
+    await vi.advanceTimersByTimeAsync(1_000);
+    ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 2 });
+    await settle();
+    expect(notice()).toBe('connected');
+    ui.streams.at(-1)!.onerror?.();
+    await settle();
+    expect(notice()).toBe('connected');
+  });
+  it('reports why a read failed without quoting what Lugn answered', async () => {
+    const data = ui.payload();
+    ui.render(data);
+    ui.answerState({ body: 'secret-answer' });
+    ui.streams[0]!.onerror?.();
+    await settle();
+    ui.answerState(undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    ui.streams.at(-1)!.emit({ ...data, deliveryRevision: 2 });
+    await settle();
+    expect(ui.reports).toHaveLength(1);
+    expect(ui.reports[0]!['readError']).toBe('SyntaxError');
+    expect(JSON.stringify(ui.reports)).not.toContain('secret');
+  });
+  it('gives a woken page the same twenty seconds before the notice', async () => {
+    const notice = () => ui.get('#connection-notice').dataset['state'];
+    const document = runInContext('document', ui.context) as {
+      visibilityState: string;
+    };
+    ui.render(ui.payload());
+    document.visibilityState = 'hidden';
+    ui.documentListeners.get('visibilitychange')?.();
+    await vi.advanceTimersByTimeAsync(120_000);
+    ui.setOffline(true);
+    document.visibilityState = 'visible';
+    ui.documentListeners.get('visibilitychange')?.();
+    await settle();
+    expect(notice()).toBe('connected');
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(notice()).toBe('offline');
   });
   it('does not call the page stale for the time it spent hidden', async () => {
     const data = ui.payload();

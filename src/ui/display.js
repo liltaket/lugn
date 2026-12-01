@@ -275,6 +275,8 @@ let reconnectDelay = 1000;
 let shownAt = 0;
 // The interruption in progress, reported to Lugn once the stream is back.
 let linkLoss = null;
+// The stream sent something the page could not use, and nothing good since.
+let unusableStream = false;
 let streamWatchdog;
 let latestDeliveryRevision = -1;
 let currentInstanceId;
@@ -300,6 +302,11 @@ const UNSTABLE_FIELDS =
   /"(?:deliveryRevision|generatedAt|revision|updatedAt|evaluatedAt)":\d+/g;
 let drawnStreamKey = '';
 let reloadForNewInstance = 0;
+
+function markFresh() {
+  lastFreshAt = Date.now();
+  unusableStream = false;
+}
 
 function acceptPayload(payload, streamKey = '') {
   if (
@@ -342,7 +349,7 @@ function acceptPayload(payload, streamKey = '') {
   latestDeliveryRevision = Number.isInteger(payload.deliveryRevision)
     ? payload.deliveryRevision
     : latestDeliveryRevision;
-  lastFreshAt = Date.now();
+  markFresh();
   setConnection('connected', 'Lugn ansluten');
   render(payload);
   drawnStreamKey = streamKey;
@@ -371,7 +378,7 @@ function acceptCompactHeartbeat(data) {
     latestPayload.state.revision = revision;
   latestPayload.generatedAt = Number(generatedAt);
   payloadReceivedAt = monotonicNow();
-  lastFreshAt = Date.now();
+  markFresh();
   return true;
 }
 
@@ -397,7 +404,7 @@ function acceptUnchangedHeartbeat(data, key, eventId) {
     latestPayload.state.revision = revision;
   latestPayload.generatedAt = Number(generatedAt);
   payloadReceivedAt = monotonicNow();
-  lastFreshAt = Date.now();
+  markFresh();
   return true;
 }
 
@@ -493,6 +500,7 @@ function connectStream() {
         timer = window.setTimeout(refresh, STREAM_CHECK_MS);
       }
     } catch {
+      unusableStream = true;
       retryStream('message');
     }
   };
@@ -3490,7 +3498,13 @@ async function readState() {
     }
   } catch (error) {
     if (streamHealthy && error?.status !== 401 && error?.status !== 403) return;
-    if (linkLoss) linkLoss.readError = String(error?.message ?? error?.name);
+    if (linkLoss) {
+      // Only fixed words: a parse error quotes the answer it could not read.
+      const message = String(error?.message);
+      linkLoss.readError = /^(state_\d{3}|invalid_state)$/.test(message)
+        ? message
+        : String(error?.name);
+    }
     if (error?.status === 401 || error?.status === 403) {
       disconnectStream();
       setConnection(
@@ -3501,8 +3515,10 @@ async function readState() {
     } else if (
       // An answer the page could not use is not a hiccup that passes.
       answered ||
+      error?.status ||
+      unusableStream ||
       !lastFreshAt ||
-      Date.now() - lastFreshAt >= OFFLINE_AFTER_MS
+      Date.now() - Math.max(lastFreshAt, shownAt) >= OFFLINE_AFTER_MS
     ) {
       setConnection(
         'offline',

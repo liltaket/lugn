@@ -154,7 +154,8 @@ export function loadPlaces(path: string): {
   });
   const nearest = (latitude: number, longitude: number): PlaceRow | null => {
     const scale = Math.cos((latitude * Math.PI) / 180);
-    const reach = MAX_PLACE_DISTANCE_KM / KM_PER_DEGREE;
+    // With a margin, so rounding cannot leave out a place at exactly the limit.
+    const reach = MAX_PLACE_DISTANCE_KM / KM_PER_DEGREE + 1e-9;
     // Near a pole the reach spans every longitude.
     const across = scale > 0 ? reach / scale : 360;
     const west = placeCell(Math.max(-180, longitude - across));

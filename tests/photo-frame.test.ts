@@ -580,7 +580,7 @@ describe('processing and places', () => {
     const everyRow = (latitude: number, longitude: number) => {
       const scale = Math.cos((latitude * Math.PI) / 180);
       let best: string | null = null;
-      let bestDistance = 30;
+      let bestDistance = Infinity;
       for (const [name, lat, lon] of rows) {
         const distance = Math.hypot(
           (lon - longitude) * 111.32 * scale,
@@ -588,7 +588,7 @@ describe('processing and places', () => {
         );
         if (distance < bestDistance) [best, bestDistance] = [name, distance];
       }
-      return best;
+      return bestDistance <= 30 ? best : null;
     };
     let found = 0;
     for (const [lat, lon] of centres)
@@ -604,6 +604,15 @@ describe('processing and places', () => {
     expect(found).toBeGreaterThan(500);
     expect(place(10, 10)).toBe('first twin');
     expect(place(90, 0)).toBe(everyRow(90, 0));
+  });
+  it('keeps a place at exactly the limit, where rounding could miss it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'lugn-places-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'places.tsv');
+    // Near a pole, 30 km from the query and just across a cell border.
+    const latitude = -89.95661000481999;
+    await writeFile(file, `edge\t${latitude}\t180\tSE`);
+    expect(loadPlaceLookup(file)(latitude, -175.8616016608909)).toBe('edge');
   });
   it('looks up a whole album of places without holding Lugn up', () => {
     const place = loadPlaceLookup(

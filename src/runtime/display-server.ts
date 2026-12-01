@@ -1423,25 +1423,32 @@ export class LugnDisplayServer {
     // A slow kiosk gets no history: while its last message is still on the way
     // nothing is queued, and the newest snapshot follows once it has caught up.
     let stall: NodeJS.Timeout | undefined;
-    let heldHeartbeat = false;
+    let held: 'update' | 'heartbeat' | undefined;
     const caughtUp = (): void => {
       clearTimeout(stall);
       stall = undefined;
-      const heartbeat = heldHeartbeat;
-      heldHeartbeat = false;
-      send(heartbeat);
+      const next = held;
+      held = undefined;
+      if (next) send(next === 'heartbeat');
+    };
+    // The limit runs from the write that blocked, not from the next news.
+    const awaitDrain = (): void => {
+      if (stall) return;
+      response.once('drain', caughtUp);
+      stall = setTimeout(() => {
+        closedBy = 'stalled';
+        response.destroy();
+      }, STREAM_STALL_LIMIT_MS);
+    };
+    const write = (message: string): void => {
+      if (!response.write(message)) awaitDrain();
     };
     const send = (heartbeat = false): void => {
       if (response.destroyed) return;
       if (response.writableNeedDrain) {
-        heldHeartbeat ||= heartbeat;
-        if (!stall) {
-          response.once('drain', caughtUp);
-          stall = setTimeout(() => {
-            closedBy = 'stalled';
-            response.destroy();
-          }, STREAM_STALL_LIMIT_MS);
-        }
+        if (heartbeat) held = 'heartbeat';
+        else held ??= 'update';
+        awaitDrain();
         return;
       }
       if (
@@ -1463,11 +1470,11 @@ export class LugnDisplayServer {
             deliveryRevision: payload.deliveryRevision,
             generatedAt: payload.generatedAt,
           });
-          response.write(`id: ${payload.state.revision}\ndata: ${beat}\n\n`);
+          write(`id: ${payload.state.revision}\ndata: ${beat}\n\n`);
           return;
         }
         lastKey = key;
-        response.write(`id: ${payload.state.revision}\ndata: ${json}\n\n`);
+        write(`id: ${payload.state.revision}\ndata: ${json}\n\n`);
       } catch {
         closedBy = 'error';
         response.destroy();
