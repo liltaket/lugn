@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  addExtraEffects,
   applyEffect,
   loadGoveeEffects,
   effectOptions,
@@ -120,6 +121,88 @@ describe('Govee MQTT discovery', () => {
         interfaceAddress: '192.168.10.132',
         devices: [device, { ...device, id: 'strip_2' }],
       }),
+    ).toThrow();
+  });
+});
+
+describe('extra Govee effects', () => {
+  // One layer without brightness entries and with a single colour.
+  const param = (colour: string) =>
+    Buffer.from(`010d00000001000000000001${colour}`, 'hex').toString('base64');
+  const green = param('00ff00');
+  const source: GoveeEffect = {
+    ...effect,
+    sku: 'H70C1',
+    name: 'Classic Christmas',
+    sceneCode: 900,
+    sceneParam: green,
+  };
+  const withExtras = (extraEffects: unknown[]) =>
+    GoveeBridgeConfigSchema.parse({
+      cacheDirectory: '/tmp/cache',
+      interfaceAddress: '192.168.10.132',
+      devices: [{ ...device, extraEffects }],
+    }).devices;
+  const own = () =>
+    new Map([['strip_1', effectOptions([{ ...effect, sceneParam: green }])]]);
+
+  it('borrows from another model and recolours under new names', async () => {
+    const load = vi.fn(async (sku: string) =>
+      sku === 'H70C1' ? [source] : [{ ...effect, sceneParam: green }],
+    );
+    const catalogs = own();
+    await addExtraEffects(
+      withExtras([
+        { name: 'Jul', sku: 'H70C1', effect: 'Classic Christmas' },
+        { name: 'Red', effect: 'Forest', recolor: { '*': 'ff0000' } },
+      ]),
+      catalogs,
+      '/tmp/cache',
+      load,
+    );
+    expect(load.mock.calls).toEqual([
+      ['H70C1', '/tmp/cache', ['Classic Christmas']],
+      ['H612A', '/tmp/cache', ['Forest']],
+    ]);
+    const options = catalogs.get('strip_1')!;
+    expect([...options.keys()]).toEqual(['Forest', 'Jul', 'Red']);
+    expect(options.get('Jul')).toMatchObject({
+      sku: 'H612A',
+      sceneCode: 900,
+      sceneParam: green,
+    });
+    expect(options.get('Red')!.sceneParam).toBe(param('ff0000'));
+    expect(options.get('Forest')!.sceneParam).toBe(green);
+  });
+
+  it('leaves out what it cannot offer and keeps the catalog', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const catalogs = own();
+    await addExtraEffects(
+      withExtras([
+        { name: 'Offline', sku: 'H7020', effect: 'Candy Cane' },
+        { name: 'Missing', sku: 'H70C1', effect: 'Unknown' },
+        { name: 'Forest', sku: 'H70C1', effect: 'Classic Christmas' },
+        { name: 'Lugn', sku: 'H70C1', effect: 'Classic Christmas' },
+      ]),
+      catalogs,
+      '/tmp/cache',
+      async (sku) => {
+        if (sku === 'H7020') throw new Error('offline fixture');
+        return [source];
+      },
+    );
+    expect([...catalogs.get('strip_1')!.keys()]).toEqual(['Forest']);
+    expect(catalogs.get('strip_1')!.get('Forest')!.sceneCode).toBe(212);
+    expect(warn).toHaveBeenCalledTimes(4);
+    warn.mockRestore();
+  });
+
+  it('rejects duplicate names and malformed colours', () => {
+    const extra = { name: 'Red', effect: 'Forest' };
+    expect(() => withExtras([extra, extra])).toThrow();
+    expect(() =>
+      withExtras([{ ...extra, recolor: { '*': '#ff0000' } }]),
     ).toThrow();
   });
 });

@@ -32,6 +32,34 @@ not the active scene. After a companion-only restart an existing handoff appears
 as **Extern (okänd effekt)** until a new choice is made. This is a status option,
 not an effect to play.
 
+## Extra effects: other models and colours
+
+A LAN device can offer more options than its own catalog holds. Add
+`extraEffects` to the device in the companion configuration:
+
+```json
+"extraEffects": [
+  { "name": "Classic Christmas", "sku": "H70C1", "effect": "Classic Christmas" },
+  { "name": "Breathing red", "effect": "Mother's Hug", "recolor": { "*": "ff0000" } },
+  { "name": "Still red and green", "effect": "Watermelon", "recolor": { "ff5149": "ff0000" } }
+]
+```
+
+- `name` is the option shown in the selector and preset editor, and must not
+  repeat an existing one.
+- `effect` is the label in the source catalog. `sku` names the model whose
+  catalog holds it and defaults to the lamp's own.
+- `recolor` replaces `rrggbb` colours in every layer of a type 2 scene; `*`
+  covers every colour not listed. Layout, movement and brightness stay as they
+  were. The layer format follows
+  [govee-ble-local](https://github.com/Brady-Woods/govee-ble-local) 1.10.0.
+
+An extra effect that cannot be loaded or encoded is left out with a warning and
+the rest of the catalog stays available. Selected source entries are cached as
+`<sku>.extra.json`. A scene made for another model may light a lamp differently
+or incompletely, so look at each one on the lamp before relying on it. Restart
+the companion after changing the list.
+
 ## Command scheduling and feedback
 
 Commands to different fixtures run independently. Physical writes to the same

@@ -18,6 +18,7 @@ import { z } from 'zod';
 import {
   encodeGoveeEffectCommand,
   fetchGoveeEffectLibrary,
+  recolorGoveeScene,
   type GoveeEffect,
 } from '../adapters/govee-lan-effects.js';
 import { loadRuntimeConfig, type RuntimeConfig } from './config.js';
@@ -28,6 +29,23 @@ import {
 
 export const RESUME_LUGN = 'Lugn';
 export const EXTERNAL_UNKNOWN = 'Extern (okänd effekt)';
+const ColourSchema = z.string().regex(/^[0-9a-f]{6}$/, 'Use rrggbb');
+/** An extra option borrowed from a catalog, optionally in other colours. */
+const ExtraEffectSchema = z
+  .object({
+    name: z.string().min(1).max(255),
+    /** Label in the source model's catalog. */
+    effect: z.string().min(1).max(255),
+    /** Source model; defaults to the lamp's own. */
+    sku: z
+      .string()
+      .regex(/^H[A-Z0-9]{4,11}$/)
+      .optional(),
+    recolor: z
+      .record(z.union([ColourSchema, z.literal('*')]), ColourSchema)
+      .optional(),
+  })
+  .strict();
 const DeviceSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9_]{1,48}$/),
@@ -38,6 +56,15 @@ const DeviceSchema = z
       .string()
       .regex(/^(?:[A-Fa-f0-9]{2}:){7}[A-Fa-f0-9]{2}$/)
       .transform((v) => v.toUpperCase()),
+    extraEffects: z
+      .array(ExtraEffectSchema)
+      .max(32)
+      .refine(
+        (extras) =>
+          new Set(extras.map((extra) => extra.name)).size === extras.length,
+        'Duplicate extra effect name',
+      )
+      .optional(),
   })
   .strict();
 export const GoveeBridgeConfigSchema = z
@@ -148,11 +175,13 @@ export function selectDiscovery(device: GoveeBridgeDevice, options: string[]) {
 export async function loadGoveeEffects(
   sku: string,
   directory: string,
+  labels?: readonly string[],
 ): Promise<GoveeEffect[]> {
-  const cache = join(directory, `${sku}.json`);
+  // A selection is cached apart so it never replaces a lamp's whole catalog.
+  const cache = join(directory, `${sku}${labels ? '.extra' : ''}.json`);
   try {
     // Store parsed, validated records. No account/device information is in this cache.
-    const effects = await fetchGoveeEffectLibrary(sku);
+    const effects = await fetchGoveeEffectLibrary(sku, fetch, labels);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(`${cache}.tmp`, JSON.stringify(effects), { mode: 0o600 });
     await rename(`${cache}.tmp`, cache);
@@ -186,6 +215,67 @@ export async function loadGoveeEffects(
       ...(cmdVersion === undefined ? {} : { cmdVersion }),
     }));
   }
+}
+
+/**
+ * Add each lamp's extra effects to its options. One that cannot be loaded or
+ * encoded is left out with a warning; the ordinary catalog stays available.
+ */
+export async function addExtraEffects(
+  devices: readonly GoveeBridgeDevice[],
+  catalogs: Map<string, Map<string, GoveeEffect>>,
+  directory: string,
+  load: typeof loadGoveeEffects = loadGoveeEffects,
+): Promise<void> {
+  const wanted = new Map<string, Set<string>>();
+  for (const device of devices)
+    for (const extra of device.extraEffects ?? []) {
+      const sku = extra.sku ?? device.sku;
+      wanted.set(sku, (wanted.get(sku) ?? new Set()).add(extra.effect));
+    }
+  const sources = new Map(
+    await Promise.all(
+      [...wanted].map(async ([sku, labels]) => {
+        const effects = await load(sku, directory, [...labels].sort()).catch(
+          () => [],
+        );
+        return [sku, effectOptions(effects)] as const;
+      }),
+    ),
+  );
+  for (const device of devices)
+    for (const extra of device.extraEffects ?? []) {
+      const options = catalogs.get(device.id)!;
+      try {
+        const source = sources.get(extra.sku ?? device.sku)!.get(extra.effect);
+        if (!source) throw new Error('not in the source catalog');
+        if (
+          options.has(extra.name) ||
+          extra.name === RESUME_LUGN ||
+          extra.name === EXTERNAL_UNKNOWN
+        )
+          throw new Error('name is already taken');
+        const effect: GoveeEffect = {
+          ...source,
+          sku: device.sku,
+          name: extra.name,
+        };
+        if (extra.recolor) {
+          if (effect.sceneType !== 2)
+            throw new Error('only type 2 scenes can be recolored');
+          effect.sceneParam = recolorGoveeScene(
+            effect.sceneParam,
+            extra.recolor,
+          );
+        }
+        encodeGoveeEffectCommand(effect);
+        options.set(extra.name, effect);
+      } catch (error) {
+        console.warn(
+          `Govee extra effect unavailable on ${device.id}: ${extra.name} (${error instanceof Error ? error.message : 'invalid'})`,
+        );
+      }
+    }
 }
 
 export type EffectBridgePort = {
@@ -240,6 +330,7 @@ export async function startGoveeBridge(
       );
     }),
   );
+  await addExtraEffects(config.devices, catalogs, config.cacheDirectory);
   const lan = new GoveeLanTransport(config);
   await lan.start();
   const headers = {
