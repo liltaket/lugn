@@ -444,7 +444,8 @@ The pager follows the responsiveness rules above:
   [Hub rule](HUB-RULES.md) shows a scene. It draws Hem's date and clock, a
   headline, one line, up to three actions (Hem's own commands) and the weather
   where Hem keeps music. The `natt` scene is the time alone on a nearly black
-  screen.
+  screen. It can be swiped away from, and an untouched Hub goes back to it
+  after two minutes.
 - **Dator** (`computer-page.js`) is in the pager only while a rule shows it:
   processor, graphics, memory and swap, the busiest programs, the network and
   the disk, from the [statistics publisher](../agents/linux/stats/README.md).

@@ -137,7 +137,7 @@ Lugn follows: unknown never behaves as away, empty or idle.
 | `"hide": ["kameror"]`                             | These pages cannot be reached (swiping skips them, the navbar has no button to them).                                                                                                                                      |
 | `"dim": 0.4`                                      | Brightness, 1 = unchanged, 0.05 at the least. A Hub cannot dim its own panel, so a black sheet is faded over the page.                                                                                                     |
 | `"show": ["dator"]`                               | Lets a conditional page into the pager (see below).                                                                                                                                                                        |
-| `"scene": "godnatt"`                              | The greeting page: lets it in, brings it up once when the rule starts (`returnTo` Hem) and tells it which scene it is: `godmorgon`, `godnatt`, `hem` or `natt`. `natt` also locks the Hub to it. See below.                |
+| `"scene": "godnatt"`                              | The greeting page: lets it in, brings it up once when the rule starts (`returnTo` Hem) and tells it which scene it is: `godmorgon`, `godnatt`, `hem` or `natt`. See below.                                                 |
 | `"tags": ["night"]`                               | Free labels on `<html>` as `data-hub-tags="night"`, for CSS (`[data-hub-tags~='night'] …`) and scripts. Lower-case, digits and `-`.                                                                                        |
 
 Pages are `home`, `halsning`, `music`, `foto`, `kameror`, `clock`, `dator`,
@@ -210,12 +210,18 @@ The greeting page is one template with the date, the clock, a headline, one
 line under it, up to three actions and the weather. The `scene` effect chooses
 which scene it is in:
 
-| Scene       | Meant for                                                                                      |
-| ----------- | ---------------------------------------------------------------------------------------------- |
-| `godmorgon` | From 06:00 until 15 minutes after a lamp is first turned on after 06:00.                       |
-| `godnatt`   | Bedtime on the bed Hub (22:30–02:30): the few controls you need and tomorrow's weather.        |
-| `hem`       | The first 15 minutes after coming home.                                                        |
-| `natt`      | Night with every lamp off: an almost black screen with a faint clock; the Hub is locked to it. |
+| Scene       | Meant for                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------- |
+| `godmorgon` | From 06:00 until 15 minutes after a lamp is first turned on after 06:00.                          |
+| `godnatt`   | Bedtime on the bed Hub (22:30–02:30): the few controls you need and tomorrow's weather.           |
+| `hem`       | The first 15 minutes after coming home.                                                           |
+| `natt`      | Night with every lamp off: an almost black screen with a faint clock. It can be swiped away from. |
+
+No scene locks a Hub: every other page stays within a swipe. While the scene is
+`natt`, a Hub that nobody has touched for two minutes goes back to the night
+sheet (Musik is kept while something may be playing). When another scene takes
+over, a Hub whose greeting was swiped away from in the last half minute stays
+where it is; the night itself comes up as soon as it begins.
 
 Only one scene is shown. The rules decide by `priority`; the highest that
 applies wins, so arriving home late gives Välkommen hem first and then
