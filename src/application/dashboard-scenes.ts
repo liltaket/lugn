@@ -66,6 +66,36 @@ export function withRoomPresets(
 }
 
 /**
+ * Vardagsljus never lights the ceiling lamp, whatever was saved for it. A
+ * zoned ceiling lamp cannot be trusted to come on with its main light off, so
+ * the only way to keep the main light dark is to leave the whole lamp off.
+ */
+export function keepEverydayCeilingOff(
+  scene: LightingScene,
+  targets: readonly string[],
+): LightingScene {
+  const ceiling = findCeilingTarget(targets);
+  if (scene.id !== 'scene.everyday_light' || ceiling === undefined)
+    return scene;
+  const kelvin = scene.lighting[ceiling]?.colorTemperature;
+  const govee = Object.fromEntries(
+    Object.entries(scene.govee ?? {}).filter(([target]) => target !== ceiling),
+  );
+  return SceneSchema.parse({
+    ...scene,
+    lighting: {
+      ...scene.lighting,
+      [ceiling]: {
+        power: false,
+        brightness: 0,
+        ...(kelvin === undefined ? {} : { colorTemperature: kelvin }),
+      },
+    },
+    govee: Object.keys(govee).length === 0 ? undefined : govee,
+  });
+}
+
+/**
  * Completes legacy white intent without replacing per-lamp Kelvin, and lifts WLED.
  */
 function normalizeRoomScenes(
