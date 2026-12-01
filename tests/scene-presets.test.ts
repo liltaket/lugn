@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { withRoomPresets } from '../src/application/dashboard-scenes.js';
+import {
+  keepRestoredEverydayCeilingOff,
+  withRoomPresets,
+} from '../src/application/dashboard-scenes.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { LightingScene } from '../src/core/schemas.js';
@@ -188,6 +191,109 @@ describe('persistent dashboard presets', () => {
       }
     },
   );
+  it('leaves a default Vardagsljus waiting for its first activation', async () => {
+    const { engine } = await fixture();
+    const snapshot = engine.getLightingIntentSnapshot();
+    expect(snapshot).toMatchObject({
+      currentScene: 'scene.everyday_light',
+      sceneRevision: 0,
+    });
+    const initial = structuredClone(snapshot);
+    keepRestoredEverydayCeilingOff(snapshot);
+    expect(snapshot).toEqual(initial);
+  });
+
+  it('preserves a manual ceiling power override with no chosen brightness', async () => {
+    const { engine } = await fixture();
+    const actor = { type: 'user' as const };
+    await engine.activateScene('scene.everyday_light', actor);
+    await engine.setLighting('lighting.ceiling', { power: true }, { actor });
+    const snapshot = engine.getLightingIntentSnapshot();
+    const device = snapshot.devices['lighting.ceiling']!;
+    expect(device.ownership.power?.kind).toBe('override');
+    expect(device.effectiveDesired.brightness).toBeUndefined();
+    const manual = structuredClone(device.effectiveDesired);
+    keepRestoredEverydayCeilingOff(snapshot);
+    expect(device.effectiveDesired).toEqual(manual);
+  });
+
+  it('restores a previously applied Vardagsljus with the ceiling off', async () => {
+    const { directory, engine } = await fixture();
+    const everyday = engine.scenes.get('scene.everyday_light')!;
+    const oldPreset: LightingScene = {
+      ...everyday,
+      lighting: {
+        ...everyday.lighting,
+        'lighting.ceiling': {
+          power: true,
+          brightness: 55,
+          colorTemperature: 2700,
+        },
+        'lighting.wled': {
+          power: true,
+          brightness: 31,
+          colorTemperature: 2700,
+        },
+      },
+      govee: { 'lighting.ceiling': { zones: { main: false, ring: true } } },
+    };
+    engine.saveSceneDefinition({ ...oldPreset, govee: undefined });
+    await engine.activateScene(oldPreset.id, { type: 'user' });
+    const statePath = join(directory, 'restored.json');
+    const snapshot = engine.getLightingIntentSnapshot();
+    snapshot.appliedScene = oldPreset;
+    await writeFile(statePath, JSON.stringify({ version: 1, snapshot }));
+    await writeFile(
+      `${statePath}.scenes.json`,
+      JSON.stringify({
+        version: 1,
+        scenes: [oldPreset],
+        deletedSceneIds: [],
+      }),
+    );
+    const configPath = join(directory, 'runtime.json');
+    vi.stubEnv('LUGN_TEST_PRESET_HA_TOKEN', 'test-token');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        http: { host: '127.0.0.1', port: await findAvailablePort() },
+        homeAssistant: {
+          baseUrl: 'http://home-assistant.invalid:8123',
+          tokenEnv: 'LUGN_TEST_PRESET_HA_TOKEN',
+          entities: {
+            'lighting.ceiling': 'light.ceiling',
+            'lighting.wled': 'light.wled',
+          },
+        },
+        scenes: [],
+      }),
+    );
+    const runtime = await startRuntime(configPath, {
+      lightingIntentPath: statePath,
+      homeAssistantFetch: async () => new Response('[]', { status: 200 }),
+      createHomeAssistantSocket: () => ({
+        addEventListener() {},
+        send() {},
+        close() {},
+      }),
+    });
+    try {
+      const restored = runtime.engine.getLightingIntentSnapshot();
+      expect(restored.currentScene).toBe(oldPreset.id);
+      expect(restored.devices['lighting.ceiling']).toMatchObject({
+        baselineDesired: { power: false, brightness: 0 },
+        effectiveDesired: { power: false, brightness: 0 },
+      });
+      expect(
+        restored.appliedScene?.govee?.['lighting.ceiling'],
+      ).toBeUndefined();
+      expect(restored.devices['lighting.wled']?.effectiveDesired).toEqual(
+        oldPreset.lighting['lighting.wled'],
+      );
+    } finally {
+      await runtime.stop();
+    }
+  });
   it('persists exact edits and tombstones after generated presets, without lighting commands', async () => {
     const { path, adapter, engine, store } = await fixture();
     const original = structuredClone(engine.scenes.get('scene.soft_light')!);
@@ -211,6 +317,76 @@ describe('persistent dashboard presets', () => {
         'lighting.wled'
       ]?.brightness,
     ).toBe(23);
+  });
+
+  it('keeps the ceiling off in a saved or newly edited Vardagsljus', async () => {
+    const { path } = await fixture();
+    const saved = {
+      id: 'scene.everyday_light',
+      name: 'Vardagsljus',
+      lighting: {
+        'lighting.ceiling': {
+          power: true,
+          brightness: 55,
+          colorTemperature: 3000,
+        },
+        'lighting.wled': {
+          power: true,
+          brightness: 40,
+          colorTemperature: 3000,
+        },
+      },
+      govee: { 'lighting.ceiling': { zones: { main: false, ring: true } } },
+    };
+    await writeFile(
+      path,
+      JSON.stringify({ version: 1, scenes: [saved], deletedSceneIds: [] }),
+    );
+    const f = await fixture(path);
+    const loaded = await f.store.load(baseScenes);
+    const everyday = loaded.find((s) => s.id === 'scene.everyday_light')!;
+    const off = { power: false, brightness: 0, colorTemperature: 3000 };
+    expect(everyday.lighting['lighting.ceiling']).toEqual(off);
+    expect(everyday.lighting['lighting.wled']).toEqual(
+      saved.lighting['lighting.wled'],
+    );
+    expect(everyday.govee).toBeUndefined();
+
+    // Saving it lit again, or leaving the ceiling out, still stores OFF.
+    f.engine.saveSceneDefinition(everyday);
+    for (const lighting of [
+      saved.lighting,
+      { 'lighting.wled': saved.lighting['lighting.wled'] },
+    ]) {
+      const updated = await f.store.update(f.engine, everyday.id, {
+        name: 'Vardagsljus',
+        lighting,
+        expectedScene: f.engine.scenes.get(everyday.id)!,
+      });
+      expect(updated.lighting['lighting.ceiling']).toMatchObject({
+        power: false,
+        brightness: 0,
+      });
+    }
+
+    await f.engine.activateScene(everyday.id, { type: 'user' });
+    const ceiling = f.adapter.dispatched.filter(
+      (command) => command.target === 'lighting.ceiling',
+    );
+    expect(ceiling.length).toBeGreaterThan(0);
+    for (const command of ceiling) {
+      expect(command.values).toEqual({ power: false });
+      expect(command.govee).toBeUndefined();
+    }
+  });
+
+  it('leaves other presets free to light the ceiling', async () => {
+    const f = await fixture();
+    const created = await f.store.create(f.engine, {
+      name: 'Tak',
+      lighting: { 'lighting.ceiling': { power: true, brightness: 40 } },
+    });
+    expect(created.lighting['lighting.ceiling']?.power).toBe(true);
   });
 
   it('keeps current lamp intent during edit/delete and applies edits on reapply', async () => {

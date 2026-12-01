@@ -4,7 +4,10 @@ import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { LugnEngine } from '../application/lugn-engine.js';
-import { synchronizeSceneColorTemperature } from '../application/dashboard-scenes.js';
+import {
+  keepEverydayCeilingOff,
+  synchronizeSceneColorTemperature,
+} from '../application/dashboard-scenes.js';
 import {
   LightingValuesSchema,
   SceneSchema,
@@ -138,7 +141,9 @@ export class ScenePresetStore {
     );
     for (const scene of this.data.scenes)
       scenes.set(scene.id, structuredClone(scene));
-    return [...scenes.values()];
+    return [...scenes.values()].map((scene) =>
+      keepEverydayCeilingOff(scene, this.options.deviceIds),
+    );
   }
 
   create(
@@ -185,7 +190,10 @@ export class ScenePresetStore {
       };
       this.validateTargets(requested);
       this.validateGoveeCapabilities(engine, requested);
-      const scene = synchronizeSceneColorTemperature(requested, 2700);
+      const scene = synchronizeSceneColorTemperature(
+        keepEverydayCeilingOff(requested, this.options.deviceIds),
+        2700,
+      );
       const next = {
         ...this.data,
         scenes: [...this.data.scenes.filter((entry) => entry.id !== id), scene],

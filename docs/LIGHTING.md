@@ -25,6 +25,13 @@ The runtime adds these room-wide presets for the configured light targets:
 | Musik       | Follows the playing track's artwork colours; see [Dynamic lighting](DYNAMIC-LIGHTING.md).          |
 | Dynamisk    | Adapts to computer activity, room and music; see [Dynamic lighting](DYNAMIC-LIGHTING.md).          |
 
+Vardagsljus keeps the ceiling lamp off even after it has been edited: a saved or
+newly saved Vardagsljus has its ceiling entry, including any Govee zones or
+effect, replaced with OFF. A zoned ceiling lamp (the Govee H60A6) lights its
+main panel whenever it is powered on, so a ring-only setting still lit the whole
+lamp. On restart, the Vardagsljus baseline is corrected before Lugn can
+resume it. Explicit manual overrides are preserved.
+
 Musik and Dynamisk are the built-in fallbacks (accents at 35% and 2400 K, or
 40% and 2700 K; ceiling off) until the dynamic controller has something to
 follow. They replace the former Party preset.
