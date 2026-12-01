@@ -1,4 +1,8 @@
-import { SceneSchema, type LightingScene } from '../core/schemas.js';
+import {
+  SceneSchema,
+  type LightingIntentSnapshot,
+  type LightingScene,
+} from '../core/schemas.js';
 
 const ROOM_CCT_MIN_KELVIN = 2700;
 const ROOM_CCT_MAX_KELVIN = 6500;
@@ -93,6 +97,31 @@ export function keepEverydayCeilingOff(
     },
     govee: Object.keys(govee).length === 0 ? undefined : govee,
   });
+}
+
+/** Correct the saved baseline before a previous Vardagsljus can be resumed. */
+export function keepRestoredEverydayCeilingOff(
+  intent: LightingIntentSnapshot,
+): void {
+  if (
+    intent.currentScene !== 'scene.everyday_light' ||
+    intent.sceneRevision === 0
+  )
+    return;
+  const ceiling = findCeilingTarget(Object.keys(intent.devices));
+  if (ceiling === undefined) return;
+  if (intent.appliedScene)
+    intent.appliedScene = keepEverydayCeilingOff(intent.appliedScene, [
+      ceiling,
+    ]);
+  const device = intent.devices[ceiling]!;
+  device.baselineDesired.power = false;
+  device.baselineDesired.brightness = 0;
+  if (device.ownership.power?.kind === 'override') return;
+  device.effectiveDesired.power = false;
+  device.govee = null;
+  if (device.ownership.brightness?.kind !== 'override')
+    device.effectiveDesired.brightness = 0;
 }
 
 /**

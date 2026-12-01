@@ -29,8 +29,8 @@ Vardagsljus keeps the ceiling lamp off even after it has been edited: a saved or
 newly saved Vardagsljus has its ceiling entry, including any Govee zones or
 effect, replaced with OFF. A zoned ceiling lamp (the Govee H60A6) lights its
 main panel whenever it is powered on, so a ring-only setting still lit the whole
-lamp. Use another preset to have the ceiling on. A Vardagsljus that is already
-applied when Lugn restarts is restored as it was until a preset is chosen again.
+lamp. On restart, the Vardagsljus baseline is corrected before Lugn can
+resume it. Explicit manual overrides are preserved.
 
 Musik and Dynamisk are the built-in fallbacks (accents at 35% and 2400 K, or
 40% and 2700 K; ceiling off) until the dynamic controller has something to
