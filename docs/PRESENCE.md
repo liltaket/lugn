@@ -332,6 +332,58 @@ configured lights off, when every light it would turn on was switched off by
 hand, or when a configured room light is already on. Prelight is not limited
 by the time of day. The exact gate is reported in the runtime diagnostics.
 
+## Shelly radar next to the doorway sensor
+
+A Shelly Presence Gen4 added to Home Assistant can be read next to the STL27L
+doorway sensor, to judge whether it is worth keeping. Lugn only listens to it:
+
+```json
+"homeAssistant": {
+  "shellyPresence": {
+    "occupancyEntity": "binary_sensor.shellypresence_<id>_room_belaggning",
+    "objectsEntity": "sensor.shellypresence_<id>_room_upptackta_objekt"
+  }
+}
+```
+
+`objectsEntity` is optional. Without `shellyPresence` nothing below exists.
+
+- **Which sensor Lugn acts on.** Both are read all the time; only one reaches
+  the engine (lights, music, display power). Choose on every Hub's
+  Inställningar page, **Närvaron styrs av** (STL27 or Radar), saved in
+  `<lighting intent path>.hub-settings.json` as `presenceSource`. The default
+  is STL27. A change hands the engine the new sensor's latest report at once.
+  The doorway sensor's approach signal (prelight) still comes from the STL27L:
+  a radar cannot replace it. The count correction ("Jag är här", "1 person")
+  talks to the doorway sensor, so it is offered only while STL27 is chosen.
+- **Radar cooldown** (`radarCooldown`, **Radarn: släck efter**, 0–600 s,
+  default 30). While the radar is the sensor in use, its "empty" waits this
+  long before the engine hears it, with the same countdown as the exit grace;
+  it replaces the exit grace (it does not add to it) and a radar that sees
+  someone again cancels it. The STL27 keeps using the exit grace above.
+- **Two bubbles.** Hem draws the doorway sensor's count and, next to it, the
+  radar's (0, a count, a dot when it sees someone without a count, `?` when
+  unknown). The sensor Lugn acts on has an accent ring. **Visa radarns
+  närvaro** (`radarBubble`) hides the radar's bubble.
+- **Comparison log.** Every report of either sensor is appended to
+  `<lighting intent path>.presence-comparison.jsonl` (one JSON line each:
+  `t`, `source`, `state`, `count`; moved to `.1` past 4 MB), whichever sensor
+  is in use. Read it with
+
+  ```sh
+  npm run build
+  node scripts/presence-compare.mjs <lighting intent path>.presence-comparison.jsonl [hours]
+  ```
+
+  It prints how often the two agree, which one saw someone first and which one
+  let go first (with the median lead, in seconds), and which one was alone and
+  then took it back: "falskt tänd" is a sensor that said occupied while the
+  other said empty and then returned to empty, "falskt släckt" the reverse.
+  Differences shorter than 2 s are counted as simultaneous and credit nobody.
+  Which of the two is right is not known to the log: a sensor that says empty
+  alone and is then followed by the other was right; one that takes it back
+  alone was probably wrong.
+
 ## Future computer-intent inference
 
 Presence alone should not mean "turn the monitor on."

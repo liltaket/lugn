@@ -36,6 +36,11 @@ export class PresenceFeedback {
       ) => Promise<PresenceFeedbackSettings>;
       chime?: PresenceChime;
       onExitPending?: (pending: { startedAt: number; until: number }) => void;
+      /**
+       * A sensor with its own cooldown (the radar) names it here; undefined
+       * means the saved exit grace applies.
+       */
+      exitGraceSecondsOverride?: () => number | undefined;
       initial?: PresenceFeedbackSettings;
     },
   ) {
@@ -44,7 +49,9 @@ export class PresenceFeedback {
     );
     this.grace = new PresenceExitGrace({
       clock: options.clock,
-      graceMs: () => this.settings.exitGraceSeconds * 1000,
+      graceMs: () =>
+        (options.exitGraceSecondsOverride?.() ??
+          this.settings.exitGraceSeconds) * 1000,
       forward: options.forward,
       ...(options.onExitPending === undefined
         ? {}
@@ -78,6 +85,11 @@ export class PresenceFeedback {
     const kind = chimeKind(previous, previousCount, event);
     if (kind && chime[kind])
       this.options.chime.play(kind, chime.volume, chime.style);
+  }
+
+  /** The sensor in use, or its cooldown, changed: re-time a held exit. */
+  graceSourceChanged(): void {
+    this.grace.settingsChanged();
   }
 
   async updateSettings(

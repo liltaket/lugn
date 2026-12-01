@@ -197,7 +197,9 @@ clock page and changes the line under the greeting; other pages are left alone.
 The **Inställningar** page (the last one) changes a few things from the room: the
 wait before an empty room is switched off, when the computer's display sleeps,
 the air reminder's level, the arrival sound, whether the cameras appear on
-motion, and the two switchable rules. The server lists each setting with the
+motion, and the two switchable rules. With a Shelly radar configured it also
+chooses which presence sensor Lugn acts on, the radar's cooldown and whether the
+radar's bubble is drawn (docs/PRESENCE.md). The server lists each setting with the
 values it may take (`payload.settings`), a Hub posts one of them to
 `display-api/setting`, and anything else is refused. Only settings whose feature
 is configured are listed. The reminder level and the switches are kept in
