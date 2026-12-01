@@ -399,6 +399,73 @@ describe('hub-policy.js', () => {
     expect(t.current()).toBe('music');
   });
 
+  describe('the night sheet', () => {
+    const scene = (kind: string, token: string) => ({
+      pages: null,
+      dim: 1,
+      tags: [],
+      scene: { kind, skin: null, rule: kind },
+      focus: { page: 'halsning', returnTo: 'home', rule: kind, token },
+    });
+
+    it('can be swiped away from, and comes back to an untouched Hub', () => {
+      const t = setup();
+      t.apply(scene('natt', 'natt@1'));
+      expect(t.current()).toBe('halsning');
+      t.touch();
+      t.move('home');
+      t.apply(scene('natt', 'natt@1'));
+      t.advance(110_000);
+      expect(t.current()).toBe('home');
+      // Still in use: the wait starts over.
+      t.touch();
+      t.advance(110_000);
+      expect(t.current()).toBe('home');
+      t.advance(15_000);
+      expect(t.current()).toBe('halsning');
+    });
+
+    it('stops pulling the Hub back when the night ends', () => {
+      const t = setup();
+      t.apply(scene('natt', 'natt@1'));
+      t.touch();
+      t.move('home');
+      t.apply({ pages: null, dim: 1, tags: [], scene: null, focus: null });
+      t.advance(10 * 60_000);
+      expect(t.current()).toBe('home');
+    });
+
+    it('does not pull back someone who turned a lamp on from another page', () => {
+      const t = setup();
+      t.apply(scene('natt', 'natt@2'));
+      t.touch();
+      t.move('home');
+      t.advance(5_000);
+      // The lamp ends the night; bedtime was waiting behind it.
+      t.apply(scene('godnatt', 'godnatt@1'));
+      t.advance(10 * 60_000);
+      expect(t.current()).toBe('home');
+    });
+
+    it('still comes up when the lamps go out under a finger', () => {
+      const t = setup();
+      t.apply(scene('godnatt', 'godnatt@1'));
+      t.move('home');
+      t.touch();
+      t.apply(scene('natt', 'natt@2'));
+      expect(t.current()).toBe('halsning');
+    });
+
+    it('lets another scene take an untouched Hub', () => {
+      const t = setup();
+      t.apply(scene('natt', 'natt@1'));
+      t.move('clock');
+      t.advance(60_000);
+      t.apply(scene('godmorgon', 'godmorgon@2'));
+      expect(t.current()).toBe('halsning');
+    });
+  });
+
   it('can be looked at with #scene= in the address', () => {
     const t = setup({
       search: '#scene=godnatt&skin=fodelsedag&name=Alva&age=32',
