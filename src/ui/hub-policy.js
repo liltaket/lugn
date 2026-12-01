@@ -254,6 +254,7 @@
       // waiting behind the one left (bedtime behind the night, say) does not
       // pull the Hub back. The night itself does come up when it begins.
       const left =
+        !preview &&
         focus?.page === 'halsning' &&
         now.page === 'halsning' &&
         !night &&

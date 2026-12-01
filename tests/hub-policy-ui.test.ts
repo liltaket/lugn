@@ -149,10 +149,12 @@ describe('hub-policy.js', () => {
     const policy = (context as Record<string, unknown>)['lugnHubPolicy'] as {
       apply(policy: unknown): void;
       touch(): void;
+      preview(spec: { scene: string }): void;
     };
     return {
       apply: policy.apply,
       touch: policy.touch,
+      preview: policy.preview,
       greetings,
       advance: time.advance,
       calls,
@@ -422,6 +424,15 @@ describe('hub-policy.js', () => {
       t.advance(110_000);
       expect(t.current()).toBe('home');
       t.advance(15_000);
+      expect(t.current()).toBe('halsning');
+    });
+
+    it('explicitly choosing a preview opens it immediately', () => {
+      const t = setup();
+      t.apply(scene('natt', 'natt@1'));
+      t.touch();
+      t.move('info');
+      t.preview({ scene: 'godmorgon' });
       expect(t.current()).toBe('halsning');
     });
 
