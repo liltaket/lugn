@@ -51,10 +51,12 @@ function tile({
   receiver = 'playing',
   computer,
   held = false,
+  scenes = [],
 }: {
   receiver?: string;
   computer?: { active: boolean; playback: string };
   held?: boolean;
+  scenes?: Array<{ id: string; name: string }>;
 }) {
   vi.useFakeTimers();
   const root = new Node();
@@ -70,6 +72,7 @@ function tile({
     Intl,
     musicTarget: 'music.room',
     latestPayload: {
+      scenes,
       state: {
         music: {
           devices: {
@@ -100,6 +103,24 @@ function tile({
 }
 
 afterEach(() => vi.useRealTimers());
+
+it('offers gentle light on waking up, and no full-strength preset', () => {
+  const ids = [
+    'scene.all_off',
+    'scene.soft_light',
+    'scene.movie_light',
+    'scene.everyday_light',
+    'scene.focus_light',
+  ];
+  const page = tile({ scenes: ids.map((id) => ({ id, name: id })) });
+  for (const label of ['Mysljus', 'Filmkväll', 'Vardagsljus'])
+    expect(page.named(label)).toBeDefined();
+  expect(page.named('Fokus')).toBeUndefined();
+  page.named('Filmkväll')!.click();
+  expect(page.sent).toEqual([
+    ['scene:scene.movie_light', { sceneId: 'scene.movie_light' }],
+  ]);
+});
 
 it('sends a Pause the server accepts', () => {
   const page = tile({});
