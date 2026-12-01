@@ -10,8 +10,13 @@ const ROUTINE_URL = `${BASE_PATH}display-api/routine`;
 const BEDTIME_URL = `${BASE_PATH}display-api/bedtime`;
 const SUGGESTION_URL = `${BASE_PATH}display-api/suggestion`;
 const PRINT_LIGHT_URL = `${BASE_PATH}display-api/printer/light`;
+const PROBE_URL = `${BASE_PATH}display-api/probe`;
 const POLL_MS = 2000;
 const STREAM_CHECK_MS = 15000;
+// A failed read is shown as a lost connection only once the page has had
+// nothing fresh for this long. Lugn sends at least every five seconds, and a
+// short network hiccup is over before this.
+const OFFLINE_AFTER_MS = 20000;
 const SENSOR_STALE_AFTER_MS = 15 * 60 * 1000;
 // After a pause the music stays: for the first half minute as it was (just
 // the title), then marked as last played, and it goes after two minutes.
@@ -266,6 +271,12 @@ let eventSource;
 let streamHealthy = false;
 let reconnectTimer;
 let reconnectDelay = 1000;
+// When the page was last shown again: while hidden it takes no updates.
+let shownAt = 0;
+// The interruption in progress, reported to Lugn once the stream is back.
+let linkLoss = null;
+// The stream sent something the page could not use, and nothing good since.
+let unusableStream = false;
 let streamWatchdog;
 let latestDeliveryRevision = -1;
 let currentInstanceId;
@@ -291,6 +302,11 @@ const UNSTABLE_FIELDS =
   /"(?:deliveryRevision|generatedAt|revision|updatedAt|evaluatedAt)":\d+/g;
 let drawnStreamKey = '';
 let reloadForNewInstance = 0;
+
+function markFresh() {
+  lastFreshAt = Date.now();
+  unusableStream = false;
+}
 
 function acceptPayload(payload, streamKey = '') {
   if (
@@ -333,7 +349,7 @@ function acceptPayload(payload, streamKey = '') {
   latestDeliveryRevision = Number.isInteger(payload.deliveryRevision)
     ? payload.deliveryRevision
     : latestDeliveryRevision;
-  lastFreshAt = Date.now();
+  markFresh();
   setConnection('connected', 'Lugn ansluten');
   render(payload);
   drawnStreamKey = streamKey;
@@ -362,7 +378,7 @@ function acceptCompactHeartbeat(data) {
     latestPayload.state.revision = revision;
   latestPayload.generatedAt = Number(generatedAt);
   payloadReceivedAt = monotonicNow();
-  lastFreshAt = Date.now();
+  markFresh();
   return true;
 }
 
@@ -388,7 +404,7 @@ function acceptUnchangedHeartbeat(data, key, eventId) {
     latestPayload.state.revision = revision;
   latestPayload.generatedAt = Number(generatedAt);
   payloadReceivedAt = monotonicNow();
-  lastFreshAt = Date.now();
+  markFresh();
   return true;
 }
 
@@ -402,9 +418,39 @@ function disconnectStream() {
   window.clearTimeout(streamWatchdog);
 }
 
-function retryStream() {
+function noteLinkLoss(cause) {
+  linkLoss ??= {
+    cause,
+    startedAt: Date.now(),
+    silentMs: lastFreshAt ? Date.now() - lastFreshAt : 0,
+    drops: 0,
+    shown: false,
+    readError: '',
+  };
+  return linkLoss;
+}
+
+// Why the connection was interrupted is only known here, on the Hub: Lugn logs
+// it from this report. Best effort, and never in the way of the page.
+function reportLinkLoss() {
+  if (!linkLoss) return;
+  const { startedAt, ...data } = linkLoss;
+  linkLoss = null;
+  void postJson(PROBE_URL, {
+    run: 'link',
+    phase: 'link',
+    data: {
+      ...data,
+      readError: data.readError.slice(0, 120),
+      lostMs: Date.now() - startedAt,
+    },
+  }).catch(() => {});
+}
+
+function retryStream(cause = 'error') {
   disconnectStream();
   if (stopped || document.visibilityState === 'hidden') return;
+  noteLinkLoss(cause).drops += 1;
   window.clearTimeout(reconnectTimer);
   reconnectTimer = window.setTimeout(connectStream, reconnectDelay);
   reconnectDelay = Math.min(30000, reconnectDelay * 2);
@@ -423,12 +469,13 @@ function connectStream() {
   try {
     source = new window.EventSource(EVENTS_URL);
   } catch {
-    retryStream();
+    retryStream('open');
     return;
   }
   eventSource = source;
+  const silent = () => retryStream('silent');
   // Also bound a socket that opens but never supplies usable state.
-  streamWatchdog = window.setTimeout(retryStream, STREAM_CHECK_MS);
+  streamWatchdog = window.setTimeout(silent, STREAM_CHECK_MS);
   source.onmessage = (event) => {
     if (source !== eventSource || stopped) return;
     try {
@@ -446,17 +493,19 @@ function connectStream() {
       streamHealthy = true;
       reconnectDelay = 1000;
       window.clearTimeout(streamWatchdog);
-      streamWatchdog = window.setTimeout(retryStream, STREAM_CHECK_MS);
+      streamWatchdog = window.setTimeout(silent, STREAM_CHECK_MS);
+      reportLinkLoss();
       if (!wasHealthy) {
         window.clearTimeout(timer);
         timer = window.setTimeout(refresh, STREAM_CHECK_MS);
       }
     } catch {
-      retryStream();
+      unusableStream = true;
+      retryStream('message');
     }
   };
   source.onerror = () => {
-    if (source === eventSource) retryStream();
+    if (source === eventSource) retryStream('error');
   };
 }
 
@@ -574,6 +623,7 @@ function setRole(role) {
 }
 
 function setConnection(state, message, retry = false) {
+  if (state === 'offline') noteLinkLoss('read').shown = true;
   if (
     refs.connection.dataset.state === state &&
     refs.connectionMessage.textContent === message &&
@@ -686,8 +736,14 @@ let cachedDateText = '';
 let cachedDateTime = '';
 
 function setClock(afterRender = false) {
-  if (lastFreshAt && Date.now() - lastFreshAt > STREAM_CHECK_MS * 2)
+  if (
+    lastFreshAt &&
+    document.visibilityState !== 'hidden' &&
+    Date.now() - Math.max(lastFreshAt, shownAt) > STREAM_CHECK_MS * 2
+  ) {
+    noteLinkLoss('stale');
     setConnection('offline', 'Inga färska uppdateringar från Lugn.');
+  }
   const nowMs = latestPayload ? estimatedServerNow() : Date.now();
   const now = new Date(nowMs);
   const time = timeFormat.format(now);
@@ -3417,8 +3473,10 @@ async function refresh(afterCommand = false) {
 
 async function readState() {
   const readGeneration = instanceGeneration;
+  let answered = false;
   try {
     const result = await getState();
+    answered = true;
     if (result.text) {
       const key = result.text.replace(UNSTABLE_FIELDS, '');
       if (acceptUnchangedHeartbeat(result.text, key)) return;
@@ -3440,6 +3498,13 @@ async function readState() {
     }
   } catch (error) {
     if (streamHealthy && error?.status !== 401 && error?.status !== 403) return;
+    if (linkLoss) {
+      // Only fixed words: a parse error quotes the answer it could not read.
+      const message = String(error?.message);
+      linkLoss.readError = /^(state_\d{3}|invalid_state)$/.test(message)
+        ? message
+        : String(error?.name);
+    }
     if (error?.status === 401 || error?.status === 403) {
       disconnectStream();
       setConnection(
@@ -3447,7 +3512,14 @@ async function readState() {
         'Kontrollpanelen saknar åtkomst. Öppna den igen från Lugn.',
         true,
       );
-    } else {
+    } else if (
+      // An answer the page could not use is not a hiccup that passes.
+      answered ||
+      error?.status ||
+      unusableStream ||
+      !lastFreshAt ||
+      Date.now() - Math.max(lastFreshAt, shownAt) >= OFFLINE_AFTER_MS
+    ) {
       setConnection(
         'offline',
         lastFreshAt
@@ -4759,6 +4831,7 @@ refs.retry.addEventListener('click', () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    shownAt = Date.now();
     window.clearTimeout(timer);
     connectStream();
     void refresh();

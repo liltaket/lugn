@@ -1,5 +1,5 @@
 import { createServer } from 'node:net';
-import { request } from 'node:http';
+import { request, type IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MusicPlaybackPolicySnapshot } from '../src/application/music-automation.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
@@ -125,6 +125,108 @@ async function setup(streaming = true, music = false, computerAudio = false) {
 }
 
 describe('secret-path Hub state stream', () => {
+  /** A Hub that has stopped reading, with Lugn still having news for it. */
+  async function slowHub() {
+    const { base, engine } = await setup(true, true);
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const get = request(`${base}/events`, resolve);
+      get.on('error', reject);
+      get.end();
+    });
+    response.pause();
+    cleanups.push(async () => {
+      response.destroy();
+    });
+    const music = engine.state.music.devices['music.room']!;
+    const publish = async (title: string) => {
+      music.observed.title = title;
+      engine.state.revision += 1;
+      engine.stream.publish({
+        revision: engine.state.revision,
+        at: engine.state.updatedAt,
+        domains: ['music'],
+        patch: {},
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    // Far more than the socket buffers hold, in messages above Node's limit.
+    const flood = async () => {
+      for (let i = 0; i < 150; i += 1)
+        await publish(`${i}-${'x'.repeat(100_000)}`);
+    };
+    return { response, publish, flood };
+  }
+
+  it('holds news back from a slow Hub and then sends the latest on the same stream', async () => {
+    const { response, flood } = await slowHub();
+    await flood();
+    let received = '';
+    await new Promise<void>((resolve, reject) => {
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => {
+        received += chunk;
+        if (received.includes('"149-x') && received.endsWith('\n\n')) resolve();
+      });
+      response.on('close', () => reject(new Error('Stream was closed')));
+      response.resume();
+    });
+    expect(response.destroyed).toBe(false);
+    // The news in between was skipped, not queued.
+    expect(received.match(/^data: /gm)!.length).toBeLessThan(150);
+  });
+
+  it('counts the stall from the write that blocked, with nothing newer to send', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+    try {
+      const { publish } = await slowHub();
+      // One message far larger than the socket buffers, and no other news.
+      await publish('x'.repeat(30_000_000));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining('by=stalled after=15s'),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  });
+
+  it('closes a stream that takes nothing for too long, and says why', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { response, flood } = await slowHub();
+      await flood();
+      expect(log).not.toHaveBeenCalledWith(
+        expect.stringContaining('display stream closed'),
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      vi.useRealTimers();
+      const closed = new Promise<void>((resolve) =>
+        response.on('close', () => resolve()),
+      );
+      response.on('error', () => {});
+      response.resume();
+      await closed;
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('display stream closed hub=bed by=stalled'),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  });
   it('does not send a publish that only moves counters, but sends real changes and the heartbeat', async () => {
     const { open, engine } = await setup(true, false, false);
     const stream = await open();

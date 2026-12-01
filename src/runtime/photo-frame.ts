@@ -26,6 +26,9 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 const LANDSCAPE_WIDTH = 1024;
 const PORTRAIT_HEIGHT = 640;
 const MAX_PLACE_DISTANCE_KM = 30;
+const KM_PER_DEGREE = 111.32;
+/** Places are bucketed in squares of this size; a lookup reads a handful. */
+const PLACE_CELL_DEGREES = 0.5;
 
 export type PhotoFrameConfig = {
   albumUrl: string;
@@ -116,6 +119,10 @@ export const processPhoto: PhotoProcessor = async (source) => {
 
 type PlaceRow = { name: string; lat: number; lon: number; country: string };
 
+const placeCell = (degrees: number): number =>
+  Math.floor(degrees / PLACE_CELL_DEGREES);
+const cellKey = (y: number, x: number): number => y * 10_000 + x;
+
 export function loadPlaces(path: string): {
   place: PlaceLookup;
   country: CountryLookup;
@@ -136,16 +143,43 @@ export function loadPlaces(path: string): {
           : '',
       });
   }
+  // Every picture with a position is looked up again on each album refresh,
+  // on the thread that runs the room, so a lookup must not read the whole list.
+  const cells = new Map<number, number[]>();
+  rows.forEach((row, index) => {
+    const key = cellKey(placeCell(row.lat), placeCell(row.lon));
+    const cell = cells.get(key);
+    if (cell) cell.push(index);
+    else cells.set(key, [index]);
+  });
   const nearest = (latitude: number, longitude: number): PlaceRow | null => {
     const scale = Math.cos((latitude * Math.PI) / 180);
-    let best: { row: PlaceRow; distance: number } | null = null;
-    for (const row of rows) {
-      const dy = (row.lat - latitude) * 111.32;
-      const dx = (row.lon - longitude) * 111.32 * scale;
-      const distance = Math.hypot(dx, dy);
-      if (!best || distance < best.distance) best = { row, distance };
-    }
-    return best && best.distance <= MAX_PLACE_DISTANCE_KM ? best.row : null;
+    // With a margin, so rounding cannot leave out a place at exactly the limit.
+    const reach = MAX_PLACE_DISTANCE_KM / KM_PER_DEGREE + 1e-9;
+    // Near a pole the reach spans every longitude.
+    const across = scale > 0 ? reach / scale : 360;
+    const west = placeCell(Math.max(-180, longitude - across));
+    const east = placeCell(Math.min(180, longitude + across));
+    const north = placeCell(latitude + reach);
+    let best = -1;
+    let bestDistance = Infinity;
+    for (let y = placeCell(latitude - reach); y <= north; y += 1)
+      for (let x = west; x <= east; x += 1)
+        for (const index of cells.get(cellKey(y, x)) ?? []) {
+          const row = rows[index]!;
+          const dy = (row.lat - latitude) * KM_PER_DEGREE;
+          const dx = (row.lon - longitude) * KM_PER_DEGREE * scale;
+          const distance = Math.hypot(dx, dy);
+          // Of two equally near places the first listed wins.
+          if (
+            distance < bestDistance ||
+            (distance === bestDistance && index < best)
+          ) {
+            best = index;
+            bestDistance = distance;
+          }
+        }
+    return bestDistance <= MAX_PLACE_DISTANCE_KM ? rows[best]! : null;
   };
   return {
     place: (latitude, longitude) => nearest(latitude, longitude)?.name ?? null,
