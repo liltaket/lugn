@@ -83,29 +83,38 @@ function harness(
         },
       };
     },
-    sendCommand: vi.fn(async (action: 'on' | 'off') => {
-      transport.sent.push(action);
-      if (transport.hold) await transport.hold;
-      if (transport.reject) throw new Error('no ack');
-      if (
-        transport.outcome === 'applied' &&
-        transport.power !== 'unknown' &&
-        !transport.lag
-      )
-        transport.power = action === 'off' ? 'off' : 'on';
-      transport.lastCommand = {
-        command_id: '77777777-7777-4777-8777-777777777777',
-        action,
-        outcome: transport.outcome,
-        reason: transport.reason ?? 'display_off',
-        timestamp_ms: 0,
-      };
-      return {
-        outcome: transport.outcome,
-        reason:
-          transport.reason ?? (action === 'off' ? 'display_off' : 'display_on'),
-      } as ComputerDisplayAck;
-    }),
+    sendCommand: vi.fn(
+      async (
+        action: 'on' | 'off',
+        _signal?: AbortSignal,
+        requestedSleep?: boolean,
+      ) => {
+        transport.sent.push(action);
+        if (transport.hold) await transport.hold;
+        if (transport.reject) throw new Error('no ack');
+        if (
+          transport.outcome === 'applied' &&
+          transport.power !== 'unknown' &&
+          !transport.lag
+        )
+          transport.power = action === 'off' ? 'off' : 'on';
+        transport.lastCommand = {
+          command_id: requestedSleep
+            ? 'bed0ff00-7777-8777-8777-777777777777'
+            : '77777777-7777-4777-8777-777777777777',
+          action,
+          outcome: transport.outcome,
+          reason: transport.reason ?? 'display_off',
+          timestamp_ms: 0,
+        };
+        return {
+          outcome: transport.outcome,
+          reason:
+            transport.reason ??
+            (action === 'off' ? 'display_off' : 'display_on'),
+        } as ComputerDisplayAck;
+      },
+    ),
   };
   let evidence: DisplayPowerEvidence | undefined;
   let quiet = false;
@@ -1168,7 +1177,12 @@ describe('DisplayPowerController', () => {
       expect(h.transport.sent).toEqual(['off']);
       await request();
       await h.set({ presence: 'occupied' });
-      expect(h.transport.sent).toEqual(['off']);
+      expect(h.transport.sent).toEqual(['off', 'off']);
+      expect(h.transport.sendCommand).toHaveBeenLastCalledWith(
+        'off',
+        undefined,
+        true,
+      );
     });
 
     it('retries a request that changed nothing three times, then stops', async () => {
@@ -1230,6 +1244,40 @@ describe('DisplayPowerController', () => {
       await flush();
       await flush();
       expect(h.transport.sent).toEqual(['off', 'on', 'off']);
+    });
+
+    it('follows applied wake when the ACK beats the power status', async () => {
+      atDesk();
+      await h.set({ presence: 'confirmed_empty' });
+      await h.advance(2 * MINUTE);
+      let release = () => {};
+      h.transport.hold = new Promise<void>((resolve) => (release = resolve));
+      h.transport.lag = true;
+      await h.set({ presence: 'occupied' });
+      await request();
+      expect(h.transport.sent).toEqual(['off', 'on']);
+      h.transport.hold = undefined;
+      release();
+      await flush();
+      h.transport.power = 'on';
+      h.controller.observe();
+      await flush();
+      expect(h.transport.sent).toEqual(['off', 'on', 'off']);
+    });
+
+    it('preserves explicit sleep across Lugn restart in an empty room', async () => {
+      atDesk();
+      await h.set({ presence: 'confirmed_empty' });
+      await request();
+      expect(h.transport.sent).toEqual(['off']);
+      const lastCommand = h.transport.lastCommand;
+      h.controller.dispose();
+      h = harness();
+      h.transport.power = 'off';
+      h.transport.lastCommand = lastCommand;
+      await h.set({ presence: 'confirmed_empty' });
+      await h.set({ presence: 'occupied' });
+      expect(h.transport.sent).toEqual([]);
     });
 
     it('does nothing while display control is switched off', async () => {

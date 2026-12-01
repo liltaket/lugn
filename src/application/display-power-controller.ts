@@ -5,9 +5,10 @@ import type {
   DisplayPowerSnapshot,
 } from '../core/display-power.js';
 import type { RoomState } from '../core/schemas.js';
-import type {
-  ComputerDisplayState,
-  ComputerDisplayTransport,
+import {
+  isRequestedSleepCommand,
+  type ComputerDisplayState,
+  type ComputerDisplayTransport,
 } from '../adapters/computer-display-mqtt.js';
 
 export type DisplayPowerPolicy = {
@@ -167,11 +168,12 @@ export class DisplayPowerController {
     at: number;
     /** Nobody was at the keyboard when it was asked. */
     wasIdle: boolean;
+    /** Supersede an automatic command even if feedback still reads dark. */
+    sendWhenDark: boolean;
     attempts: number;
     nextAt: number;
   } | null = null;
-  /** The request in flight, if any. */
-  private sending: 'on' | 'off' | null = null;
+  private sending = false;
   private evaluating = false;
   private again = false;
   private disposed = false;
@@ -218,6 +220,12 @@ export class DisplayPowerController {
     this.requested = {
       at: now,
       wasIdle: !!snapshot?.fresh && snapshot.state?.input_idle === true,
+      sendWhenDark:
+        this.offRequested ||
+        this.wakeNeeded ||
+        this.wakeVerifyAt !== null ||
+        this.sending ||
+        this.requested?.sendWhenDark === true,
       attempts: 0,
       nextAt: now,
     };
@@ -234,6 +242,7 @@ export class DisplayPowerController {
     if (!state) return;
     const { clock } = this.options;
     const policy = this.policy();
+    const enabled = this.enabled();
     const now = clock.now();
     const snapshot = this.options.transport.getSnapshot();
     const observation = snapshot?.fresh ? snapshot.state : null;
@@ -275,9 +284,8 @@ export class DisplayPowerController {
     }
     if (!this.startupChecked && observation) {
       // After a restart of Lugn nothing remembers why the display went dark.
-      // If the room is empty now and the agent's last request was a sleep, it
-      // was almost certainly the presence rule (inactivity sleep only happens
-      // with someone in the room), so it still earns a wake on return.
+      // Recover empty-room wake eligibility from the last automatic sleep.
+      // Explicit bed requests carry their own command ID marker.
       this.startupChecked = true;
       if (empty && power === 'off' && lastCommandWasOurSleep(observation)) {
         this.offRequested = true;
@@ -291,11 +299,12 @@ export class DisplayPowerController {
       this.wakeNeeded = false;
       this.wakeVerifyAt = null;
       this.offRequested = false;
-      const { at, wasIdle, attempts } = this.requested;
+      const { at, wasIdle, sendWhenDark, attempts } = this.requested;
       if (
+        !enabled ||
         now - at >= REQUEST_WINDOW_MS ||
-        // A wake on its way would light a screen that still reads dark.
-        ((power === 'off' || power === 'none') && this.sending !== 'on') ||
+        power === 'none' ||
+        (power === 'off' && !sendWhenDark) ||
         // Someone took the keyboard after a failed try: leave their screen.
         (wasIdle && attempts > 0 && inputIdle === false)
       )
@@ -390,7 +399,6 @@ export class DisplayPowerController {
       }
     }
 
-    const enabled = this.enabled();
     if (!enabled) {
       action = null;
       dueAt = null;
@@ -644,31 +652,35 @@ export class DisplayPowerController {
     feedback: boolean,
     kind: SleepKind,
   ): Promise<void> {
-    this.sending = action;
+    this.sending = true;
+    const request = kind === 'requested' ? this.requested : null;
     const epoch = this.epoch;
     let outcome: 'applied' | 'rejected' | 'uncertain' | 'failed' = 'failed';
     let reason: string | null = null;
     try {
-      const ack = await this.options.transport.sendCommand(action);
+      const ack = await this.options.transport.sendCommand(
+        action,
+        undefined,
+        request !== null,
+      );
       outcome = ack.outcome;
       reason = ack.reason;
     } catch {
       outcome = 'failed';
     }
-    this.sending = null;
+    this.sending = false;
     if (this.disposed) return;
     const now = this.options.clock.now();
     this.lastRequest = { action, outcome, reason, at: now };
     if (kind === 'requested') {
-      // Like inactivity sleep, this leaves the empty-room bookkeeping alone.
-      if (this.requested) {
-        this.requested.attempts += 1;
-        this.requested.nextAt = now + REQUEST_RETRY_MS;
-        if (
-          outcome === 'applied' ||
-          this.requested.attempts >= REQUEST_MAX_ATTEMPTS
-        )
-          this.requested = null;
+      // Give feedback time to catch up before the empty-room rule can reassert.
+      if (outcome === 'applied') {
+        if (this.emptySince !== null) this.offAppliedAt = now;
+        this.requested = null;
+      } else if (request && this.requested === request) {
+        request.attempts += 1;
+        request.nextAt = now + REQUEST_RETRY_MS;
+        if (request.attempts >= REQUEST_MAX_ATTEMPTS) this.requested = null;
       }
       this.observe();
       return;
@@ -805,6 +817,7 @@ function lastCommandWasOurSleep(
   return (
     !!last &&
     last.action === 'off' &&
+    !isRequestedSleepCommand(last.command_id) &&
     (last.outcome === 'applied' ||
       (last.outcome === 'uncertain' && last.reason !== 'not_observed'))
   );

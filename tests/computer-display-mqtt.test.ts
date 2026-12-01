@@ -164,6 +164,17 @@ describe('ComputerDisplayMqttAdapter', () => {
     });
   });
 
+  it('marks a requested sleep in the command echoed by the agent', async () => {
+    port.emit('state', state());
+    const pending = adapter.sendCommand('off', undefined, true);
+    const { command } = port.lastCommand();
+    expect(ComputerDisplayCommandSchema.parse(command).command_id).toMatch(
+      /^bed0ff00-\w{4}-8/,
+    );
+    port.emit('ack', ackFor(command));
+    await expect(pending).resolves.toMatchObject({ outcome: 'applied' });
+  });
+
   it('ignores acknowledgements for another connection, action or retained delivery', async () => {
     port.emit('state', state());
     const pending = adapter.sendCommand('on');

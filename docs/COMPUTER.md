@@ -417,7 +417,8 @@ panel setting. The control panel's main switch for display control still applies
 
 It is a person's own request, so occupancy, recent input, playing video and quiet
 hours do not hold it, and it needs no empty room. Like inactivity sleep it earns
-no wake: the keyboard or mouse brings the picture back. A request that changes
+no wake, including after Lugn restarts: the keyboard or mouse brings the picture
+back. A request that changes
 nothing is tried three times, ten seconds apart, and stops early if someone starts
 using the computer in between. If the computer cannot be reached within a minute
 the request is dropped, so the screen never goes dark later by surprise.
