@@ -207,7 +207,7 @@ control panel saves them.
 ## Scenes and greeting days
 
 The greeting page is one template with the date, the clock, a headline, one
-line under it, up to three actions and the weather. The `scene` effect chooses
+line under it, up to four actions and the weather. The `scene` effect chooses
 which scene it is in:
 
 | Scene       | Meant for                                                                                         |
@@ -222,6 +222,10 @@ No scene locks a Hub: every other page stays within a swipe. While the scene is
 sheet (Musik is kept while something may be playing). When another scene takes
 over, a Hub whose greeting was swiped away from in the last half minute stays
 where it is; the night itself comes up as soon as it begins.
+
+`godmorgon` offers Mysljus, Filmkväll, Vardagsljus and music. `godnatt` offers
+Släck allt, Mysljus and Pause while music plays; `hem` offers Vardagsljus,
+Mysljus and music.
 
 Only one scene is shown. The rules decide by `priority`; the highest that
 applies wins, so arriving home late gives Välkommen hem first and then

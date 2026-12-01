@@ -442,7 +442,7 @@ The pager follows the responsiveness rules above:
 
 - **Hälsning** (`greeting-page.js`) is in the pager only while a
   [Hub rule](HUB-RULES.md) shows a scene. It draws Hem's date and clock, a
-  headline, one line, up to three actions (Hem's own commands) and the weather
+  headline, one line, up to four actions (Hem's own commands) and the weather
   where Hem keeps music. The `natt` scene is the time alone on a nearly black
   screen. It can be swiped away from, and an untouched Hub goes back to it
   after two minutes.

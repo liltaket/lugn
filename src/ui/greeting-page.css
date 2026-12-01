@@ -1,5 +1,5 @@
 /* Hälsning (greeting-page.js): Hem's own language on one more page. Date over
-   the clock, one greeting, up to three of Hem's tiles, and one weather panel
+   the clock, one greeting, up to four of Hem's tiles, and one weather panel
    where Hem keeps music. Every rule is scoped under .greeting-page.
    Kept clear: the presence chip (top left, to y 72) and the Bed system
    overlay (x 896 to 1024, y 0 to 72). */
@@ -143,7 +143,8 @@
   align-items: flex-start;
   justify-content: space-between;
   min-width: 0;
-  padding: 16px;
+  /* Four share the row beside the weather: the names need the width. */
+  padding: 16px 14px;
   border: 0;
   border-radius: 22px;
   background: var(--glass);
@@ -168,8 +169,8 @@
 .gp-tile[data-scene='scene.everyday_light'] {
   --scene-color: #ead3a1;
 }
-.gp-tile[data-scene='scene.focus_light'] {
-  --scene-color: #b5ced6;
+.gp-tile[data-scene='scene.movie_light'] {
+  --scene-color: #bcafd2;
 }
 .greeting-page .gp-tile[aria-pressed='true'] {
   background:
