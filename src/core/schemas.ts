@@ -528,6 +528,12 @@ export const PresenceEventSchema = z.object({
   type: z.literal('presence.changed'),
   presence: PresenceSchema,
   personCount: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * With `unknown` only: the sensor is alive but unsure of its own count, and
+   * its best guess is this many people. Never a count to act on; it only lets
+   * Lugn keep a room it already knew was occupied (PresenceSources).
+   */
+  uncertainCount: z.number().int().positive().optional(),
   occurredAt: z.number().nonnegative().optional(),
   source: z.string().optional(),
   /** Local process receipt metadata; never populated from the sensor payload. */
