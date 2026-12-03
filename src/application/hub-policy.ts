@@ -160,7 +160,10 @@ export class HubPolicyEngine {
       birthdays: [],
       days: [],
     },
-    private readonly settings: () => HubSettings = () => defaultHubSettings,
+    private readonly settings: () => Pick<
+      HubSettings,
+      'airPpm' | 'film' | 'away'
+    > = () => defaultHubSettings,
   ) {}
 
   /**

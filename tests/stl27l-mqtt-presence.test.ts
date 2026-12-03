@@ -240,3 +240,32 @@ describe('STL27L MQTT presence adapter', () => {
     ).toEqual([]);
   });
 });
+
+describe('STL27L MQTT presence adapter: an unsure sensor', () => {
+  it('passes its guess along with unknown, only while it is fresh and counts someone', () => {
+    const { clock, events, subscriber } = setup();
+    publishAvailability(subscriber, 'online');
+    publishSnapshot(subscriber, clock, { count: 2, quality: 'UNCERTAIN' });
+    expect(events.at(-1)).toMatchObject({
+      presence: 'unknown',
+      personCount: null,
+      uncertainCount: 2,
+    });
+    publishSnapshot(subscriber, clock, { count: 0, quality: 'UNCERTAIN' });
+    expect(events.at(-1)).not.toHaveProperty('uncertainCount');
+    publishSnapshot(subscriber, clock, { count: 1, quality: 'DEGRADED' });
+    expect(events.at(-1)).toMatchObject({ uncertainCount: 1 });
+    publishAvailability(subscriber, 'offline');
+    expect(events.at(-1)).toMatchObject({ presence: 'unknown' });
+    expect(events.at(-1)).not.toHaveProperty('uncertainCount');
+  });
+
+  it('does not guess once the snapshot is stale', () => {
+    const { clock, events, subscriber } = setup(5_000);
+    publishAvailability(subscriber, 'online');
+    publishSnapshot(subscriber, clock, { count: 2, quality: 'UNCERTAIN' });
+    clock.advanceBy(5_001);
+    expect(events.at(-1)).toMatchObject({ presence: 'unknown' });
+    expect(events.at(-1)).not.toHaveProperty('uncertainCount');
+  });
+});

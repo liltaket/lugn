@@ -129,6 +129,8 @@ const refs = {
   presenceCountValue: document.querySelector('#presence-count-value'),
   presenceCountOne: document.querySelector('#presence-count-one'),
   presenceCountLabel: document.querySelector('#presence-count-label'),
+  presenceRadar: document.querySelector('#presence-radar'),
+  presenceRadarValue: document.querySelector('#presence-radar-value'),
   clockTop: document.querySelector('.clock-top'),
   connection: document.querySelector('#connection-notice'),
   connectionMessage: document.querySelector('#connection-message'),
@@ -643,7 +645,8 @@ function setConnection(state, message, retry = false) {
   renderContext(latestPayload);
   renderScenes(latestPayload);
   renderPresenceCorrection(latestPayload);
-  renderRoomPresence(latestPayload?.state);
+  renderRoomPresence(latestPayload);
+  renderRadarPresence(latestPayload);
   renderEnvironment(latestPayload?.environment);
   renderMusic(latestPayload);
   renderCamera(latestPayload);
@@ -2219,8 +2222,20 @@ function renderEnvironment(environment) {
   }
 }
 
-function renderRoomPresence(state) {
-  const presence = state?.presence;
+// The doorway sensor's own reading. Lugn acts on the engine's presence, which
+// is the radar's while the radar is in charge, so then it is read from here.
+function doorwayPresence(payload) {
+  const sources = payload?.presenceSources;
+  if (sources?.selected === 'shelly')
+    return {
+      state: sources.stl27.state,
+      personCount: sources.stl27.count,
+    };
+  return payload?.state?.presence;
+}
+
+function renderRoomPresence(payload) {
+  const presence = doorwayPresence(payload);
   if (presence?.exitPending) {
     setText(refs.roomPresence, 'Rummet verkar tomt · släcker snart');
     return;
@@ -3345,8 +3360,9 @@ function render(payload, force = false) {
   renderContext(payload);
   renderScenes(payload);
   renderEnvironment(payload?.environment);
-  renderRoomPresence(payload?.state);
+  renderRoomPresence(payload);
   renderPresenceCorrection(payload);
+  renderRadarPresence(payload);
   renderMusic(payload);
   renderCamera(payload);
   renderPrinter(payload);
@@ -3358,10 +3374,47 @@ function render(payload, force = false) {
     window.dispatchEvent?.(new Event('lugn:payload'));
 }
 
+// The radar's bubble: a reading beside the doorway sensor's, so the two can be
+// judged against each other. The one Lugn acts on is ringed.
+function renderRadarPresence(payload) {
+  const sources = payload?.presenceSources;
+  const radar = sources?.shelly;
+  const shown = Boolean(radar) && sources.showRadar === true;
+  refs.presenceRadar.hidden = !shown;
+  delete refs.presenceCountOne.dataset.active;
+  if (!shown) {
+    delete refs.presenceRadar.dataset.active;
+    return;
+  }
+  const radarActive = sources.selected === 'shelly';
+  refs.presenceRadar.dataset.active = String(radarActive);
+  refs.presenceCountOne.dataset.active = String(!radarActive);
+  const count = radar.count;
+  const value =
+    radar.state === 'confirmed_empty'
+      ? '0'
+      : radar.state === 'occupied'
+        ? Number.isInteger(count) && count > 0
+          ? String(count)
+          : '•'
+        : '?';
+  setText(refs.presenceRadarValue, value);
+  const observed =
+    radar.state === 'confirmed_empty'
+      ? 'ser ingen'
+      : radar.state === 'occupied'
+        ? 'ser någon'
+        : 'okänd';
+  refs.presenceRadar.setAttribute(
+    'aria-label',
+    `Radar ${observed}${radarActive ? ' · styr belysningen' : ''}`,
+  );
+}
+
 function renderPresenceCorrection(payload) {
   const available = payload?.presenceCountCorrectionAvailable === true;
   const busy = pending.has('presence:one');
-  const presence = payload?.state?.presence;
+  const presence = doorwayPresence(payload);
   const count = presence?.personCount;
   setText(
     refs.presenceCountValue,

@@ -26,6 +26,10 @@ export type HubSettingsDependencies = {
   saved?: HubSettings | undefined;
   save: (settings: HubSettings) => Promise<HubSettings>;
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
+  /** Offered only when a radar is configured next to the doorway sensor. */
+  radar?: boolean;
+  /** Told after every change to Lugn's own settings. */
+  onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
   camera?: {
     snapshot(): CameraSettingsDocument;
@@ -107,6 +111,7 @@ export class HubSettingsService {
     this.settings = await this.options.save(
       HubSettingsSchema.parse({ ...this.settings, ...change }),
     );
+    this.options.onOwnChange?.({ ...this.settings });
   }
 
   private entries(): Entry[] {
@@ -131,6 +136,36 @@ export class HubSettingsService {
             ...presence.getSettings(),
             exitGraceSeconds: value as number,
           }),
+      });
+    }
+    if (this.options.radar) {
+      entries.push({
+        item: {
+          id: 'presenceSource',
+          label: 'Närvaron styrs av',
+          kind: 'choice',
+          value: this.settings.presenceSource === 'shelly' ? 1 : 0,
+          choices: [
+            { value: 0, label: 'STL27' },
+            { value: 1, label: 'Radar' },
+          ],
+        },
+        apply: (value) =>
+          this.saveOwn({ presenceSource: value === 1 ? 'shelly' : 'stl27' }),
+      });
+      entries.push({
+        item: {
+          id: 'radarCooldown',
+          label: 'Radarn: släck efter',
+          kind: 'choice',
+          value: this.settings.radarCooldown,
+          choices: choices(
+            [0, 10, 20, 30, 45, 60, 120, 300],
+            this.settings.radarCooldown,
+            duration,
+          ),
+        },
+        apply: (value) => this.saveOwn({ radarCooldown: value as number }),
       });
     }
     // The first computer with a managed display.
@@ -205,6 +240,16 @@ export class HubSettingsService {
             now.generation,
           );
         },
+      });
+    if (this.options.radar)
+      entries.push({
+        item: {
+          id: 'radarBubble',
+          label: 'Visa radarns närvaro',
+          kind: 'toggle',
+          value: this.settings.radarBubble,
+        },
+        apply: (value) => this.saveOwn({ radarBubble: value as boolean }),
       });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],
