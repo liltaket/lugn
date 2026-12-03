@@ -546,6 +546,7 @@ export async function startRuntime(
     forward: (event) => presenceFeedback.accept(event),
     record: (report) => presenceComparison?.record(report),
     radarConfigured: radarConfig !== undefined,
+    note: (message) => console.info(`[lugn] ${message}`),
   });
   presenceSourcesHolder.current = presenceSourcesRef;
   const homeAssistantShellyPresence = radarConfig

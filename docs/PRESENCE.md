@@ -50,6 +50,35 @@ Examples that can produce unknown:
 - tracking uncertainty
 - restart before reliable state is established
 
+## Occupied, count unknown
+
+The STL27L reports a quality with its count. Anything but `CERTAIN` (a track
+lost at the door, a person turning round in the doorway) used to make Lugn
+treat the whole room as `unknown`, so lights and music behaved as if nobody was
+home for as long as the sensor stayed unsure, which can be hours.
+
+An unsure sensor that is alive and fresh and still counts at least one person
+now keeps a room Lugn already knew was occupied, as **occupied with the count
+unknown**. It is meant to be hard to satisfy, because a false "someone is here"
+keeps lights on and music playing in an empty room:
+
+- The sensor must be alive and fresh (not offline, not stale) and count at
+  least one person. An unsure sensor that counts nobody stays `unknown`.
+- Lugn must have been told the room was occupied by that same sensor while it
+  was sure. An unsure sensor never starts an occupancy, and one that is sure
+  the room is empty ends it as usual, through the exit grace.
+- It holds for 30 minutes after the sensor was last sure, longer only while
+  the radar (when one is configured) reports that someone is there. The radar
+  reporting nobody never ends a hold early.
+- The count stays unknown, so everything that reacts to several people (the
+  quieter music volume, the chime) does not run on the sensor's unsure guess.
+
+A sensor that merely goes quiet (a late heartbeat on the busy Pi expires the
+snapshot after 7 s) is bridged the same way, but only for 20 seconds, only over
+a room that was occupied, and silence never extends itself.
+
+The Hub reads this as "Antal okänt".
+
 ## Person count
 
 Person count can be known or unknown independently from occupancy. The current
