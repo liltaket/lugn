@@ -73,6 +73,10 @@ keeps lights on and music playing in an empty room:
 - The count stays unknown, so everything that reacts to several people (the
   quieter music volume, the chime) does not run on the sensor's unsure guess.
 
+A sensor that merely goes quiet (a late heartbeat on the busy Pi expires the
+snapshot after 7 s) is bridged the same way, but only for 20 seconds, only over
+a room that was occupied, and silence never extends itself.
+
 The Hub reads this as "Antal okänt".
 
 ## Person count
