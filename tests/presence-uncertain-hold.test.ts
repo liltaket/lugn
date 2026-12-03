@@ -93,7 +93,9 @@ describe('an unsure doorway sensor that still counts people', () => {
     const f = fixture();
     f.sources.acceptStl27(sure('occupied'));
     f.sources.acceptStl27(unsure());
-    expect(f.seen()).toEqual(['occupied:1', 'unknown:null']);
+    // The silence is bridged for a moment (see below), not held as a guess.
+    f.clock.advanceBy(21_000);
+    expect(f.seen()).toEqual(['occupied:1', 'occupied:null', 'unknown:null']);
     expect(f.sources.snapshot().stl27Held).toBe(false);
   });
 
@@ -188,5 +190,44 @@ describe('an unsure doorway sensor that still counts people', () => {
     const unknown = calculateMusicVolume(settings, 0.3, 600, null);
     expect(known.personOffset).not.toBe(0);
     expect(unknown.personOffset).toBe(0);
+  });
+
+  it('bridges a short silence over an occupied room, for 20 seconds at most', () => {
+    const f = fixture();
+    f.sources.acceptStl27(sure('occupied', 2));
+    f.sources.acceptStl27(unsure());
+    expect(f.seen()).toEqual(['occupied:2', 'occupied:null']);
+    f.clock.advanceBy(19_000);
+    // More silence does not stretch it.
+    f.sources.acceptStl27(unsure());
+    expect(f.seen()).toEqual(['occupied:2', 'occupied:null']);
+    f.clock.advanceBy(2_000);
+    expect(f.seen()).toEqual(['occupied:2', 'occupied:null', 'unknown:null']);
+    f.sources.acceptStl27(unsure());
+    expect(f.seen().at(-1)).toBe('unknown:null');
+    expect(f.seen()).not.toContain('confirmed_empty:0');
+  });
+
+  it('never bridges silence over a room that was not occupied', () => {
+    const f = fixture();
+    f.sources.acceptStl27(unsure());
+    f.sources.acceptStl27(sure('confirmed_empty'));
+    f.sources.acceptStl27(unsure());
+    expect(f.seen()).toEqual([
+      'unknown:null',
+      'confirmed_empty:0',
+      'unknown:null',
+    ]);
+  });
+
+  it('a sensor that is sure again ends a bridge and the next silence starts a new one', () => {
+    const f = fixture();
+    f.sources.acceptStl27(sure('occupied'));
+    f.sources.acceptStl27(unsure());
+    f.clock.advanceBy(10_000);
+    f.sources.acceptStl27(sure('occupied'));
+    f.clock.advanceBy(60_000);
+    f.sources.acceptStl27(unsure());
+    expect(f.seen().at(-1)).toBe('occupied:null');
   });
 });

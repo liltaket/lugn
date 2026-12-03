@@ -34,6 +34,14 @@ export type SourceReading = {
  */
 export const DEFAULT_UNCERTAIN_HOLD_MS = 30 * 60_000;
 
+/**
+ * A sensor that goes quiet for a moment (a late heartbeat on a busy Pi, a
+ * broker blip) says `unknown` with no guess. A room that was occupied a
+ * moment ago stays occupied, count unknown, for this long; after that the
+ * silence is treated as what it is.
+ */
+export const SILENCE_BRIDGE_MS = 20_000;
+
 export type PresenceSourcesSnapshot = {
   /** The sensor Lugn acts on now. */
   selected: PresenceSourceId;
@@ -47,6 +55,9 @@ export type PresenceSourcesSnapshot = {
 };
 
 type ChangedEvent = Extract<PresenceInputEvent, { type: 'presence.changed' }>;
+
+/** An unsure or silent doorway sensor, kept as occupied until `until` (null: while the radar agrees). */
+type Held = { event: ChangedEvent; until: number | null };
 
 const RADAR_SOURCE = 'shelly-presence';
 
@@ -67,6 +78,8 @@ export class PresenceSources {
   /** What Lugn was last told on the doorway sensor's behalf. */
   private lastDelivered: string | undefined;
   private held = false;
+  /** When the current silence of the doorway sensor began, if it is silent. */
+  private silenceSince: number | undefined;
   private holdTimer: TimerHandle | undefined;
   private readonly holdMs: number;
   private readonly listeners = new Set<() => void>();
@@ -125,10 +138,16 @@ export class PresenceSources {
       state: event.presence,
       count: event.personCount ?? null,
     });
+    if (!(event.presence === 'unknown' && event.uncertainCount === undefined))
+      this.silenceSince = undefined;
     if (this.selected === 'stl27') {
       const held = this.asHeld(event);
-      this.deliver(held ?? event);
-      this.trackHold(held !== undefined);
+      // A held room is told once, not again for every repeat of the doubt.
+      const repeat =
+        held !== undefined &&
+        this.lastDelivered === `occupied:${held.event.personCount ?? 'null'}`;
+      if (!repeat) this.deliver(held?.event ?? event);
+      this.trackHold(held);
     }
     this.notify();
   }
@@ -191,8 +210,8 @@ export class PresenceSources {
     const last = this.lastStl27Event;
     if (!last) return;
     const held = this.asHeld(last);
-    this.deliver(this.fresh(held ?? last));
-    this.trackHold(held !== undefined);
+    this.deliver(this.fresh(held?.event ?? last));
+    this.trackHold(held);
   }
 
   /** A copy stamped now, without receipt timing, for events Lugn makes itself. */
@@ -222,24 +241,33 @@ export class PresenceSources {
    * - That was recent, or the radar says someone is there right now.
    * The count stays unknown, so nothing that reacts to several people runs.
    */
-  private asHeld(event: ChangedEvent): ChangedEvent | undefined {
-    if (event.presence !== 'unknown' || event.uncertainCount === undefined)
-      return undefined;
+  private asHeld(event: ChangedEvent): Held | undefined {
+    if (event.presence !== 'unknown') return undefined;
+    const now = this.options.clock.now();
+    const kept = (until: number | null): Held => {
+      const held: ChangedEvent = {
+        type: 'presence.changed',
+        presence: 'occupied',
+        personCount: null,
+        occurredAt: event.occurredAt ?? now,
+        source: event.source ?? 'stl27l',
+      };
+      if (event.localReceivedMonotonicAt !== undefined)
+        held.localReceivedMonotonicAt = event.localReceivedMonotonicAt;
+      return { event: held, until };
+    };
+    if (event.uncertainCount === undefined) {
+      // Silence, not doubt: bridged only briefly, and only over an occupied room.
+      if (!this.lastDelivered?.startsWith('occupied')) return undefined;
+      this.silenceSince ??= now;
+      const until = this.silenceSince + SILENCE_BRIDGE_MS;
+      return now < until ? kept(until) : undefined;
+    }
     const sure = this.lastSure;
     if (!sure || sure.state !== 'occupied') return undefined;
-    const radarSaysOccupied = this.shelly?.state === 'occupied';
-    if (!radarSaysOccupied && this.options.clock.now() - sure.at > this.holdMs)
-      return undefined;
-    const held: ChangedEvent = {
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: null,
-      occurredAt: event.occurredAt ?? this.options.clock.now(),
-      source: event.source ?? 'stl27l',
-    };
-    if (event.localReceivedMonotonicAt !== undefined)
-      held.localReceivedMonotonicAt = event.localReceivedMonotonicAt;
-    return held;
+    if (this.shelly?.state === 'occupied') return kept(null);
+    const until = sure.at + this.holdMs;
+    return now <= until ? kept(until) : undefined;
   }
 
   /**
@@ -251,18 +279,19 @@ export class PresenceSources {
     const raw = this.lastStl27Event;
     if (raw.presence !== 'unknown') return;
     const held = this.asHeld(raw);
-    const wanted = held ?? raw;
+    const wanted = held?.event ?? raw;
     const key = `${wanted.presence}:${wanted.personCount ?? 'null'}`;
     if (key !== this.lastDelivered) this.deliver(this.fresh(wanted));
-    this.trackHold(held !== undefined);
+    this.trackHold(held);
   }
 
-  private trackHold(holding: boolean): void {
+  private trackHold(held: Held | undefined): void {
+    const holding = held !== undefined;
     if (holding !== this.held) {
       this.held = holding;
       this.options.note?.(
         holding
-          ? 'The doorway sensor is unsure but counts people: keeping the room occupied, count unknown'
+          ? 'The doorway sensor is unsure or quiet but the room was occupied: keeping it occupied, count unknown'
           : 'The doorway sensor is no longer held as occupied',
       );
     }
@@ -270,12 +299,8 @@ export class PresenceSources {
       this.options.clock.clearTimeout(this.holdTimer);
       this.holdTimer = undefined;
     }
-    const sure = this.lastSure;
-    if (holding && sure && this.shelly?.state !== 'occupied') {
-      const wait = Math.max(
-        0,
-        sure.at + this.holdMs - this.options.clock.now(),
-      );
+    if (held && held.until !== null) {
+      const wait = Math.max(0, held.until - this.options.clock.now());
       this.holdTimer = this.options.clock.setTimeout(() => {
         this.holdTimer = undefined;
         this.reevaluate();
