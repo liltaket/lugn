@@ -473,6 +473,37 @@ At or above `brightElevation` the lamp uses `twilight.brightness`, at or below
 steps of 5. A brightness set by hand wins until the next scene. A running Govee
 effect rotation receives the new level together with its next step.
 
+### Quiet hours: dark late at night, lit again at dawn
+
+By default the window stays lit all night, until the sun is up. `quiet` keeps it
+dark in the small hours instead:
+
+```json
+"windowLighting": {
+  "target": "lighting.window_strip",
+  "maxSunElevation": 6,
+  "quiet": { "from": "23:30", "resumeElevation": -8 }
+}
+```
+
+From `from` (Europe/Stockholm, `HH:MM`, after midnight is fine) the window and
+its seasonal switches are off. In the morning they come back as soon as the sun
+is **rising** and has reached `resumeElevation` (degrees, default `-8` or
+`maxSunElevation` if that is lower; it may not be above `maxSunElevation`). From
+there everything is as without `quiet`: the lamp follows the scene, presence
+and twilight levels until daylight puts it out. The quiet period ends at noon
+at the latest.
+
+- The direction comes from the `rising` attribute of `sun.sun`; without it Lugn
+  compares the last two elevation readings. Until the direction is known the
+  window stays dark, which can only delay a morning start.
+- The start time needs no sun event: Lugn checks it every 30 seconds.
+- Quiet hours only ever switch the window off. They do not light it outside the
+  schedule above, and Helt släckt and the sleep scene still win.
+- As with daylight, switching the window on by hand during quiet hours does not
+  stick; it is put out again on the next check.
+- Restart after changing configuration.
+
 ### Season: Christmas loop and decorations
 
 `seasonal` adds a yearly period in which the window runs a Govee app-effect loop

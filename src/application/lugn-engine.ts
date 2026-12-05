@@ -107,6 +107,7 @@ import {
   WindowLightingSchema,
   seasonActive,
   windowBrightnessAt,
+  windowQuietAt,
   type WindowLighting,
 } from '../core/window-lighting.js';
 
@@ -225,6 +226,8 @@ const runtimeHistoryLimit = 256;
 export class LugnEngine {
   private readonly windowLighting: WindowLighting | undefined;
   private sunElevation: number | undefined;
+  /** Whether the sun is rising, when Home Assistant or the last two readings say. */
+  private sunRising: boolean | undefined;
   /** Govee intents the season owns; scene and manual intents are never listed. */
   private readonly seasonalIntents = new WeakMap<
     object,
@@ -237,11 +240,20 @@ export class LugnEngine {
     { state: boolean; settled: boolean; attempts: number; attemptedAt: number }
   >();
 
-  async handleSunElevation(elevation: number | null): Promise<void> {
+  async handleSunElevation(
+    elevation: number | null,
+    rising?: boolean,
+  ): Promise<void> {
     // Brief HA outages retain the last known daylight state. At startup no
     // reading means off until HA supplies a usable sun elevation.
     if (elevation === null || !Number.isFinite(elevation)) return;
     const firstReading = this.sunElevation === undefined;
+    // Without the sun entity's own direction, the last change tells it.
+    this.sunRising =
+      rising ??
+      (this.sunElevation !== undefined && elevation !== this.sunElevation
+        ? elevation > this.sunElevation
+        : this.sunRising);
     this.sunElevation = elevation;
     await this.reconcileWindowLighting(firstReading);
   }
@@ -320,6 +332,10 @@ export class LugnEngine {
       this.state.lighting.currentScene !== 'scene.sleep' &&
       this.sunElevation !== undefined &&
       this.sunElevation <= settings.maxSunElevation &&
+      !windowQuietAt(settings, this.clock.now(), {
+        elevation: this.sunElevation,
+        rising: this.sunRising,
+      }) &&
       (settings.presenceMode === 'always' ||
         (settings.presenceMode === 'home'
           ? this.state.presence.home.state !== 'away'
@@ -5823,8 +5839,12 @@ export class LugnEngine {
     this.lightingEnforcementTimer = this.clock.setTimeout(() => {
       this.lightingEnforcementTimer = undefined;
       this.scheduleLightingEnforcement();
-      // A season can start, end or need a retry without any sun or room event.
-      if (this.windowLighting?.seasonal && !this.prelightActive)
+      // A season can start, end or need a retry, and quiet hours can begin,
+      // without any sun or room event.
+      if (
+        (this.windowLighting?.seasonal || this.windowLighting?.quiet) &&
+        !this.prelightActive
+      )
         void this.reconcileWindowLighting();
       void this.enforceLighting();
     }, lightingEnforcementIntervalMs);
