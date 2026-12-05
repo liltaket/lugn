@@ -3,8 +3,8 @@ import {
   blockersShowVideo,
   DynamicLightingConfigSchema,
   classifySituation,
-  morningStrength,
-  msUntilMorningChange,
+  dayCurveDepth,
+  msUntilDayCurveChange,
   planDynamicLighting,
   sameDynamicValues,
   steamAppIdFromResourceClass,
@@ -359,85 +359,136 @@ describe('game cover', () => {
   });
 });
 
-describe('mornings', () => {
-  // The room's own shares: the table lamp and the desk spot softer than the rest.
+describe('time of day', () => {
+  // The room's own shares: the front and one strip may go darker than the rest.
   const cozy = DynamicLightingConfigSchema.parse({
     targets: config.targets,
-    morning: {
-      targets: { 'lighting.front': 0.3, 'lighting.strip_a': 0.3 },
+    dayCurve: {
+      targets: { 'lighting.front': 0.2, 'lighting.strip_a': 0.2 },
     },
   });
-  const plan = (over: Partial<DynamicInputs>) =>
-    planDynamicLighting('adaptive', inputs(over), cozy);
+  const plan = (over: Partial<DynamicInputs>, using = cozy) =>
+    planDynamicLighting('adaptive', inputs(over), using);
+  const at = (time: string) => Date.parse(`2026-12-01T${time}:00+01:00`);
 
   it.each([
-    ['05:59', 0],
-    ['06:00', 1],
-    ['10:00', 1],
-    ['10:30', 0.5],
+    ['00:00', 1],
+    ['03:00', 1],
+    ['05:30', 1],
+    ['06:15', 0.875],
+    ['07:00', 0.75],
+    ['08:00', 0.575],
+    ['09:00', 0.4],
     ['11:00', 0],
-    ['20:00', 0],
-  ])('%s Stockholm has strength %s', (time, strength) => {
+    ['14:00', 0],
+    ['17:00', 0],
+    ['18:30', 0.125],
+    ['20:00', 0.25],
+    ['21:00', 0.45],
+    ['22:00', 0.65],
+    ['23:00', 0.825],
+    ['23:59', 0.9971],
+  ])('%s Stockholm has depth %s', (time, depth) => {
+    expect(dayCurveDepth(at(time), cozy.dayCurve)).toBeCloseTo(depth, 3);
+  });
+
+  it('is much dimmer in the early morning than in the middle of the day', () => {
+    const early = dayCurveDepth(at('06:30'), cozy.dayCurve);
+    const noon = dayCurveDepth(at('13:00'), cozy.dayCurve);
+    expect(early).toBeGreaterThan(0.8);
+    expect(noon).toBe(0);
+  });
+
+  it('follows the wall clock in summer time and can be switched off', () => {
+    const summer = Date.parse('2026-07-01T08:00:00+02:00');
+    expect(dayCurveDepth(summer, cozy.dayCurve)).toBeCloseTo(0.575, 3);
+    expect(dayCurveDepth(summer, { ...cozy.dayCurve, enabled: false })).toBe(0);
     expect(
-      morningStrength(Date.parse(`2026-12-01T${time}:00+01:00`), cozy.morning),
-    ).toBeCloseTo(strength);
+      msUntilDayCurveChange(summer, { ...cozy.dayCurve, enabled: false }),
+    ).toBeNull();
   });
 
   it.each([
-    ['05:55:30', 4.5 * 60_000],
-    ['06:00:00', 15 * 60_000],
-    ['09:59:00', 60_000],
-    ['10:20:15', 45_000],
-    ['11:00:00', 15 * 60_000],
+    // Moving: every five minutes, and exactly at a point.
+    ['08:00:00', 5 * 60_000],
+    ['19:00:00', 5 * 60_000],
+    ['10:58:30', 90_000],
+    // Flat: not for more than a quarter of an hour, and exactly when it starts to move.
+    ['13:00:00', 15 * 60_000],
+    ['03:00:00', 15 * 60_000],
+    ['16:58:30', 90_000],
   ])('%s Stockholm is looked at again in %i ms', (time, wait) => {
     expect(
-      msUntilMorningChange(
+      msUntilDayCurveChange(
         Date.parse(`2026-12-01T${time}+01:00`),
-        cozy.morning,
+        cozy.dayCurve,
       ),
     ).toBe(wait);
   });
 
-  it('follows the wall clock in summer time and can be switched off', () => {
-    const at = Date.parse('2026-07-01T08:00:00+02:00');
-    expect(morningStrength(at, cozy.morning)).toBe(1);
-    expect(morningStrength(at, { ...cozy.morning, enabled: false })).toBe(0);
+  it('is the usual look in the middle of the day', () => {
+    expect(plan({ dayDepth: 0 }).targets).toEqual(plan({}).targets);
+    expect(plan({ dayDepth: 0 }).evidence).not.toContain(
+      'Time of day: dimmer and slightly warmer lamps',
+    );
   });
 
-  it('dims and warms the desk, each lamp by its share', () => {
-    const morning = plan({ morning: 1 });
-    expect(morning.targets).toMatchObject({
-      'lighting.front': { brightness: 20, colorTemperature: 2700 },
-      'lighting.strip_a': { brightness: 14, colorTemperature: 2700 },
-      'lighting.strip_b': { brightness: 27, colorTemperature: 2700 },
-      'lighting.desk': { brightness: 48, colorTemperature: 2700 },
-      // Already warm whites keep their own colour; the bias light stays white.
-      'lighting.under_bed': { brightness: 12, colorTemperature: 2400 },
-      'lighting.monitor': { brightness: 21, colorTemperature: 6500 },
+  it('dims the desk at night, each lamp by its share, and warms whites only slightly', () => {
+    const night = plan({ dayDepth: 1 });
+    expect(night.targets).toMatchObject({
+      'lighting.front': { brightness: 13, colorTemperature: 4000 - 350 },
+      'lighting.strip_a': { brightness: 9, colorTemperature: 3650 },
+      'lighting.strip_b': { brightness: 18, colorTemperature: 3650 },
+      'lighting.desk': { brightness: 32, colorTemperature: 3650 },
+      'lighting.ceiling': { brightness: 24, colorTemperature: 3650 },
+      'lighting.under_bed': { brightness: 8, colorTemperature: 2250 },
+      // The bias light behind the monitor keeps its own white.
+      'lighting.monitor': { brightness: 14, colorTemperature: 6500 },
     });
-    expect(morning.evidence).toContain('Morning: dimmer and warmer lamps');
+    expect(night.evidence).toContain(
+      'Time of day: dimmer and slightly warmer lamps',
+    );
   });
 
-  it('is halfway back in the middle of the fade', () => {
-    expect(plan({ morning: 0.5 }).targets['lighting.desk']).toMatchObject({
-      brightness: 64,
-      colorTemperature: 3400,
+  it('keeps working light clearly cooler than evening light at every hour', () => {
+    const work = (dayDepth: number) =>
+      plan({ dayDepth }).targets['lighting.desk'] as {
+        colorTemperature: number;
+      };
+    const relax = (dayDepth: number) =>
+      plan({ dayDepth, computer: computer({ locked: true }) }).targets[
+        'lighting.front'
+      ] as { colorTemperature: number };
+    for (const depth of [0, 0.25, 0.5, 0.75, 1]) {
+      expect(
+        work(depth).colorTemperature - relax(depth).colorTemperature,
+      ).toBeGreaterThanOrEqual(1000);
+      // The whole day moves a white by well under 400 K.
+      expect(4000 - work(depth).colorTemperature).toBeLessThan(400);
+      expect(2700 - relax(depth).colorTemperature).toBeLessThan(250);
+    }
+  });
+
+  it('is halfway at depth one half', () => {
+    expect(plan({ dayDepth: 0.5 }).targets['lighting.desk']).toMatchObject({
+      brightness: 56,
+      colorTemperature: 3800,
     });
   });
 
   it('dims music colours without changing them, and leaves off lamps off', () => {
-    const morning = plan({
-      morning: 1,
+    const night = plan({
+      dayDepth: 1,
       computer: computer({ locked: true }),
       musicPlaying: true,
       palette: [[200, 30, 30]],
     });
-    expect(morning.targets['lighting.strip_a']).toEqual({
+    expect(night.targets['lighting.strip_a']).toEqual({
       power: true,
-      brightness: 17,
+      brightness: 11,
       rgb: [200, 30, 30],
     });
-    expect(morning.targets['lighting.desk']).toEqual({ power: false });
+    expect(night.targets['lighting.desk']).toEqual({ power: false });
   });
 
   it('leaves films, the Musik scene and an unknown computer alone', () => {
@@ -445,41 +496,108 @@ describe('mornings', () => {
       { computer: computer({ fullscreen: true, activity: 'video' }) },
       { computer: null },
     ])
-      expect(plan({ ...over, morning: 1 }).targets).toEqual(plan(over).targets);
+      expect(plan({ ...over, dayDepth: 1 }).targets).toEqual(
+        plan(over).targets,
+      );
     const music: Partial<DynamicInputs> = {
       musicPlaying: true,
       palette: [[200, 30, 30]],
     };
     expect(
-      planDynamicLighting('music', inputs({ ...music, morning: 1 }), cozy),
+      planDynamicLighting('music', inputs({ ...music, dayDepth: 1 }), cozy),
     ).toEqual(planDynamicLighting('music', inputs(music), cozy));
   });
 
-  it('refuses a share for a lamp without a role, and a window past midnight', () => {
-    for (const morning of [
-      { targets: { 'lighting.other': 0.5 } },
-      { from: '22:00', to: '06:00' },
-    ])
-      expect(
-        DynamicLightingConfigSchema.safeParse({
-          targets: config.targets,
-          morning,
-        }).success,
-      ).toBe(false);
+  it('never warms a white below 2200 K or leaves a lamp dark', () => {
+    const lowest = DynamicLightingConfigSchema.parse({
+      targets: { 'lighting.desk': 'decor' },
+      dayCurve: { minBrightness: 0.05, warmMired: 100 },
+    });
+    const result = plan({ dayDepth: 1 }, lowest).targets['lighting.desk'];
+    expect(result).toMatchObject({ brightness: 1, colorTemperature: 2200 });
   });
 
-  it('honors a morning Kelvin maximum between rounding steps', () => {
-    const custom = DynamicLightingConfigSchema.parse({
-      targets: { 'lighting.desk': 'desk' },
-      morning: { maxKelvin: 2750 },
+  describe('configuration', () => {
+    const parse = (extra: Record<string, unknown>) =>
+      DynamicLightingConfigSchema.safeParse({
+        targets: config.targets,
+        ...extra,
+      });
+
+    it('refuses a share for a lamp without a role', () => {
+      expect(
+        parse({ dayCurve: { targets: { 'lighting.other': 0.5 } } }).success,
+      ).toBe(false);
+      expect(
+        parse({ morning: { targets: { 'lighting.other': 0.5 } } }).success,
+      ).toBe(false);
     });
-    const result = planDynamicLighting(
-      'adaptive',
-      inputs({ morning: 1 }),
-      custom,
-    );
-    expect(result.targets['lighting.desk']).toMatchObject({
-      colorTemperature: 2750,
+
+    it('refuses points out of order, repeated or past midnight', () => {
+      for (const points of [
+        [
+          { at: '12:00', depth: 0 },
+          { at: '06:00', depth: 1 },
+        ],
+        [
+          { at: '06:00', depth: 0 },
+          { at: '06:00', depth: 1 },
+        ],
+        [{ at: '06:00', depth: 0 }],
+        [
+          { at: '06:00', depth: 0 },
+          { at: '24:00', depth: 1 },
+        ],
+        [
+          { at: '06:00', depth: 0 },
+          { at: '12:00', depth: 1.5 },
+        ],
+      ])
+        expect(parse({ dayCurve: { points } }).success).toBe(false);
+    });
+
+    it('takes a curve of its own', () => {
+      const flat = DynamicLightingConfigSchema.parse({
+        targets: config.targets,
+        dayCurve: {
+          points: [
+            { at: '08:00', depth: 0 },
+            { at: '20:00', depth: 1 },
+          ],
+        },
+      });
+      expect(dayCurveDepth(at('08:00'), flat.dayCurve)).toBe(0);
+      expect(dayCurveDepth(at('14:00'), flat.dayCurve)).toBeCloseTo(0.5);
+      // Past the last point it runs back to the first one of tomorrow.
+      expect(dayCurveDepth(at('02:00'), flat.dayCurve)).toBeCloseTo(0.5);
+    });
+
+    it('still reads the earlier morning setting', () => {
+      const legacy = DynamicLightingConfigSchema.parse({
+        targets: config.targets,
+        morning: {
+          from: '06:00',
+          to: '11:00',
+          brightness: 0.6,
+          maxKelvin: 2700,
+          targets: { 'lighting.front': 0.3 },
+        },
+      });
+      expect(legacy.dayCurve.enabled).toBe(true);
+      expect(legacy.dayCurve.targets).toEqual({ 'lighting.front': 0.3 });
+      expect('morning' in legacy).toBe(false);
+      const off = DynamicLightingConfigSchema.parse({
+        targets: config.targets,
+        morning: { enabled: false },
+      });
+      expect(dayCurveDepth(at('03:00'), off.dayCurve)).toBe(0);
+      // The new setting wins over the old one for the same lamp.
+      const both = DynamicLightingConfigSchema.parse({
+        targets: config.targets,
+        morning: { targets: { 'lighting.front': 0.3 } },
+        dayCurve: { targets: { 'lighting.front': 0.5 } },
+      });
+      expect(both.dayCurve.targets).toEqual({ 'lighting.front': 0.5 });
     });
   });
 });

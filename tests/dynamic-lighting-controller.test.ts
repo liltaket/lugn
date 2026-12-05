@@ -79,7 +79,7 @@ class FakeGameCovers implements GameCoverSource {
 }
 
 async function fixture(over: { settleMs?: number; at?: string } = {}) {
-  const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T19:00:00Z'));
+  const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T11:00:00Z'));
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
     deviceIds: targets,
@@ -177,23 +177,62 @@ async function fixture(over: { settleMs?: number; at?: string } = {}) {
 const user = { type: 'user' as const, id: 'bruno' };
 
 describe('dynamic lighting controller', () => {
-  it('is softer in the morning and eases back while activity stays the same', async () => {
-    // 09:30 in Stockholm: half an hour before the fade begins.
-    const f = await fixture({ at: '2026-11-22T08:30:00Z' });
+  it('is dim and slightly warm at night, and softer in the early morning', async () => {
+    // 02:00 in Stockholm: the deepest point of the curve.
+    const night = await fixture({ at: '2026-11-22T01:00:00Z' });
+    night.computer('desktop');
+    await night.engine.activateScene('scene.adaptive', user);
+    await night.advance(100);
+    expect(night.desired('lighting.desk')).toMatchObject({
+      brightness: 32,
+      colorTemperature: 3650,
+    });
+    // 07:00 in Stockholm: three quarters of the way down.
+    const morning = await fixture({ at: '2026-11-22T06:00:00Z' });
+    morning.computer('desktop');
+    await morning.engine.activateScene('scene.adaptive', user);
+    await morning.advance(100);
+    expect(morning.desired('lighting.desk')).toMatchObject({
+      brightness: 44,
+      colorTemperature: 3700,
+    });
+  });
+
+  it('eases back through the morning while activity stays the same', async () => {
+    // 09:00 in Stockholm, two hours before the usual look is back.
+    const f = await fixture({ at: '2026-11-22T08:00:00Z' });
     f.computer('desktop');
     await f.engine.activateScene('scene.adaptive', user);
     await f.advance(100);
     expect(f.desired('lighting.desk')).toMatchObject({
-      brightness: 48,
-      colorTemperature: 2700,
+      brightness: 61,
+      colorTemperature: 3850,
     });
-    for (let minute = 0; minute < 91; minute += 1) {
+    for (let minute = 0; minute < 121; minute += 1) {
       f.computer('desktop');
       await f.advance(60_000);
     }
+    // Changes smaller than a lamp shows (2 %, 100 K) are not sent again.
+    const desk = f.desired('lighting.desk');
+    expect(desk.brightness).toBeGreaterThanOrEqual(78);
+    expect(desk.colorTemperature).toBeGreaterThanOrEqual(3900);
+  });
+
+  it('dims towards the evening on its own', async () => {
+    // 16:30 in Stockholm; the curve starts to move at 17:00.
+    const f = await fixture({ at: '2026-11-22T15:30:00Z' });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(100);
+    expect(f.desired('lighting.desk').brightness).toBe(80);
+    for (let minute = 0; minute < 211; minute += 1) {
+      f.computer('desktop');
+      await f.advance(60_000);
+    }
+    // 20:00: depth one quarter.
     expect(f.desired('lighting.desk')).toMatchObject({
-      brightness: 80,
-      colorTemperature: 4000,
+      brightness: 68,
+      colorTemperature: 3900,
     });
   });
 
