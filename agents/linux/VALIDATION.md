@@ -241,6 +241,51 @@ consumer owner's check to 18 in the independent check; source age was about
 16 seconds, within the configured 90-second consumer freshness limit. Thus
 the installed agent → existing MQTT broker → actual Lugn API path is verified.
 
+## Browser and window context (2026-12-05)
+
+Software evidence on Kuffe (Kubuntu, 16 cores, shared with other work), a
+throwaway agent and the real `lugn-browser-host` over pipes, a private in-process
+MQTT 3.1.1 broker, and no real desktop (no D-Bus, Wayland or PipeWire). Nothing
+touched the installed agent, broker, browser profile or home directory.
+
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+  `cargo test --locked` (browser validation, closed sets, rebasing, rate limit,
+  framing, expiry, replacement, refresh rule; host integration test against a
+  stand-in agent), `bash tests/install.sh` (`--browser` into a temporary HOME),
+  `shellcheck`, `node tests/kwin.mjs` (visible-window share computation with
+  fakes) and the isolated D-Bus tests `dbus_lifecycle_kwin` and
+  `dbus_visible_windows_kwin` pass.
+- `python3 tests/browser_e2e.py --self-test`: a snapshot through the host appears
+  in a schema-valid MQTT state; identical keepalives publish nothing; a pause is a
+  change publication; a malformed frame gets `{"type":"error","reason":"malformed"}`,
+  clears the observation, and the host reconnects and recovers; closing the host
+  makes the observation unknown.
+- Resources, release build, measured by the self-test over 20 s idle and over 400
+  keepalive-like frames at 18 frames/s (below the 20/s limit): the host used 0.00 %
+  CPU in both (10 ms tick resolution) and 2.4 MiB RSS; the throwaway agent used
+  0.00 % CPU idle and 0.00 % under that load, 7.3 MiB RSS. The host binary is
+  356 KiB. A debug build under the same frame load used 0.27 % CPU.
+- Real browser, 2026-12-05: an unsigned build of the extension loaded into a
+  throwaway **headless Zen** (temporary HOME and profile, not the daily profile),
+  which started the real `lugn-browser-host` through native messaging against a
+  throwaway agent. 13 of 14 checks passed: the extension is recognised under the
+  name `zen`; a local test page is classified with a player; play, pause and play
+  again show as `playing`, `paused`, `playing`; a page without a player in front
+  gives `media: null`; a video playing in a background tab is listed under
+  `background`; switching tabs back puts the player in front again; the feed
+  contains no address, host or title text; a real youtube.com watch page is
+  classified `video/youtube/watch`, shows its player and its pause; a single-page
+  navigation to YouTube home is seen as `page: home`; the results page is
+  classified. The one failed check is that YouTube's own player would not resume
+  after a scripted pause in the headless browser (the element itself stayed
+  `paused`, so the extension correctly kept reporting `paused`). Fullscreen and
+  advertisement detection were checked only against the fake page in
+  `tests/browser-extension.test.ts`, not on live YouTube.
+- Not covered: real KWin scripting (the script runs in `node` against fakes and its
+  D-Bus bridge against a fake KWin), a session in the daily Zen profile, real
+  lamps, MQTT QoS behaviour of mosquitto (the repository's `mqtt_integration.py`
+  needs a mosquitto binary that this machine does not have).
+
 ## Remaining Kubuntu hardware/service checks
 
 Use a private broker/topic and inspect state, availability and events together.

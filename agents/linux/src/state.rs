@@ -39,6 +39,16 @@ pub struct Media {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_at_ms: Option<u64>,
 }
+/// One window that is on the current desktop, not minimized, and shows at
+/// least 5 % of its output. `share_pct` is the visible part, rounded to 5.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VisibleApplication {
+    pub app_id: String,
+    pub resource_class: String,
+    pub fullscreen: bool,
+    pub active: bool,
+    pub share_pct: u8,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Observations {
     pub network_online: Option<bool>,
@@ -47,6 +57,11 @@ pub struct Observations {
     pub active_application: Option<Application>,
     pub audio: Option<Audio>,
     pub media: Option<Vec<Media>>,
+    /// Optional additive fields (BROWSER.md); omitted while unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<crate::browser::BrowserObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_applications: Option<Vec<VisibleApplication>>,
 }
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -56,6 +71,8 @@ pub enum Event {
     Application(Option<Application>),
     Audio(Option<Audio>),
     Media(Option<Vec<Media>>),
+    Browser(Option<crate::browser::BrowserObservation>),
+    VisibleApplications(Option<Vec<VisibleApplication>>),
 }
 impl Observations {
     pub fn apply(&mut self, event: Event) -> bool {
@@ -67,6 +84,8 @@ impl Observations {
             Event::Application(v) => self.active_application = v,
             Event::Audio(v) => self.audio = v,
             Event::Media(v) => self.media = v,
+            Event::Browser(v) => self.browser = v,
+            Event::VisibleApplications(v) => self.visible_applications = v,
         }
         *self != previous
     }
@@ -167,6 +186,7 @@ mod tests {
         for bytes in [
             include_str!("../protocol/state.example.json"),
             include_str!("../protocol/state-unknown.example.json"),
+            include_str!("../protocol/state-browser.example.json"),
         ] {
             let expected: serde_json::Value = serde_json::from_str(bytes).unwrap();
             let state: Snapshot = serde_json::from_str(bytes).unwrap();

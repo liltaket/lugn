@@ -146,6 +146,277 @@
             }
           ]
         },
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "updated_ms",
+            "focused",
+            "windows",
+            "background"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,24}$",
+              "maxLength": 24
+            },
+            "updated_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "focused": { "type": "boolean" },
+            "windows": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["focused", "focused_ms", "state", "tab"],
+                "properties": {
+                  "focused": { "type": "boolean" },
+                  "focused_ms": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "state": {
+                    "enum": ["normal", "maximized", "fullscreen", "minimized"]
+                  },
+                  "tab": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "category",
+                          "site",
+                          "page",
+                          "page_ms",
+                          "activated_ms",
+                          "audible",
+                          "visible",
+                          "media"
+                        ],
+                        "properties": {
+                          "category": {
+                            "enum": [
+                              "video",
+                              "music",
+                              "assistant",
+                              "mail",
+                              "learning",
+                              "docs",
+                              "code",
+                              "social",
+                              "search",
+                              "news",
+                              "shopping",
+                              "other"
+                            ]
+                          },
+                          "site": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[a-z][a-z0-9_]{0,23}$",
+                                "maxLength": 24
+                              },
+                              { "type": "null" }
+                            ]
+                          },
+                          "page": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "watch",
+                                  "shorts",
+                                  "home",
+                                  "results",
+                                  "channel",
+                                  "playlist",
+                                  "live",
+                                  "other"
+                                ]
+                              },
+                              { "type": "null" }
+                            ]
+                          },
+                          "page_ms": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              { "type": "null" }
+                            ]
+                          },
+                          "activated_ms": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              { "type": "null" }
+                            ]
+                          },
+                          "audible": { "type": "boolean" },
+                          "visible": { "type": "boolean" },
+                          "media": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "state",
+                                  "state_ms",
+                                  "changed_ms",
+                                  "fullscreen",
+                                  "ad",
+                                  "live",
+                                  "interaction_ms"
+                                ],
+                                "properties": {
+                                  "state": {
+                                    "enum": [
+                                      "loading",
+                                      "playing",
+                                      "paused",
+                                      "buffering",
+                                      "ended"
+                                    ]
+                                  },
+                                  "state_ms": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "changed_ms": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "fullscreen": { "type": "boolean" },
+                                  "ad": { "type": "boolean" },
+                                  "live": { "type": "boolean" },
+                                  "interaction_ms": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  }
+                                }
+                              },
+                              { "type": "null" }
+                            ]
+                          }
+                        }
+                      },
+                      { "type": "null" }
+                    ]
+                  }
+                }
+              }
+            },
+            "background": {
+              "type": "array",
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["category", "site", "state", "audible"],
+                "properties": {
+                  "category": {
+                    "enum": [
+                      "video",
+                      "music",
+                      "assistant",
+                      "mail",
+                      "learning",
+                      "docs",
+                      "code",
+                      "social",
+                      "search",
+                      "news",
+                      "shopping",
+                      "other"
+                    ]
+                  },
+                  "site": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]{0,23}$",
+                        "maxLength": 24
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "state": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "loading",
+                          "playing",
+                          "paused",
+                          "buffering",
+                          "ended"
+                        ]
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "audible": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "visible_applications": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "app_id",
+              "resource_class",
+              "fullscreen",
+              "active",
+              "share_pct"
+            ],
+            "properties": {
+              "app_id": { "type": "string", "maxLength": 512 },
+              "resource_class": { "type": "string", "maxLength": 512 },
+              "fullscreen": { "type": "boolean" },
+              "active": { "type": "boolean" },
+              "share_pct": { "type": "integer", "minimum": 5, "maximum": 100 }
+            }
+          }
+        },
         "media": {
           "anyOf": [
             {

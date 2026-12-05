@@ -12,8 +12,8 @@ function signal() {
     disconnect(fn) {
       listeners.delete(fn);
     },
-    emit() {
-      for (const fn of [...listeners]) fn();
+    emit(...args) {
+      for (const fn of [...listeners]) fn(...args);
     },
     get size() {
       return listeners.size;
@@ -59,4 +59,127 @@ for (const modern of [true, false]) {
   window.fullScreenChanged.emit();
   assert.equal(reports.length, count);
 }
-console.log('KWin bridge fixtures passed (Plasma 5 and 6 names)');
+
+// Visible applications: only when the agent prepends the flag.
+function geometry(x, y, width, height) {
+  return { x, y, width, height };
+}
+function fakeWindow(name, frame, extra = {}) {
+  return {
+    desktopFileName: name,
+    resourceClass: name,
+    fullScreen: false,
+    normalWindow: true,
+    minimized: false,
+    desktops: [],
+    activities: [],
+    frameGeometry: frame,
+    minimizedChanged: signal(),
+    frameGeometryChanged: signal(),
+    fullScreenChanged: signal(),
+    desktopsChanged: signal(),
+    desktopFileNameChanged: signal(),
+    windowClassChanged: signal(),
+    ...extra,
+  };
+}
+function visibleHarness(flag) {
+  const output = { geometry: geometry(0, 0, 1920, 1080) };
+  const game = fakeWindow('steam_app_620', geometry(0, 0, 1920, 1080), {
+    output,
+  });
+  const zen = fakeWindow('zen', geometry(960, 0, 960, 1080), { output });
+  const hidden = fakeWindow('hidden', geometry(0, 0, 400, 400), {
+    output,
+    minimized: true,
+  });
+  const panel = fakeWindow('plasmashell', geometry(0, 0, 1920, 40), {
+    output,
+    normalWindow: false,
+  });
+  const other = fakeWindow('elsewhere', geometry(0, 0, 800, 800), {
+    output,
+    desktops: [{ id: 'two' }],
+  });
+  const workspace = {
+    activeWindow: zen,
+    currentDesktop: { id: 'one' },
+    windowList: () => [game, zen, hidden, panel, other],
+    stackingOrder: [game, other, hidden, panel, zen],
+    windowActivated: signal(),
+    windowAdded: signal(),
+    windowRemoved: signal(),
+    stackingOrderChanged: signal(),
+    currentDesktopChanged: signal(),
+  };
+  const calls = [];
+  const prefix =
+    flag === undefined ? '' : `var LUGN_VISIBLE_WINDOWS = ${flag};\n`;
+  vm.runInNewContext(
+    prefix +
+      fs.readFileSync(
+        path.join(import.meta.dirname, '../kwin/observe.js'),
+        'utf8',
+      ),
+    {
+      workspace,
+      callDBus: (...args) => calls.push(args.slice(3)),
+    },
+  );
+  return { workspace, calls, game, zen, output };
+}
+for (const flag of [undefined, false]) {
+  const { calls, workspace, zen } = visibleHarness(flag);
+  assert.equal(calls.filter((c) => c[0] === 'ObserveWindows').length, 0);
+  assert.equal(workspace.stackingOrderChanged.size, 0);
+  assert.equal(zen.frameGeometryChanged.size, 0);
+}
+{
+  const { calls, workspace, game, zen } = visibleHarness(true);
+  const sent = () => calls.filter((c) => c[0] === 'ObserveWindows');
+  const last = () => JSON.parse(sent().at(-1)[1]);
+  // Top of the stack first; minimized, non-normal and other-desktop windows are left out.
+  assert.deepEqual(last(), [
+    {
+      app_id: 'zen',
+      resource_class: 'zen',
+      fullscreen: false,
+      active: true,
+      share_pct: 50,
+    },
+    {
+      app_id: 'steam_app_620',
+      resource_class: 'steam_app_620',
+      fullscreen: false,
+      active: false,
+      share_pct: 50,
+    },
+  ]);
+  const count = sent().length;
+  // Nothing moved visibly: no further D-Bus call, however many signals fire.
+  for (let i = 0; i < 50; i++) zen.frameGeometryChanged.emit();
+  workspace.stackingOrderChanged.emit();
+  assert.equal(sent().length, count);
+  // The browser window grows to full width: the game is fully covered and drops out.
+  zen.frameGeometry = geometry(0, 0, 1920, 1080);
+  zen.frameGeometryChanged.emit();
+  assert.deepEqual(
+    last().map((w) => [w.app_id, w.share_pct]),
+    [['zen', 100]],
+  );
+  // Minimizing the browser brings the game back at 100 %.
+  zen.minimized = true;
+  zen.minimizedChanged.emit();
+  assert.deepEqual(
+    last().map((w) => [w.app_id, w.share_pct]),
+    [['steam_app_620', 100]],
+  );
+  // A removed window is forgotten and its signals disconnected.
+  assert.equal(zen.frameGeometryChanged.size, 1);
+  workspace.windowRemoved.emit(zen);
+  assert.equal(zen.frameGeometryChanged.size, 0);
+  assert.equal(game.frameGeometryChanged.size, 1);
+}
+console.log(
+  'KWin bridge fixtures passed (Plasma 5 and 6 names, visible windows)',
+);
