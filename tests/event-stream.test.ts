@@ -4,6 +4,7 @@ import {
   StateEventStream,
 } from '../src/core/event-stream.js';
 import type { RoomState, StateUpdate } from '../src/core/schemas.js';
+import { unknownPlexObservation } from '../src/core/plex.js';
 
 describe('applyStateUpdate', () => {
   it('deep-clones changed domains, shares unchanged domains, and replays without modifying the original', () => {
@@ -22,6 +23,7 @@ describe('applyStateUpdate', () => {
       music: { devices: {}, commands: [], fades: {} },
       computer: { devices: {} },
       context: { mode: 'off', estimate: null },
+      plex: unknownPlexObservation(),
       intent: { holds: [] },
       commands: [],
       diagnostics: [],
@@ -145,6 +147,7 @@ describe('applyStateUpdate', () => {
       music: { devices: {}, commands: [], fades: {} },
       computer: { devices: {} },
       context: { mode: 'off', estimate: null },
+      plex: unknownPlexObservation(),
       intent: { holds: [] },
       commands: [],
       diagnostics: [],
@@ -203,6 +206,7 @@ describe('applyStateUpdate', () => {
       music: { devices: {}, commands: [], fades: {} },
       computer: { devices: {} },
       context: { mode: 'off', estimate: null },
+      plex: unknownPlexObservation(),
       intent: { holds: [] },
       commands: [],
       diagnostics: [],

@@ -69,6 +69,8 @@ import {
   type ComputerPlaybackMqttPort,
 } from '../adapters/computer-playback-mqtt.js';
 import { ComputerMqttAdapter } from '../adapters/computer-mqtt.js';
+import { PlexAdapter, type PlexSocketFactory } from '../adapters/plex.js';
+import { unknownPlexObservation } from '../core/plex.js';
 import { ComputerDisplayMqttAdapter } from '../adapters/computer-display-mqtt.js';
 import { HomeAssistantPowerSensorAdapter } from '../adapters/home-assistant-power-sensor.js';
 import {
@@ -145,6 +147,8 @@ export type LugnRuntimeDependencies = {
   createSensorSocket?: SensorSocketFactory;
   wiimTransport?: WiimTransport;
   wiimUpnpSubscriber?: WiimUpnpSubscriber;
+  plexFetch?: typeof fetch;
+  createPlexSocket?: PlexSocketFactory;
 };
 
 /** Upper bound on the post-connect state query, beyond its own fetch timeout. */
@@ -996,6 +1000,31 @@ export async function startRuntime(
   let sensorAdapter: Stl27lMqttPresenceAdapter | undefined;
   const computerAdapters: ComputerMqttAdapter[] = [];
   const computerStatsAdapters: ComputerStatsMqttAdapter[] = [];
+  let plexAdapter: PlexAdapter | undefined;
+  if (config.plex) {
+    const { token, tokenEnv } = config.plex;
+    if (token === undefined) {
+      // Optional context must never keep the room controller from starting.
+      console.warn(
+        `[lugn] Plex observation is off: environment variable ${tokenEnv} is not set`,
+      );
+      engine.acceptPlexObservation(unknownPlexObservation('disabled'));
+    } else {
+      plexAdapter = new PlexAdapter({
+        config: config.plex,
+        token,
+        ...(dependencies.plexFetch === undefined
+          ? {}
+          : { transport: dependencies.plexFetch }),
+        ...(dependencies.createPlexSocket === undefined
+          ? {}
+          : { createSocket: dependencies.createPlexSocket }),
+        onObservation: (observation) =>
+          engine.acceptPlexObservation(observation),
+        log: (message) => console.info(`[lugn] ${message}`),
+      });
+    }
+  }
   let unsubscribeMqttStatus: (() => void) | undefined;
   let assistantEntities: AssistantEntitiesMqttAdapter | undefined;
   let unsubscribeAssistantEntities: (() => void) | undefined;
@@ -1413,6 +1442,7 @@ export async function startRuntime(
   try {
     sensorAdapter?.start();
     for (const adapter of computerAdapters) adapter.start();
+    plexAdapter?.start();
     for (const adapter of computerStatsAdapters) adapter.start();
     if (homeAssistantWeather && config.homeAssistant.weather) {
       const weatherConfig = config.homeAssistant.weather;
@@ -1494,6 +1524,7 @@ export async function startRuntime(
     for (const sensor of powerSensors.values()) sensor.dispose();
     for (const adapter of computerAdapters) adapter.stop();
     for (const adapter of computerStatsAdapters) adapter.stop();
+    plexAdapter?.stop();
     if (weatherTimer) clearInterval(weatherTimer);
     unsubscribeAssistantEntities?.();
     await assistantEntities?.stop();
@@ -1548,6 +1579,7 @@ export async function startRuntime(
       for (const sensor of powerSensors.values()) sensor.dispose();
       for (const adapter of computerAdapters) adapter.stop();
       for (const adapter of computerStatsAdapters) adapter.stop();
+      plexAdapter?.stop();
       if (weatherTimer) clearInterval(weatherTimer);
       unsubscribeAssistantEntities?.();
       await assistantEntities?.stop();

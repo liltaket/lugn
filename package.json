@@ -19,6 +19,8 @@
     "ha:discover": "npm run build --silent && node dist/runtime/ha-discover.js",
     "onboard": "if [ ! -f dist/runtime/onboard.js ]; then npm run build --silent || exit 1; fi; node dist/runtime/onboard.js",
     "preflight": "npm run build --silent && node dist/runtime/preflight.js",
+    "plex:link": "npm run build --silent && node scripts/plex-link.mjs",
+    "plex:sessions": "npm run build --silent && node scripts/plex-sessions.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -37,6 +39,7 @@
     "mqtt": "^5.16.0",
     "pngjs": "^7.0.0",
     "sharp": "^0.35.5",
+    "ws": "^8.22.0",
     "zod": "^4.6.5"
   },
   "overrides": {
@@ -45,6 +48,7 @@
   "devDependencies": {
     "@types/node": "^26.6.3",
     "@types/pngjs": "^6.0.5",
+    "@types/ws": "^8.18.1",
     "eslint": "^10.11.0",
     "prettier": "^3.9.9",
     "typescript": "^6.0.3",

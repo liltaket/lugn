@@ -35,6 +35,9 @@ Current configuration covers:
   Home Assistant (no outside service) and asks it for the daily forecast with
   `weather.get_forecasts`; the greeting page shows them. Absent: no weather
   anywhere on the Hubs.
+- optional `plex`: read-only Plex playback observation (server address, the
+  name of the environment variable holding its token, which Plex users and
+  players are yours); see [Plex](PLEX.md). Absent: nothing runs;
 - optional `display.greetings`: birthdays and days of your own for the greeting
   page's skins (see [Hub rules](HUB-RULES.md#scenes-and-greeting-days)).
 

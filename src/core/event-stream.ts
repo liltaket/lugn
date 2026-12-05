@@ -86,6 +86,7 @@ export function applyStateUpdate(
     music,
     computer,
     context,
+    plex,
     intent,
     commands,
     diagnostics,
@@ -103,6 +104,7 @@ export function applyStateUpdate(
   if (music !== undefined) newState.music = cloneDeep(music);
   if (computer !== undefined) newState.computer = cloneDeep(computer);
   if (context !== undefined) newState.context = cloneDeep(context);
+  if (plex !== undefined) newState.plex = cloneDeep(plex);
   if (intent !== undefined) newState.intent = cloneDeep(intent);
   if (commands !== undefined) newState.commands = cloneDeep(commands);
   if (diagnostics !== undefined)

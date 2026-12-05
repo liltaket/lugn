@@ -1,6 +1,7 @@
 import { MusicVolumeSettingsSchema } from './music-volume-settings.js';
 import { ComputerStateSchema } from './computer.js';
 import { ContextStateSchema } from './context-fusion.js';
+import { PlexObservationSchema, unknownPlexObservation } from './plex.js';
 import { z } from 'zod';
 
 export const PresenceSchema = z.enum([
@@ -866,6 +867,8 @@ export const RoomStateSchema = z.object({
   computer: ComputerStateSchema.default({ devices: {} }),
   /** Fused multi-device context; `mode` is `off` unless fusion is configured. */
   context: ContextStateSchema.default({ mode: 'off', estimate: null }),
+  /** Plex playback; ephemeral, so it is never restored from saved state. */
+  plex: PlexObservationSchema.default(unknownPlexObservation()),
   intent: z
     .object({ holds: z.array(AutomationHoldSchema) })
     .default({ holds: [] }),
@@ -887,6 +890,7 @@ export const StateUpdateSchema = z.object({
       'music',
       'computer',
       'context',
+      'plex',
       'intent',
       'commands',
       'diagnostics',
@@ -901,6 +905,7 @@ export const StateUpdateSchema = z.object({
     music: RoomStateSchema.shape.music.optional(),
     computer: RoomStateSchema.shape.computer.removeDefault().optional(),
     context: RoomStateSchema.shape.context.removeDefault().optional(),
+    plex: RoomStateSchema.shape.plex.removeDefault().optional(),
     intent: RoomStateSchema.shape.intent.removeDefault().optional(),
     commands: RoomStateSchema.shape.commands.optional(),
     diagnostics: RoomStateSchema.shape.diagnostics.optional(),
