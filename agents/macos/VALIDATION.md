@@ -27,6 +27,12 @@ network, publishing to the real broker. Rust stable on both macOS and Linux.
   wake-ups in the first 107 s of the process, about 30 MB RSS by `ps` (8 MB by `top`).
 - Local Network access works once the app bundle has been approved; as a bare launchd
   binary it was refused with "No route to host".
+- Away mode, simulated by pointing `[home].subnets` at a network the Mac is not on (the
+  Mac stayed where it was): the agent published `home: false`, 60 s later (the configured
+  grace) published `offline`, and then held no TCP connection, used 0.0 % CPU with 4
+  threads, 6 idle wake-ups and about 34 MB RSS after 106 s. Restoring the configuration
+  and restarting the agent returned it to Active with `home: true`. This exercises the
+  decision and teardown, not a real move between networks.
 - Camera/CoreMediaIO queries returned no crash after the property-call signature was
   corrected.
 
@@ -36,8 +42,8 @@ network, publishing to the real broker. Rust stable on both macOS and Linux.
   unit-tested; `display_awake` is sampled at publication because macOS does not reliably
   deliver display-sleep notifications to background processes, and wake handling checks
   the display twice after `HasPoweredOn` before treating it as a user arrival.
-- Leaving the home network (Away mode) on real hardware, and the resource floor while
-  Away or Asleep.
+- Leaving the home network on real hardware (the transition was only simulated, see
+  above) and the resource floor while Asleep.
 - Local Network permission persistence across updates, which needs an Apple Development
   certificate (the test installs were signed ad hoc).
 - Behaviour on macOS versions other than 27.2.
