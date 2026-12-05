@@ -1,5 +1,6 @@
 import { MusicVolumeSettingsSchema } from './music-volume-settings.js';
 import { ComputerStateSchema } from './computer.js';
+import { PlexObservationSchema, unknownPlexObservation } from './plex.js';
 import { z } from 'zod';
 
 export const PresenceSchema = z.enum([
@@ -863,6 +864,8 @@ export const RoomStateSchema = z.object({
   switches: SwitchStateSchema,
   music: MusicStateSchema,
   computer: ComputerStateSchema.default({ devices: {} }),
+  /** Plex playback; ephemeral, so it is never restored from saved state. */
+  plex: PlexObservationSchema.default(unknownPlexObservation()),
   intent: z
     .object({ holds: z.array(AutomationHoldSchema) })
     .default({ holds: [] }),
@@ -883,6 +886,7 @@ export const StateUpdateSchema = z.object({
       'switches',
       'music',
       'computer',
+      'plex',
       'intent',
       'commands',
       'diagnostics',
@@ -896,6 +900,7 @@ export const StateUpdateSchema = z.object({
     switches: RoomStateSchema.shape.switches.optional(),
     music: RoomStateSchema.shape.music.optional(),
     computer: RoomStateSchema.shape.computer.removeDefault().optional(),
+    plex: RoomStateSchema.shape.plex.removeDefault().optional(),
     intent: RoomStateSchema.shape.intent.removeDefault().optional(),
     commands: RoomStateSchema.shape.commands.optional(),
     diagnostics: RoomStateSchema.shape.diagnostics.optional(),

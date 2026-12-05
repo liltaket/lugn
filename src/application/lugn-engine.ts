@@ -5,6 +5,11 @@ import {
   type ComputerObservation,
 } from '../core/computer.js';
 import {
+  PlexObservationSchema,
+  unknownPlexObservation,
+  type PlexObservation,
+} from '../core/plex.js';
+import {
   DisplayPowerSnapshotSchema,
   type DisplayPowerSnapshot,
 } from '../core/display-power.js';
@@ -1457,6 +1462,7 @@ export class LugnEngine {
       switches: { devices: switches, commands: [] },
       music: this.musicController.state,
       computer: { devices: {} },
+      plex: unknownPlexObservation(),
       intent: { holds: [] },
       commands: this.ledger.records,
       diagnostics: [],
@@ -1727,6 +1733,12 @@ export class LugnEngine {
     this.computerPlayback?.observe();
     this.musicAutomation.reconcileComputerPlayback();
     this.publish(['computer']);
+  }
+
+  /** Plex playback is read-only context: nothing else reacts to it here. */
+  acceptPlexObservation(observation: PlexObservation): void {
+    this.state.plex = structuredClone(PlexObservationSchema.parse(observation));
+    this.publish(['plex']);
   }
 
   /** Records display power policy status; it never drives other automation. */
@@ -5582,6 +5594,7 @@ export class LugnEngine {
       | 'switches'
       | 'music'
       | 'computer'
+      | 'plex'
       | 'intent'
       | 'commands'
       | 'diagnostics'
@@ -5595,7 +5608,10 @@ export class LugnEngine {
       return;
     }
     // A desktop observation changes nothing else, so no other bookkeeping runs.
-    if (domains.length === 1 && domains[0] === 'computer') {
+    if (
+      domains.length === 1 &&
+      (domains[0] === 'computer' || domains[0] === 'plex')
+    ) {
       this.publishUpdate(domains);
       return;
     }

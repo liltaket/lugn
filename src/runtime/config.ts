@@ -27,7 +27,7 @@ import {
 import { HubRulesSchema, type HubRule } from '../core/hub-rules.js';
 import { PresenceControlConfigSchema } from '../adapters/stl27l-presence-control.js';
 import { lstatSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
 import { z } from 'zod';
@@ -45,6 +45,8 @@ import {
   type LightingValues,
 } from '../core/schemas.js';
 import { ComputerDeviceIdSchema } from '../core/computer.js';
+import type { PlexConfig } from '../core/plex.js';
+import { PlexConfigSchema, defaultPlexClientIdentifier } from '../core/plex.js';
 import { PowerSensorThresholdsSchema } from '../core/display-power.js';
 import {
   OpticalSwitchSettingsSchema,
@@ -534,6 +536,8 @@ const FileConfigSchema = z
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
     mqtt: MqttConfigSchema.optional(),
+    /** Read-only Plex playback observation (docs/PLEX.md); off unless set. */
+    plex: PlexConfigSchema.optional(),
     presenceControl: PresenceControlConfigSchema.optional(),
     presenceFeedback: PresenceFeedbackConfigSchema.optional(),
     display: DisplayConfigSchema.optional(),
@@ -747,6 +751,19 @@ const FileConfigSchema = z
         message: `Dynamic lighting target ${target} is not mapped in homeAssistant.entities`,
       });
     }
+    for (const [index, device] of (config.plex?.devices ?? []).entries()) {
+      if (
+        device.computerDeviceId !== undefined &&
+        !(config.mqtt?.computers ?? []).some(
+          (computer) => computer.deviceId === device.computerDeviceId,
+        )
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['plex', 'devices', index, 'computerDeviceId'],
+          message: 'Plex device computer must be configured in mqtt.computers',
+        });
+    }
     const dynamicComputer = config.dynamicLighting?.computerDeviceId;
     if (
       dynamicComputer !== undefined &&
@@ -807,6 +824,14 @@ export type RuntimeConfig = {
     music: z.output<typeof WiimMusicMappingsSchema>;
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
+  /**
+   * `token` is undefined when `tokenEnv` is unset: Plex observation then stays
+   * off with a log line instead of stopping Lugn.
+   */
+  plex?: Omit<PlexConfig, 'clientIdentifier'> & {
+    clientIdentifier: string;
+    token: string | undefined;
+  };
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
@@ -1055,6 +1080,9 @@ export function loadRuntimeConfig(
     },
     ...(mqtt === undefined ? {} : { mqtt }),
     ...(fileConfig.lyrics === undefined ? {} : { lyrics: fileConfig.lyrics }),
+    ...(fileConfig.plex === undefined
+      ? {}
+      : { plex: loadPlexConfig(fileConfig.plex, environment) }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),
@@ -1081,6 +1109,22 @@ export function loadRuntimeConfig(
       ? {}
       : { defaultSceneId: fileConfig.defaultSceneId }),
     statePath,
+  };
+}
+
+/** An unset token variable disables Plex observation; it never stops Lugn. */
+function loadPlexConfig(
+  config: NonNullable<z.output<typeof FileConfigSchema>['plex']>,
+  environment: NodeJS.ProcessEnv,
+): NonNullable<RuntimeConfig['plex']> {
+  const token = environment[config.tokenEnv]?.trim();
+  return {
+    ...config,
+    baseUrl: config.baseUrl.replace(/\/+$/, ''),
+    // Stable per host, so Plex lists one Lugn client across restarts.
+    clientIdentifier:
+      config.clientIdentifier ?? defaultPlexClientIdentifier(hostname()),
+    token: token === undefined || token === '' ? undefined : token,
   };
 }
 
