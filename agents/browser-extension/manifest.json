@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Lugn Browser Context",
+  "version": "0.1.0",
+  "description": "Tells the local Lugn desktop agent which kind of page is in front and what the video player is doing, so the room lighting can follow. Sends nothing over the network.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "lugn-browser@lugn.local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": ["tabs", "webNavigation", "nativeMessaging"],
+  "incognito": "not_allowed",
+  "background": {
+    "scripts": ["background.js"],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://*.twitch.tv/*",
+        "*://*.kick.com/*",
+        "*://*.netflix.com/*",
+        "*://*.vimeo.com/*",
+        "*://*.svtplay.se/*",
+        "*://*.tv4play.se/*",
+        "*://*.viaplay.se/*",
+        "*://*.disneyplus.com/*",
+        "*://*.max.com/*",
+        "*://*.hbomax.com/*",
+        "*://*.primevideo.com/*",
+        "*://*.dailymotion.com/*"
+      ],
+      "js": ["content-video.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}
