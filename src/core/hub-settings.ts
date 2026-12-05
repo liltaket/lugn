@@ -16,6 +16,12 @@ export const HubSettingsSchema = z
     airPpm: z.number().int().min(0).max(5000),
     film: z.boolean(),
     away: z.boolean(),
+    /** The presence sensor Lugn acts on; the other is only watched. */
+    presenceSource: z.enum(['stl27', 'shelly']).default('stl27'),
+    /** Seconds the radar's "empty" waits before Lugn acts on it. */
+    radarCooldown: z.number().int().min(0).max(600).default(30),
+    /** Whether the Hubs draw the radar's own presence bubble. */
+    radarBubble: z.boolean().default(true),
   })
   .strict();
 export type HubSettings = z.output<typeof HubSettingsSchema>;
@@ -24,6 +30,9 @@ export const defaultHubSettings: HubSettings = {
   airPpm: 1000,
   film: true,
   away: true,
+  presenceSource: 'stl27',
+  radarCooldown: 30,
+  radarBubble: true,
 };
 
 /** One row of the settings page, as a Hub draws it. */
