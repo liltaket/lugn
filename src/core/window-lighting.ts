@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stockholmClock } from './hub-rules.js';
 import { SemanticLightingIdSchema, SemanticSwitchIdSchema } from './schemas.js';
 
 /** A brighter level while the sky is still light, fading into the dark level. */
@@ -49,6 +50,25 @@ const WindowSeasonSchema = z
   .strict();
 export type WindowSeason = z.infer<typeof WindowSeasonSchema>;
 
+/**
+ * Quiet hours: the window is dark from a time of night until the sun starts to
+ * rise, instead of all night. It is a pause inside the ordinary schedule and
+ * never lights the window by itself.
+ */
+const WindowQuietSchema = z
+  .object({
+    /** Stockholm wall clock at which the window goes dark. */
+    from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM'),
+    /**
+     * Sun elevation, while the sun is rising, at which the window may light
+     * again. Default: 8 degrees below the horizon, or `maxSunElevation` when
+     * that is lower.
+     */
+    resumeElevation: z.number().min(-18).max(30).optional(),
+  })
+  .strict();
+export type WindowQuiet = z.infer<typeof WindowQuietSchema>;
+
 /** An outward-facing light takes its colour from the room scene or the season. */
 export const WindowLightingSchema = z
   .object({
@@ -58,8 +78,19 @@ export const WindowLightingSchema = z
     maxSunElevation: z.number().min(-18).max(30).default(0),
     twilight: WindowTwilightSchema.optional(),
     seasonal: WindowSeasonSchema.optional(),
+    quiet: WindowQuietSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (window) =>
+      window.quiet?.resumeElevation === undefined ||
+      window.quiet.resumeElevation <= window.maxSunElevation,
+    {
+      message:
+        'resumeElevation must not be above maxSunElevation, or the window would never light again',
+      path: ['quiet', 'resumeElevation'],
+    },
+  );
 export type WindowLighting = z.infer<typeof WindowLightingSchema>;
 
 const brightnessStep = 5;
@@ -112,4 +143,34 @@ export function seasonActive(
   return season.from <= season.to
     ? today >= season.from && today <= season.to
     : today >= season.from || today <= season.to;
+}
+
+const quietResumeDefault = -8;
+const noon = 12 * 60;
+
+/**
+ * Whether quiet hours keep the window dark at `at`. The quiet period starts at
+ * `quiet.from` and runs until noon; in the morning it ends as soon as the sun
+ * is rising and has reached the resume elevation. Without a rising sun (or
+ * before its direction is known) the window stays dark: the sun never rises in
+ * the evening, so a missing direction can only delay a morning start.
+ */
+export function windowQuietAt(
+  settings: Pick<WindowLighting, 'quiet' | 'maxSunElevation'>,
+  at: number,
+  sun: { elevation: number; rising: boolean | undefined },
+): boolean {
+  const quiet = settings.quiet;
+  if (!quiet) return false;
+  const from =
+    Number(quiet.from.slice(0, 2)) * 60 + Number(quiet.from.slice(3));
+  const now = stockholmClock(at).minutes;
+  const evening = from >= noon && now >= from;
+  const morning = now < noon && (from >= noon || now >= from);
+  if (evening) return true;
+  if (!morning) return false;
+  const resume =
+    quiet.resumeElevation ??
+    Math.min(quietResumeDefault, settings.maxSunElevation);
+  return !(sun.rising === true && sun.elevation >= resume);
 }

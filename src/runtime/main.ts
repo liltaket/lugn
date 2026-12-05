@@ -451,8 +451,8 @@ export async function startRuntime(
     }, 30_000);
     goveeRefreshTimer.unref();
   }
-  const homeAssistantSun = new HomeAssistantSunAdapter((elevation) => {
-    void engine.handleSunElevation(elevation);
+  const homeAssistantSun = new HomeAssistantSunAdapter((elevation, rising) => {
+    void engine.handleSunElevation(elevation, rising);
   });
   const homeAssistantHomePresence = new HomeAssistantHomePresenceAdapter(
     config.homeAssistant.homePresence ?? {
