@@ -79,6 +79,9 @@
     snow: 'M7 15h10a4 4 0 0 0 .6-7.950A5.500 5.500 0 0 0 7 6.200 4.400 4.400 0 0 0 7 15ZM8 19h.010M12 21h.010M16 19h.010',
     fog: 'M4 8h16M3 12h18M5 16h14',
     power: 'M12 3v9M6.300 5.700a8 8 0 1 0 11.400 0',
+    focus: 'M7 21h11M12.500 21v-4L7 11l4-5ZM11 6l4-3 6 6-3 4ZM15 10l2 2',
+    sparkles:
+      'M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800ZM19 15l.8 2.200L22 18l-2.200.8L19 21l-.8-2.200L16 18l2.200-.8Z',
     film: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 21h8m-4-4v4M10 8l5 2.500-5 2.500Z',
     play: 'M8 5.500v13l10.500-6.500Z',
     pause: 'M9 5.500v13M15 5.500v13',
@@ -372,9 +375,10 @@
         },
       };
     };
-    const everyday = () => light('scene.everyday_light', 'Vardagsljus', 'sun');
     const soft = () => light('scene.soft_light', 'Mysljus', 'moon');
+    const focus = () => light('scene.focus_light', 'Fokus', 'focus');
     const movie = () => light('scene.movie_light', 'Filmkväll', 'film');
+    const dynamic = () => light('scene.dynamic', 'Dynamisk', 'sparkles');
     const list =
       kind === 'godnatt'
         ? [
@@ -382,10 +386,9 @@
             soft(),
             player(),
           ]
-        : kind === 'hem'
-          ? [everyday(), soft(), player()]
-          : // Gentle first: nobody wants full light on waking up.
-            [soft(), movie(), everyday(), player()];
+        : // Coming home and waking up offer the same three ways to work or
+          // wind down, and the music after them.
+          [focus(), movie(), dynamic(), player()];
     return list.filter(Boolean);
   }
 
@@ -420,6 +423,12 @@
   // ── Weather panel ──
 
   function drawWeather(kind, weather, time) {
+    // Coming home needs no forecast; the room's side takes the whole width.
+    if (kind === 'hem') {
+      dom.weather.hidden = true;
+      root.dataset.weather = 'false';
+      return;
+    }
     const tomorrowView = kind === 'godnatt';
     // After midnight the coming day is already "today" in the forecast.
     const afterMidnight = tomorrowView && time.hour < 12;

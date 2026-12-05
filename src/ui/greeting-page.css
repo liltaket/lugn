@@ -172,6 +172,12 @@
 .gp-tile[data-scene='scene.movie_light'] {
   --scene-color: #bcafd2;
 }
+.gp-tile[data-scene='scene.focus_light'] {
+  --scene-color: #cfe0ea;
+}
+.gp-tile[data-scene='scene.dynamic'] {
+  --scene-color: #9fd0c2;
+}
 .greeting-page .gp-tile[aria-pressed='true'] {
   background:
     radial-gradient(
