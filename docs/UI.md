@@ -454,7 +454,10 @@ The pager follows the responsiveness rules above:
 - **Hälsning** (`greeting-page.js`) is in the pager only while a
   [Hub rule](HUB-RULES.md) shows a scene. It draws Hem's date and clock, a
   headline, one line, up to four actions (Hem's own commands) and the weather
-  where Hem keeps music. The `natt` scene is the time alone on a nearly black
+  where Hem keeps music. Godmorgon and Välkommen hem offer Fokus, Filmkväll
+  and Dynamisk, then the music button; Godnatt offers Släck allt, Mysljus and
+  the music button. Välkommen hem shows no weather, so its tiles take the whole
+  width. The `natt` scene is the time alone on a nearly black
   screen. It can be swiped away from, and an untouched Hub goes back to it
   after two minutes.
 - **Dator** (`computer-page.js`) is in the pager only while a rule shows it:
