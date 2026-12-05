@@ -1,7 +1,9 @@
 /** Reads sun elevation from Home Assistant's built-in sun entity. */
 export class HomeAssistantSunAdapter {
   private lastUpdated = 0;
-  constructor(private readonly onElevation: (elevation: number) => void) {}
+  constructor(
+    private readonly onElevation: (elevation: number, rising?: boolean) => void,
+  ) {}
 
   acceptState(value: unknown): void {
     if (!value || typeof value !== 'object') return;
@@ -15,6 +17,7 @@ export class HomeAssistantSunAdapter {
     const attributes = state['attributes'];
     if (!attributes || typeof attributes !== 'object') return;
     const elevation = (attributes as Record<string, unknown>)['elevation'];
+    const rising = (attributes as Record<string, unknown>)['rising'];
     if (typeof elevation !== 'number' || !Number.isFinite(elevation)) return;
     const updated =
       typeof state['last_updated'] === 'string'
@@ -22,7 +25,10 @@ export class HomeAssistantSunAdapter {
         : NaN;
     if (Number.isFinite(updated) && updated < this.lastUpdated) return;
     if (Number.isFinite(updated)) this.lastUpdated = updated;
-    this.onElevation(elevation);
+    this.onElevation(
+      elevation,
+      typeof rising === 'boolean' ? rising : undefined,
+    );
   }
 
   acceptEvent(value: unknown): void {
