@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { rgbToHsv, type Rgb } from './artwork-palette.js';
 import { ComputerDeviceIdSchema } from './computer.js';
+import {
+  DynamicViewingConfigSchema,
+  isTiledCinema,
+  type DynamicFront,
+  type DynamicMediaCoverage,
+  type DynamicViewingConfig,
+} from './dynamic-context.js';
 import { stockholmClock } from './hub-rules.js';
 import { SemanticLightingIdSchema, type LightingValues } from './schemas.js';
 
@@ -103,6 +110,27 @@ const LegacyMorningSchema = z
   })
   .strict();
 
+/**
+ * How lamps travel between two looks. A fade is a path over time that can be
+ * left half way and reversed without a jump, so a lamp never snaps.
+ */
+const DynamicGlideSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** Going darker: the room settling for a film. */
+    darkenMs: z.number().int().min(0).max(60_000).default(6_000),
+    /** Going brighter in the ordinary way. */
+    brightenMs: z.number().int().min(0).max(60_000).default(4_000),
+    /** Going brighter because something else has plainly begun. */
+    quickMs: z.number().int().min(0).max(30_000).default(1_800),
+    /** A change of colour on its own, such as a new cover. */
+    colorMs: z.number().int().min(0).max(30_000).default(2_000),
+    /** Shortest spacing of the steps sent to one lamp while it fades (a fade has about a dozen). */
+    stepMs: z.number().int().min(250).max(10_000).default(400),
+  })
+  .strict();
+export type DynamicGlideConfig = z.output<typeof DynamicGlideSchema>;
+
 export const DynamicLightingConfigSchema = z
   .object({
     targets: z
@@ -128,6 +156,9 @@ export const DynamicLightingConfigSchema = z
      */
     gameCovers: z.boolean().default(true),
     dayCurve: DynamicDayCurveSchema.prefault({}),
+    /** How long the room stays dark in each context; see docs/DYNAMIC-LIGHTING.md. */
+    viewing: DynamicViewingConfigSchema.prefault({}),
+    glide: DynamicGlideSchema.prefault({}),
     /** Deprecated: see `dayCurve`. */
     morning: LegacyMorningSchema.optional(),
   })
@@ -165,6 +196,10 @@ export type DynamicComputerInput = {
   idleForMs: number | null;
   /** Steam app id of the focused game window, when the agent reports one. */
   steamAppId?: string | null;
+  /** What is in front of the person, when the browser feed or window list says. */
+  front?: DynamicFront | null;
+  /** Game and video windows sharing the screen, when the window list is known. */
+  coverage?: DynamicMediaCoverage | null;
 };
 
 /** `steam_app_620` is how Steam games (Proton and native) name their window class. */
@@ -282,7 +317,9 @@ export function msUntilDayCurveChange(
 
 export function classifySituation(
   inputs: DynamicInputs,
-  config: Pick<DynamicLightingConfig, 'idleAfterMs'>,
+  config: Pick<DynamicLightingConfig, 'idleAfterMs'> & {
+    viewing?: Pick<DynamicViewingConfig, 'tiledMediaShare'>;
+  },
 ): { situation: DynamicSituation; reason: string; evidence: string[] } {
   const computer = inputs.computer;
   if (!computer)
@@ -298,6 +335,18 @@ export function classifySituation(
       situation: 'cinema',
       reason: 'fullscreen_media',
       evidence: [`Full-screen ${computer.activity}`],
+    };
+  // A game and a video side by side that fill the screen are one cinema.
+  if (
+    computer.locked !== true &&
+    isTiledCinema(computer.coverage, config.viewing ?? { tiledMediaShare: 80 })
+  )
+    return {
+      situation: 'cinema',
+      reason: 'tiled_media',
+      evidence: [
+        `Game and video windows fill ${computer.coverage?.percent} % of the screen`,
+      ],
     };
   if (computer.locked === true)
     return {

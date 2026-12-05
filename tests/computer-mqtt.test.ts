@@ -105,6 +105,109 @@ function setup() {
 }
 
 describe('ComputerMqttAdapter v1', () => {
+  it('reads the optional browser and window blocks without trusting a malformed one', () => {
+    const { state, availability, last } = setup();
+    availability();
+    const base = fixture('state')['observations'] as Record<string, unknown>;
+    const browser = {
+      name: 'zen',
+      updated_ms: NOW,
+      focused: true,
+      windows: [
+        {
+          focused: true,
+          focused_ms: NOW - 5_000,
+          state: 'fullscreen',
+          tab: {
+            category: 'video',
+            site: 'youtube',
+            page: 'watch',
+            page_ms: NOW - 60_000,
+            activated_ms: NOW - 30_000,
+            audible: false,
+            visible: true,
+            media: {
+              state: 'paused',
+              state_ms: NOW - 2_000,
+              changed_ms: NOW - 60_000,
+              fullscreen: true,
+              ad: false,
+              live: false,
+              interaction_ms: null,
+            },
+          },
+        },
+      ],
+      background: [
+        { category: 'music', site: 'spotify', state: 'playing', audible: true },
+      ],
+    };
+    state({
+      observations: {
+        ...base,
+        browser,
+        visible_applications: [
+          {
+            app_id: 'zen',
+            resource_class: 'zen',
+            fullscreen: true,
+            active: true,
+            share_pct: 100,
+          },
+        ],
+      },
+    });
+    expect(last().observed.browser).toMatchObject({
+      name: 'zen',
+      updatedAt: NOW,
+      focused: true,
+      windows: [
+        {
+          focusedAt: NOW - 5_000,
+          state: 'fullscreen',
+          tab: {
+            category: 'video',
+            site: 'youtube',
+            page: 'watch',
+            activatedAt: NOW - 30_000,
+            media: { state: 'paused', stateAt: NOW - 2_000, fullscreen: true },
+          },
+        },
+      ],
+      background: [{ category: 'music', site: 'spotify', state: 'playing' }],
+    });
+    expect(last().observed.visibleApplications).toEqual([
+      {
+        id: 'zen',
+        resourceClass: 'zen',
+        fullscreen: true,
+        active: true,
+        sharePercent: 100,
+      },
+    ]);
+
+    // A browser block that breaks the contract is unknown; the rest still counts.
+    state({
+      sequence: 2,
+      observations: {
+        ...base,
+        browser: { ...browser, windows: 'nonsense' },
+        visible_applications: [{ app_id: 5 }],
+      },
+    });
+    expect(last().freshness).toBe('fresh');
+    expect(last().observed.browser).toBeUndefined();
+    expect(last().observed.visibleApplications).toBeUndefined();
+    expect(last().observed.activeApplication).not.toBeNull();
+  });
+
+  it('leaves the readings as before when the agent does not send the blocks', () => {
+    const { live, last } = setup();
+    live();
+    expect(last().observed).not.toHaveProperty('browser');
+    expect(last().observed).not.toHaveProperty('visibleApplications');
+  });
+
   it('accepts optional bounded artwork while invalid images do not discard valid media', () => {
     const { state, availability, last } = setup();
     availability();

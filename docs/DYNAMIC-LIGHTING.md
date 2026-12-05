@@ -55,16 +55,18 @@ lamp you never want these modes to touch.
 
 Optional tuning (defaults shown):
 
-| Key                   | Default  | Meaning                                                                                             |
-| --------------------- | -------- | --------------------------------------------------------------------------------------------------- |
-| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.                                                |
-| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).                                               |
-| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                             |
-| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                |
-| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                      |
-| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                  |
-| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                   |
-| `dayCurve`            | on       | Dimmer and slightly warmer towards night and in the early morning; see [Time of day](#time-of-day). |
+| Key                   | Default  | Meaning                                                                                                       |
+| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.                                                          |
+| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).                                                         |
+| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                                       |
+| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                          |
+| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                                |
+| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                            |
+| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                             |
+| `dayCurve`            | on       | Dimmer and slightly warmer towards night and in the early morning; see [Time of day](#time-of-day).           |
+| `viewing`             | on       | How long the room stays dark in each context; see [Staying dark](#staying-dark-context-dependent-hysteresis). |
+| `glide`               | on       | Lamps fade between looks instead of jumping; see [Smooth transitions](#smooth-transitions).                   |
 
 Every target must also be a mapped light in `homeAssistant.entities`, and
 `computerDeviceId` must be listed in `mqtt.computers`.
@@ -185,6 +187,95 @@ configuration that still has one keeps loading: `morning.enabled: false` still
 switches the curve off and `morning.targets` still gives per-lamp shares, but
 its window, `brightness`, `fadeOutMinutes` and `maxKelvin` are ignored.
 
+## Staying dark: context-dependent hysteresis
+
+A fixed timeout cannot tell "paused the film to fetch a drink" from "closed the
+film and opened the mail". When the optional browser extension and the visible
+window list are present (see [Browser and window context](COMPUTER.md#browser-and-window-context)),
+Dynamisk keeps the dark look (`cinema`) for as long as the context says you are
+still watching, and lets go quickly when you plainly start something else. The
+ordinary `settleMs` still applies first; the context only adds to it, and only
+when the room is leaving `cinema` (never against a locked screen, a lost
+computer or an empty room).
+
+| What is in front of you                                                                                                | The room stays dark                                                                 | Setting          |
+| ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
+| A video, paused (full screen or not)                                                                                   | 15 min from the pause or from the last use of that page, at most 1 h from the pause | `pausedHoldMs`   |
+| The video site's home, search, channel or playlist page, no player                                                     | 5 min from the last navigation (a new search or video starts it again)              | `browsingHoldMs` |
+| A finished video (the next one may autoplay)                                                                           | 2 min                                                                               | `endedHoldMs`    |
+| The next video loading                                                                                                 | 90 s                                                                                | `loadingHoldMs`  |
+| Another kind of page (mail, ChatGPT, Canvas, docs, code, ...) or another application, even with the video still paused | only until it has been in front for 6 s                                             | `switchAwayMs`   |
+
+A playing or buffering video is not held: that is the ordinary rule (full
+screen is `cinema`, windowed is `desk`). Using the paused page (mouse, keys on
+that page) counts as still being there and restarts the pause hold; the content
+script reports it as one coarse time, at most every 30 s, never what was typed.
+
+**Several things at once.** The KWin script reports which windows are on screen
+and how much of each is visible. A game and a video that together fill at least
+80 % of the screen (`tiledMediaShare`) are one cinema (`tiled_media`), the same
+as a single full-screen window; with the browser out of sight behind a game they
+are not.
+
+**Hidden tabs do not count.** PowerDevil lists a video blocker for a video
+playing in any tab. When the browser reports that nothing on screen is playing
+(the video is in a background tab, or its window is behind another), that
+blocker no longer makes Lugn think you are watching. Without the browser feed
+the earlier rule stands.
+
+```json
+"dynamicLighting": {
+  "viewing": {
+    "pausedHoldMs": 900000,
+    "browsingHoldMs": 300000,
+    "endedHoldMs": 120000,
+    "loadingHoldMs": 90000,
+    "switchAwayMs": 6000,
+    "tiledMediaShare": 80
+  }
+}
+```
+
+`"viewing": { "enabled": false }` switches all of this off. Every decision
+carries its reason: the log line shows `[stays: paused — Video paused 3 min ago
+in the page in front]` while the room waits, and the controller's status holds
+the same with the time remaining.
+
+## Smooth transitions
+
+Lamps no longer jump between looks. Each change is a **glide**: a path from the
+lamp's current setting to the new one over a few seconds, sent as about a dozen
+ordinary automatic lighting commands (at least `stepMs` apart) through the same
+`engine.setLighting` as before. Nothing in the engine, the adapters or the lamp
+protocols changed.
+
+| Change                                                              | Time  | Setting      |
+| ------------------------------------------------------------------- | ----- | ------------ |
+| Darker (the room settling for a film)                               | 6 s   | `darkenMs`   |
+| Brighter, in the ordinary way                                       | 4 s   | `brightenMs` |
+| Brighter because you plainly began something else (`switched_away`) | 1.8 s | `quickMs`    |
+| A change of colour or white on its own (a new cover)                | 2 s   | `colorMs`    |
+
+- **Natural:** brightness moves in a perceptual (gamma 2.2) space with a gentle
+  ease in and out, so 65 % to 6 % looks even instead of lingering and then
+  dropping; whites move in mired. Between white and colour a lamp dips through a
+  dim point and changes colour there. A lamp that is off fades up from 1 %, and
+  fades down to 1 % before it is switched off.
+- **Interruptible and reversible:** a glide is a function of time. A new goal
+  starts a new glide from the point the old one had reached, so turning round
+  half way (the video resumes during the fade to the desk look) continues from
+  where the lamp is: no snap back and no jump.
+- **Manual overrides win:** a lamp a person adjusts, or that an external effect
+  controls, drops its glide and is left exactly as it is. Selecting another
+  scene, or Dynamisk again, discards every glide.
+- **Exact end:** the last step is the exact look, not one within a lamp's
+  tolerance.
+- **Little traffic:** a glide sends nothing while the value would not visibly
+  change, never more often than every `stepMs` (400 ms by default; a 6 s fade
+  gets about a dozen commands), and nothing at all in a steady room.
+
+`"glide": { "enabled": false }` returns to setting the final look at once.
+
 ## Game covers in Dynamisk
 
 While a Steam game is the focused window, the accent lamps take the colours of
@@ -235,6 +326,20 @@ reselection, release to the scene, artwork decoding and the Party migration.
 These are software tests, and the Steam cover fetch is tested against a fake
 transport, never the real CDN. No lamp has yet been observed following artwork,
 a game cover or dimming for a film, and the thresholds above are starting values.
+
+The browser context and the glides are covered the same way:
+`tests/dynamic-context.test.ts` (holds per context, the browser and window
+readings, tiled media), `tests/dynamic-glide.test.ts` (continuity, reversal,
+colour dips, durations) and the "browser context" and "glides" groups of
+`tests/dynamic-lighting-controller.test.ts` (pause, search for the next video,
+switching away, split screen, hidden tabs, manual override, scene reselection,
+a reversal half way through a fade). The extension, the native host and the agent
+are tested in their own packages; see
+[the browser extension README](../agents/browser-extension/README.md) and
+[the agent validation](../agents/linux/VALIDATION.md) for the end-to-end run.
+Fades have not been observed on real lamps: Home Assistant's transport reports
+each step as accepted, but how a given lamp renders a 3-8 % step every 0.4-0.7 s
+is a hardware question.
 
 ## Where to explore next
 

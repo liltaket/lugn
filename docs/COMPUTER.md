@@ -104,6 +104,34 @@ events. Engine/stream and composed-runtime checks cover API delivery and
 observation-only behavior. Hardware and real-broker interoperability should be
 verified with the companion Linux agent before marking the Draft PR ready.
 
+## Browser and window context
+
+Optionally the Linux agent adds two blocks to its state: `browser` (from a small
+browser extension for Firefox and Zen) and `visible_applications` (from the KWin
+script). Both are off by default, additive and ignored by consumers that do not
+know them. See the agent's
+[BROWSER v1 contract](../agents/linux/protocol/BROWSER.md) and the
+[extension README](../agents/browser-extension/README.md).
+
+`state.computer.devices[id].observed` then also carries:
+
+- `browser`: for each browser window, its state and active tab's closed
+  category (`video`, `mail`, `assistant`, `learning`, `docs`, `code`, ...), a
+  site key (`youtube`, `chatgpt`, `gmail`, `canvas`, ...), the YouTube page kind,
+  and for video pages the player state (`playing`, `paused`, `buffering`,
+  `loading`, `ended`), full screen, advertisement, and the times it entered its
+  state, changed video and was last used. Plus playing or audible background tabs.
+  Never addresses, titles or page text.
+- `visibleApplications`: windows on the current desktop that are not minimized,
+  with how much of their screen is visible (0-100, in steps of 5). No captions.
+
+A missing block means unknown. A browser block older than 60 s is ignored even if
+the agent still carries it (the extension refreshes it every 15 s). The data is
+advisory context for lighting: it changes nothing by itself, and the room's
+[Dynamisk mode](DYNAMIC-LIGHTING.md#staying-dark-context-dependent-hysteresis)
+is the only consumer. Observation-only configuration still does not change
+lighting, music or room sessions.
+
 ## Optical now playing on Nest dashboards
 
 ### Optional album art and Firefox thumbnails
