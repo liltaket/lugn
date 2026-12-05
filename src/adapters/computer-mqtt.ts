@@ -111,6 +111,26 @@ const BrowserWireSchema = z.object({
     )
     .max(6),
 });
+/**
+ * Optional facts about the machine itself (laptop lid, power, whether it is on
+ * the home network). Every field is nullable: null is unknown, never false.
+ */
+const DeviceWireSchema = z.object({
+  platform: z.string().regex(/^[a-z0-9_-]{1,16}$/),
+  form: z.enum(['laptop', 'desktop']).nullable(),
+  display_awake: z.boolean().nullable(),
+  lid_closed: z.boolean().nullable(),
+  external_displays: z.number().int().min(0).max(16).nullable(),
+  power_source: z.enum(['ac', 'battery']).nullable(),
+  battery_percent: z.number().int().min(0).max(100).nullable(),
+  battery_charging: z.boolean().nullable(),
+  /** Age of the last keyboard or pointer input at `timestamp_ms`. */
+  input_idle_ms: z.number().int().min(0).max(604_800_000).nullable(),
+  camera_in_use: z.boolean().nullable(),
+  microphone_in_use: z.boolean().nullable(),
+  /** The agent's own verdict on whether it is on the home network. */
+  at_home: z.boolean().nullable(),
+});
 const StateMessageSchema = SequencedEnvelope.extend({
   reason: z.enum(['startup', 'change', 'heartbeat', 'reconnect']),
   heartbeat_interval_ms: z.number().int().min(5_000).max(300_000),
@@ -163,6 +183,7 @@ const StateMessageSchema = SequencedEnvelope.extend({
       .max(64)
       .nullable(),
     // Optional additive blocks: a malformed one is unknown, never a bad state.
+    device: DeviceWireSchema.nullable().optional().catch(undefined),
     browser: BrowserWireSchema.nullable().optional().catch(undefined),
     visible_applications: z
       .array(
@@ -567,6 +588,24 @@ function normalize(message: StateMessage): ComputerReadings {
             }
           : {}),
       })) ?? null,
+    ...(observed.device
+      ? {
+          device: {
+            platform: observed.device.platform,
+            form: observed.device.form,
+            displayAwake: observed.device.display_awake,
+            lidClosed: observed.device.lid_closed,
+            externalDisplays: observed.device.external_displays,
+            powerSource: observed.device.power_source,
+            batteryPercent: observed.device.battery_percent,
+            batteryCharging: observed.device.battery_charging,
+            inputIdleMs: observed.device.input_idle_ms,
+            cameraInUse: observed.device.camera_in_use,
+            microphoneInUse: observed.device.microphone_in_use,
+            atHome: observed.device.at_home,
+          },
+        }
+      : {}),
     ...(observed.browser
       ? { browser: normalizeBrowser(observed.browser) }
       : {}),

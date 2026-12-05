@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "device_id": "macbook",
+  "session_id": "123e4567-e89b-42d3-a456-426614174000",
+  "sequence": 1,
+  "timestamp_ms": 1792152000000,
+  "reason": "startup",
+  "heartbeat_interval_ms": 30000,
+  "observations": {
+    "network_online": true,
+    "locked": false,
+    "idle": false,
+    "active_application": {
+      "app_id": "org.kde.konsole",
+      "resource_class": "konsole",
+      "fullscreen": false
+    },
+    "audio": {
+      "playing": false,
+      "applications": [],
+      "roles": []
+    },
+    "media": [],
+    "device": {
+      "platform": "macos",
+      "form": "laptop",
+      "display_awake": true,
+      "lid_closed": false,
+      "external_displays": 1,
+      "power_source": "ac",
+      "battery_percent": 80,
+      "battery_charging": false,
+      "input_idle_ms": 4200,
+      "camera_in_use": false,
+      "microphone_in_use": false,
+      "at_home": true
+    }
+  },
+  "inference": {
+    "activity": "desktop",
+    "basis": "active_application"
+  }
+}

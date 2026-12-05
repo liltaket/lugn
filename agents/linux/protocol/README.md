@@ -127,3 +127,16 @@ native messaging host and a private Unix socket) and which windows are visible o
 screen. They are off by default, never contain URLs or titles, and old consumers
 ignore them. See [BROWSER.md](BROWSER.md) for the wire format, bounds and privacy
 rules.
+
+## Device facts (optional, additive)
+
+An optional `observations.device` object describes the machine itself: `platform`,
+a `form` hint (`laptop`/`desktop`), `display_awake`, `lid_closed`,
+`external_displays`, `power_source`, `battery_percent`, `battery_charging`,
+`input_idle_ms` (age of the last keyboard or pointer input when the snapshot was
+assembled, so a consumer can tell "typing now" from "idle for four minutes"),
+`camera_in_use`, `microphone_in_use` (booleans only, never content) and `at_home`
+(the agent's own verdict on whether it is on the home network). Every field is
+required inside the object and nullable; `null` is unknown, never false. A
+publisher that does not know any of this omits the whole object. Old consumers
+ignore it. The macOS agent publishes it; the Linux agent does not.
