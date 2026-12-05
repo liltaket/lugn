@@ -15,6 +15,7 @@ import { IntelligenceApi } from './intelligence-api.js';
 import { createComputerIntelligenceRuntime } from './computer-intelligence-runtime.js';
 import { ArtworkPaletteService } from './artwork-palette-service.js';
 import { SteamCoverPaletteService } from './steam-cover-palette-service.js';
+import { ContextFusionService } from '../application/context-fusion-service.js';
 import { DynamicLightingController } from '../application/dynamic-lighting.js';
 import { CompositeMusicAdapter } from '../adapters/composite-music.js';
 import { HomeAssistantMusicAdapter } from '../adapters/home-assistant-music.js';
@@ -741,6 +742,19 @@ export async function startRuntime(
   const gameCoverPalette = config.dynamicLighting?.gameCovers
     ? new SteamCoverPaletteService()
     : undefined;
+  // Fused multi-device context (docs/CONTEXT-FUSION.md). Absent or `off`
+  // creates nothing. `shadow` only publishes `state.context`; `active` also
+  // lets Dynamisk take its computer from the fused primary device.
+  const contextFusion =
+    config.contextFusion && config.contextFusion.mode !== 'off'
+      ? new ContextFusionService({
+          clock: systemClock,
+          engine,
+          config: config.contextFusion,
+          onChange: (message) => console.info(`[lugn] ${message}`),
+          onError: (message) => console.warn(`[lugn] ${message}`),
+        })
+      : undefined;
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
       ? new DynamicLightingController({
@@ -749,6 +763,9 @@ export async function startRuntime(
           config: config.dynamicLighting,
           palette: artworkPalette,
           ...(gameCoverPalette ? { gameCover: gameCoverPalette } : {}),
+          ...(contextFusion && config.contextFusion?.mode === 'active'
+            ? { context: contextFusion }
+            : {}),
           idleBlockers: (id) => {
             const snapshot = displayAdapters.get(id)?.getSnapshot();
             if (!snapshot?.fresh) return null;
@@ -1457,6 +1474,7 @@ export async function startRuntime(
     computerIntelligence.dispose();
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
+    contextFusion?.dispose();
     artworkPalette?.dispose();
     gameCoverPalette?.dispose();
     cameraMedia?.dispose();
@@ -1508,6 +1526,7 @@ export async function startRuntime(
       computerIntelligence.dispose();
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
+      contextFusion?.dispose();
       artworkPalette?.dispose();
       gameCoverPalette?.dispose();
       cameraMedia?.dispose();

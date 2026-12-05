@@ -27,6 +27,7 @@ import {
   type DynamicPlan,
   type DynamicSituation,
 } from '../core/dynamic-lighting.js';
+import type { ContextSource } from '../core/context-fusion.js';
 import type { Actor, LightingValues, RoomState } from '../core/schemas.js';
 import type { LugnEngine } from './lugn-engine.js';
 
@@ -75,6 +76,13 @@ export type DynamicLightingOptions = {
   gameCover?: GameCoverSource;
   /** Receives one line each time the controller's decision changes. */
   onDecision?: (message: string) => void;
+  /**
+   * Fused multi-device context. Give it only when context fusion is `active`:
+   * the device it names as primary then supplies the computer input, and the
+   * legacy choice (`computerDeviceId`, else the first computer) is the fallback.
+   * Without it the behaviour is exactly the earlier one.
+   */
+  context?: ContextSource;
 };
 
 const actor: Actor = { type: 'automation', id: 'lugn.dynamic' };
@@ -97,6 +105,8 @@ export class DynamicLightingController {
     since: number;
   } | null = null;
   private idleSince: number | null = null;
+  /** The computer last used, tracked only with fused context. */
+  private driver: string | undefined;
   private lastMusic: {
     playing: boolean;
     palette: readonly Rgb[];
@@ -143,6 +153,8 @@ export class DynamicLightingController {
     );
     if (options.gameCover)
       this.unsubscribe.push(options.gameCover.subscribe(() => this.observe()));
+    if (options.context)
+      this.unsubscribe.push(options.context.subscribe(() => this.observe()));
     this.observe();
   }
 
@@ -568,7 +580,7 @@ export class DynamicLightingController {
   private computerInput(state: RoomState): DynamicComputerInput | null {
     const { clock, config } = this.options;
     const devices = state.computer.devices;
-    const id = config.computerDeviceId ?? Object.keys(devices)[0];
+    const id = this.chooseComputer(state);
     const observation = id ? devices[id] : undefined;
     if (
       !observation ||
@@ -647,6 +659,36 @@ export class DynamicLightingController {
     };
   }
 
+  /**
+   * The computer whose activity drives the lamps. With fused context, the
+   * device it names primary, when that device is online and live; otherwise
+   * (and without fusion) the configured computer, else the first one.
+   */
+  private chooseComputer(state: RoomState): string | undefined {
+    const devices = state.computer.devices;
+    const legacy =
+      this.options.config.computerDeviceId ?? Object.keys(devices)[0];
+    const { context } = this.options;
+    if (!context) return legacy;
+    const primary = context.current()?.primaryDeviceId ?? null;
+    const observation = primary ? devices[primary] : undefined;
+    const chosen =
+      primary &&
+      observation?.availability === 'online' &&
+      observation.freshness === 'fresh' &&
+      observation.reason === 'live'
+        ? primary
+        : legacy;
+    if (chosen !== this.driver) {
+      // Another computer's idle time and active application are not this one's.
+      this.driver = chosen;
+      this.idleSince = null;
+      this.appKey = null;
+      this.appSince = null;
+    }
+    return chosen;
+  }
+
   private armIdleWake(computer: DynamicComputerInput | null): void {
     if (!computer || computer.idle !== true || computer.idleForMs === null)
       return;
@@ -691,6 +733,7 @@ export class DynamicLightingController {
     this.lastMusic = null;
     this.lastGame = null;
     this.idleSince = null;
+    this.driver = undefined;
     this.sceneRevision = -1;
     this.lastLogged = '';
     this.status = {

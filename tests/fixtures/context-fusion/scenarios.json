@@ -1,0 +1,277 @@
+{
+  "description": "Steady states for the context fusion model. Each scenario holds `world` for `holdMs` (a fresh reading every 5 s) and then checks the estimate. Devices: `desktop` is a fixed computer in the room; `laptop` is portable, normally in the room, and counts as docked with an external display on AC power at home. inputAgeMs is the age of the last keyboard/pointer input at sampling (a person who keeps typing keeps it small).",
+  "scenarios": [
+    {
+      "name": "sensor occupied, no computer evidence",
+      "why": "The sensor is authoritative for the room.",
+      "world": { "sensor": "occupied" },
+      "expect": { "level": "present", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "sensor occupied, desktop locked",
+      "why": "A computer cannot argue an occupied room empty; locked is only about that device.",
+      "world": { "sensor": "occupied", "desktop": { "locked": true } },
+      "expect": { "level": "present", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "sensor occupied, desktop typing",
+      "world": {
+        "sensor": "occupied",
+        "desktop": { "inputAgeMs": 1000 }
+      },
+      "expect": { "level": "present", "primary": "desktop", "conflicts": [] }
+    },
+    {
+      "name": "sensor empty, nothing else known",
+      "why": "Empty sensor, no computer evidence: nobody is in the room.",
+      "world": { "sensor": "empty" },
+      "expect": { "level": "absent", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "sensor empty, desktop typing right now",
+      "why": "Fresh input at a fixed desk is most likely a sensor miss at the desk: reported as likely context, flagged, never argued into the engine.",
+      "world": {
+        "sensor": "empty",
+        "desktop": { "inputAgeMs": 2000 }
+      },
+      "expect": {
+        "level": "likely",
+        "primary": "desktop",
+        "conflicts": ["sensor_empty_desk_input"]
+      }
+    },
+    {
+      "name": "sensor empty, desktop input one minute old",
+      "why": "Too old to be a sensor miss; the two sources disagree, so unknown.",
+      "world": {
+        "sensor": "empty",
+        "desktop": { "inputAgeMs": 60000 }
+      },
+      "expect": {
+        "level": "unknown",
+        "primary": "desktop",
+        "conflicts": ["sensor_empty_computer_active"]
+      }
+    },
+    {
+      "name": "sensor empty, desktop idle and unlocked",
+      "world": {
+        "sensor": "empty",
+        "desktop": { "idle": true, "inputAgeMs": 900000 }
+      },
+      "expect": { "level": "absent", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "sensor empty, laptop undocked and typing",
+      "why": "A portable computer can be anywhere in the house: unknown, not present.",
+      "world": {
+        "sensor": "empty",
+        "laptop": { "inputAgeMs": 2000 }
+      },
+      "expect": {
+        "level": "unknown",
+        "primary": null,
+        "conflicts": ["sensor_empty_computer_active"]
+      }
+    },
+    {
+      "name": "sensor unknown, desktop typing",
+      "why": "Without a sensor the computers are what there is.",
+      "world": {
+        "sensor": "unknown",
+        "desktop": { "inputAgeMs": 1000 }
+      },
+      "expect": { "level": "present", "primary": "desktop", "conflicts": [] }
+    },
+    {
+      "name": "sensor unknown, desktop only unlocked and awake",
+      "world": { "sensor": "unknown", "desktop": { "inputAgeMs": null } },
+      "expect": { "level": "likely", "primary": "desktop", "conflicts": [] }
+    },
+    {
+      "name": "sensor unknown, undocked laptop typing",
+      "world": {
+        "sensor": "unknown",
+        "laptop": { "inputAgeMs": 1000 }
+      },
+      "expect": { "level": "likely", "primary": "laptop", "conflicts": [] }
+    },
+    {
+      "name": "sensor unknown, nothing reporting",
+      "world": { "sensor": "unknown" },
+      "expect": { "level": "unknown", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "away at home assistant, no computers",
+      "world": { "sensor": "unknown", "home": "away" },
+      "expect": { "level": "absent", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "away at home assistant, desktop typing",
+      "why": "A fixed device with fresh input is an exception to away (a stale phone), but not strong enough for more than unknown.",
+      "world": {
+        "sensor": "unknown",
+        "home": "away",
+        "desktop": { "inputAgeMs": 1000 }
+      },
+      "expect": {
+        "level": "unknown",
+        "primary": "desktop",
+        "conflicts": ["home_away_but_active"]
+      }
+    },
+    {
+      "name": "away at home assistant, sensor occupied",
+      "world": { "sensor": "occupied", "home": "away" },
+      "expect": {
+        "level": "unknown",
+        "primary": null,
+        "conflicts": ["home_away_sensor_occupied"]
+      }
+    },
+    {
+      "name": "gaming on desktop, music on laptop, sensor occupied",
+      "why": "Both activities are reported; the desktop with input drives.",
+      "world": {
+        "sensor": "occupied",
+        "desktop": {
+          "activity": "gaming",
+          "fullscreen": true,
+          "inputAgeMs": 1000
+        },
+        "laptop": {
+          "activity": "music",
+          "audio": true,
+          "media": "music",
+          "inputAgeMs": 400000
+        }
+      },
+      "expect": {
+        "level": "present",
+        "primary": "desktop",
+        "activities": [
+          { "kind": "gaming", "deviceId": "desktop" },
+          { "kind": "music", "deviceId": "laptop" }
+        ]
+      }
+    },
+    {
+      "name": "laptop docked at the desk, sensor unknown",
+      "why": "External display, AC power and at home: treated like a fixed device.",
+      "world": {
+        "sensor": "unknown",
+        "laptop": {
+          "inputAgeMs": 1000,
+          "device": {
+            "externalDisplays": 1,
+            "powerSource": "ac",
+            "atHome": true
+          }
+        }
+      },
+      "expect": { "level": "present", "primary": "laptop" }
+    },
+    {
+      "name": "laptop lid closed, sensor occupied",
+      "world": {
+        "sensor": "occupied",
+        "laptop": { "device": { "lidClosed": true } }
+      },
+      "expect": { "level": "present", "primary": null }
+    },
+    {
+      "name": "laptop in clamshell mode on a docked desk",
+      "why": "Lid closed with an external display awake is a normal way to work.",
+      "world": {
+        "sensor": "unknown",
+        "laptop": {
+          "inputAgeMs": 1000,
+          "device": {
+            "lidClosed": true,
+            "externalDisplays": 1,
+            "displayAwake": true,
+            "powerSource": "ac",
+            "atHome": true
+          }
+        }
+      },
+      "expect": { "level": "present", "primary": "laptop" }
+    },
+    {
+      "name": "laptop away from home, sensor unknown",
+      "why": "The machine left the house; so, probably, did the person.",
+      "world": {
+        "sensor": "unknown",
+        "laptop": { "inputAgeMs": 1000, "device": { "atHome": false } }
+      },
+      "expect": { "level": "unlikely", "primary": null }
+    },
+    {
+      "name": "call on the laptop with the camera, sensor occupied",
+      "world": {
+        "sensor": "occupied",
+        "laptop": { "inputAgeMs": 1000, "device": { "cameraInUse": true } }
+      },
+      "expect": {
+        "level": "present",
+        "primary": "laptop",
+        "activities": [{ "kind": "call", "deviceId": "laptop" }]
+      }
+    },
+    {
+      "name": "video fullscreen on desktop, nobody touching it, sensor occupied",
+      "why": "Watching, not typing: the desktop still drives.",
+      "world": {
+        "sensor": "occupied",
+        "desktop": {
+          "activity": "video",
+          "fullscreen": true,
+          "idle": true,
+          "inputAgeMs": 1800000,
+          "media": "video",
+          "audio": true
+        }
+      },
+      "expect": {
+        "level": "present",
+        "primary": "desktop",
+        "activities": [{ "kind": "video", "deviceId": "desktop" }]
+      }
+    },
+    {
+      "name": "both computers active, desktop typing and laptop typing",
+      "why": "Both are activities; the fixed desktop outweighs the portable laptop.",
+      "world": {
+        "sensor": "occupied",
+        "desktop": { "inputAgeMs": 1000 },
+        "laptop": { "inputAgeMs": 1000 }
+      },
+      "expect": { "level": "present", "primary": "desktop" }
+    },
+    {
+      "name": "fixed desktop in another room is in use, sensor empty here",
+      "world": {
+        "sensor": "empty",
+        "desktop": { "inputAgeMs": 1000 }
+      },
+      "profiles": {
+        "desktop": {
+          "kind": "desktop",
+          "mobility": "fixed",
+          "placement": "elsewhere"
+        }
+      },
+      "expect": { "level": "absent", "primary": null, "conflicts": [] }
+    },
+    {
+      "name": "exit grace running, desktop locked",
+      "why": "The sensor just reported empty and Lugn is waiting; only a mild positive.",
+      "world": {
+        "sensor": "occupied",
+        "exitPending": true,
+        "desktop": { "locked": true }
+      },
+      "expect": { "level": "unknown", "primary": null }
+    }
+  ]
+}

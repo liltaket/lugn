@@ -19,6 +19,10 @@ import {
 } from '../adapters/assistant-entities-mqtt.js';
 import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
+import {
+  ContextFusionConfigSchema,
+  type ContextFusionConfig,
+} from '../core/context-fusion.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
   GreetingsConfigSchema,
@@ -533,6 +537,8 @@ const FileConfigSchema = z
     lightingControlModes: LightingControlModesSchema.default({}),
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
+    /** Multi-device context fusion; absent or `mode: off` changes nothing. */
+    contextFusion: ContextFusionConfigSchema.optional(),
     mqtt: MqttConfigSchema.optional(),
     presenceControl: PresenceControlConfigSchema.optional(),
     presenceFeedback: PresenceFeedbackConfigSchema.optional(),
@@ -761,6 +767,14 @@ const FileConfigSchema = z
           'Dynamic lighting computer must be configured in mqtt.computers',
       });
     }
+    for (const deviceId of Object.keys(config.contextFusion?.devices ?? {})) {
+      if (configuredComputers.has(deviceId)) continue;
+      context.addIssue({
+        code: 'custom',
+        path: ['contextFusion', 'devices', deviceId],
+        message: `Context fusion device ${deviceId} must be configured in mqtt.computers`,
+      });
+    }
     if (
       config.windowLighting &&
       !configuredLights.has(config.windowLighting.target)
@@ -809,6 +823,7 @@ export type RuntimeConfig = {
   lyrics?: z.output<typeof LyricsConfigSchema>;
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
+  contextFusion?: ContextFusionConfig;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
   presenceFeedback?: z.output<typeof PresenceFeedbackConfigSchema>;
   lightingControlModes?: LightingControlModes;
@@ -1076,6 +1091,9 @@ export function loadRuntimeConfig(
     ...(fileConfig.dynamicLighting === undefined
       ? {}
       : { dynamicLighting: fileConfig.dynamicLighting }),
+    ...(fileConfig.contextFusion === undefined
+      ? {}
+      : { contextFusion: fileConfig.contextFusion }),
     ...(fileConfig.scenes === undefined ? {} : { scenes: fileConfig.scenes }),
     ...(fileConfig.defaultSceneId === undefined
       ? {}

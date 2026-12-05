@@ -71,6 +71,10 @@ Optional tuning (defaults shown):
 Every target must also be a mapped light in `homeAssistant.entities`, and
 `computerDeviceId` must be listed in `mqtt.computers`.
 
+With several computers, [context fusion](CONTEXT-FUSION.md) can choose the
+computer instead (`contextFusion.mode: "active"`); `computerDeviceId` stays the
+choice when fusion is off and the fallback when it has no primary device.
+
 ## Musik
 
 1. A music player reports `playing` on a trusted observation.

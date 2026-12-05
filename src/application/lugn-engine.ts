@@ -5,6 +5,10 @@ import {
   type ComputerObservation,
 } from '../core/computer.js';
 import {
+  ContextStateSchema,
+  type ContextState,
+} from '../core/context-fusion.js';
+import {
   DisplayPowerSnapshotSchema,
   type DisplayPowerSnapshot,
 } from '../core/display-power.js';
@@ -1457,6 +1461,7 @@ export class LugnEngine {
       switches: { devices: switches, commands: [] },
       music: this.musicController.state,
       computer: { devices: {} },
+      context: { mode: 'off', estimate: null },
       intent: { holds: [] },
       commands: this.ledger.records,
       diagnostics: [],
@@ -1727,6 +1732,15 @@ export class LugnEngine {
     this.computerPlayback?.observe();
     this.musicAutomation.reconcileComputerPlayback();
     this.publish(['computer']);
+  }
+
+  /**
+   * Records the fused multi-device context. It is information for consumers:
+   * it changes no presence, lighting or music state and sends no command.
+   */
+  acceptContext(context: ContextState): void {
+    this.state.context = ContextStateSchema.parse(context);
+    this.publish(['context']);
   }
 
   /** Records display power policy status; it never drives other automation. */
@@ -5582,6 +5596,7 @@ export class LugnEngine {
       | 'switches'
       | 'music'
       | 'computer'
+      | 'context'
       | 'intent'
       | 'commands'
       | 'diagnostics'
@@ -5595,7 +5610,10 @@ export class LugnEngine {
       return;
     }
     // A desktop observation changes nothing else, so no other bookkeeping runs.
-    if (domains.length === 1 && domains[0] === 'computer') {
+    if (
+      domains.length === 1 &&
+      (domains[0] === 'computer' || domains[0] === 'context')
+    ) {
       this.publishUpdate(domains);
       return;
     }
