@@ -1,0 +1,13 @@
+{
+  "NotificationContainer": {
+    "type": "activity",
+    "size": 1,
+    "ActivityNotification": [
+      {
+        "event": "updated",
+        "uuid": "00000000-0000-0000-0000-000000000000",
+        "Activity": { "type": "library.update.section", "title": "Scanning" }
+      }
+    ]
+  }
+}
