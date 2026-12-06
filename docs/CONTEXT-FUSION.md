@@ -56,7 +56,16 @@ A device profile:
 A computer with no profile gets a conservative one from the agent's `device.form`
 (a desktop becomes fixed with unknown placement, anything else portable with
 unknown placement); unknown placement counts half for a fixed device and 0.8 for
-a portable one.
+a portable one. A computer whose placement is `unknown` (including every
+unprofiled one) is weak evidence only: it adds to the in-room score, but it never
+becomes the primary device and never argues a missed sensor reading
+(`sensor_empty_desk_input`). Only `room`, or a device that counts as docked at
+its desk (`dockedMeans`), can drive anything.
+
+`mode: "active"` is refused at startup unless `dynamicLighting` is configured and
+every computer in `mqtt.computers` has a profile whose `placement` is `room` or
+`elsewhere`, so no machine can steer the lamps by accident. `shadow` has no such
+requirement: it publishes context and nothing else.
 
 `params` (defaults): `arriveDwellMs` 3000, `leaveDwellMs` 60000, `hysteresis`
 0.6, `sensorMissInputMs` 20000, `idleAfterMs` 300000, `maxObservationAgeMs`
@@ -153,19 +162,19 @@ A sum would average contradictions into a confident middle. These rules decide
 instead, and every one is tested (`tests/context-fusion.test.ts`, and each row of
 the scenario table below).
 
-| Situation                                                                           | In-room level                                                      | Conflict flag                  |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
-| Sensor occupied, no computer evidence (or only locked/idle ones), home not away     | `present`                                                          | none                           |
-| Sensor empty, a fixed (or docked) device had input ≤ 20 s ago, home not away        | at least `likely` (context only)                                   | `sensor_empty_desk_input`      |
-| Sensor empty, a computer is in use otherwise (older desktop input, undocked laptop) | at least `unknown`                                                 | `sensor_empty_computer_active` |
-| Sensor empty, nothing in use                                                        | `absent`                                                           | none                           |
-| Sensor unknown (or unavailable)                                                     | computers decide                                                   | none                           |
-| Home Assistant says away, nothing in use                                            | `absent`                                                           | none                           |
-| Home Assistant says away while a computer is in use                                 | what the sum gives (`unknown` for a fixed device with fresh input) | `home_away_but_active`         |
-| Home Assistant says away while the sensor sees someone                              | `unknown`                                                          | `home_away_sensor_occupied`    |
-| A fixed device in another room is in use while the sensor sees someone              | `present`                                                          | `elsewhere_device_active`      |
-| Two computers in use                                                                | both are activities; primary by weight × recency                   | none                           |
-| Laptop in use alone, at home, sensor empty                                          | `unknown`, never `present`                                         | `sensor_empty_computer_active` |
+| Situation                                                                                       | In-room level                                                      | Conflict flag                  |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
+| Sensor occupied, no computer evidence (or only locked/idle ones), home not away                 | `present`                                                          | none                           |
+| Sensor empty, a fixed (or docked) device placed in the room had input ≤ 20 s ago, home not away | at least `likely` (context only)                                   | `sensor_empty_desk_input`      |
+| Sensor empty, a computer is in use otherwise (older desktop input, undocked laptop)             | at least `unknown`                                                 | `sensor_empty_computer_active` |
+| Sensor empty, nothing in use                                                                    | `absent`                                                           | none                           |
+| Sensor unknown (or unavailable)                                                                 | computers decide                                                   | none                           |
+| Home Assistant says away, nothing in use                                                        | `absent`                                                           | none                           |
+| Home Assistant says away while a computer is in use                                             | what the sum gives (`unknown` for a fixed device with fresh input) | `home_away_but_active`         |
+| Home Assistant says away while the sensor sees someone                                          | `unknown`                                                          | `home_away_sensor_occupied`    |
+| A fixed device in another room is in use while the sensor sees someone                          | `present`                                                          | `elsewhere_device_active`      |
+| Two computers in use                                                                            | both are activities; primary by weight × recency                   | none                           |
+| Laptop in use alone, at home, sensor empty                                                      | `unknown`, never `present`                                         | `sensor_empty_computer_active` |
 
 Why "sensor empty, desk input < 20 s" is `likely` and not more: a lidar can miss
 a person sitting still at the desk, and local keyboard input is a strong sign of
@@ -190,9 +199,10 @@ nothing, and a person who stops typing is not declared gone for a minute.
 
 The **primary device** is the eligible device with the highest activity score
 (positive evidence, which already includes weight and recency). To be eligible a
-device must be online and live, unlocked with an awake display, not placed in
-another room, in use (score ≥ 0.6) and, if it is portable and undocked, not
-presumed elsewhere (sensor empty, away). The choice is sticky:
+device must be online and live, unlocked with an awake display, placed in this
+room (`placement: "room"`, or docked at its desk; an unknown or unprofiled
+placement is never enough), in use (score ≥ 0.6) and, if it is portable and
+undocked, not presumed elsewhere (sensor empty, away). The choice is sticky:
 
 - the first device is adopted after 2 s;
 - a challenger replaces the current one only if it leads by 0.6 **and** keeps
@@ -280,8 +290,11 @@ publication. `reasons` carry device ids and numbers only.
 The only consumer is Dynamisk. In `active` mode its computer input comes from
 `primaryDeviceId` when that device is online, fresh and live; otherwise (no
 primary, or the primary is unavailable) from `dynamicLighting.computerDeviceId`,
-else the first computer, as before. Idle and active-application bookkeeping
-restart when the driving computer changes. Dynamisk's own settling, manual
+else the first computer, as before. A primary that drops out (offline, stale,
+or released) stays the driver for 30 s before the fallback takes over, and when
+the same computer returns inside that time its idle and active-application
+bookkeeping carries on unchanged; that bookkeeping restarts only when the driving
+computer really changes. Dynamisk's own settling, manual
 overrides, holds and its room-occupied rule are unchanged, and it still decides
 nothing from `inRoom`. With `off` or `shadow` the controller is not given the
 context at all, so its behaviour is the earlier behaviour (a regression test

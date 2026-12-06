@@ -349,6 +349,9 @@ const CORRELATED_SHARE = 0.3;
 const COMPUTERS_POSITIVE_CAP = 4.5;
 const COMPUTERS_NEGATIVE_CAP = 2.0;
 const EXTERNAL_CAP = 2.0;
+/** A half-life an external source asks for is kept inside these bounds. */
+const EXTERNAL_HALF_LIFE_MIN_MS = 1_000;
+const EXTERNAL_HALF_LIFE_MAX_MS = 3_600_000;
 /** A further device adds this share of its weight, then half of that, ... */
 const ACROSS_DEVICES_DECAY = 0.5;
 const SCORE_LIMIT = 6;
@@ -522,6 +525,12 @@ export type DeviceAnalysis = {
   anchored: boolean;
   docked: boolean;
   placementElsewhere: boolean;
+  /**
+   * The owner said the device is in this room (or it is docked at its desk).
+   * An unprofiled or `unknown` placement is weak evidence only: it never
+   * drives consumers and never argues a missed sensor reading.
+   */
+  placedInRoom: boolean;
   inputAgeMs: number | null;
   evidence: Evidence[];
   pos: number;
@@ -547,6 +556,7 @@ function unavailableDevice(id: string): DeviceAnalysis {
     anchored: false,
     docked: false,
     placementElsewhere: false,
+    placedInRoom: false,
     inputAgeMs: null,
     evidence: [],
     pos: 0,
@@ -584,6 +594,7 @@ function analyzeDevice(
   const anchored = profile.mobility === 'fixed' || docked;
   const klass: Anchor = anchored ? 'anchored' : 'portable';
   const placementElsewhere = profile.placement === 'elsewhere';
+  const placedInRoom = profile.placement === 'room' || docked;
 
   const inputAgeMs =
     device?.inputIdleMs !== null && device?.inputIdleMs !== undefined
@@ -721,7 +732,8 @@ function analyzeDevice(
 
   // Whether the device may drive consumers. A portable device that is not
   // docked is most likely in another room when the sensor says the room is
-  // empty or the person is away.
+  // empty or the person is away. A device whose placement nobody stated may
+  // still add evidence of presence, but never becomes primary.
   const usable = state === 'active' || state === 'idle';
   const inThisRoom = anchored
     ? !placementElsewhere
@@ -744,11 +756,12 @@ function analyzeDevice(
     anchored,
     docked,
     placementElsewhere,
+    placedInRoom,
     inputAgeMs,
     evidence,
     pos,
     neg,
-    eligible: use >= params.primary.minScore,
+    eligible: placedInRoom && use >= params.primary.minScore,
     use,
     signals: [...new Set(signals)].slice(0, 12),
   };
@@ -897,8 +910,10 @@ function sanitizeExternal(
     if (!Number.isFinite(item.strength) || !Number.isFinite(item.observedAt))
       continue;
     if (item.polarity !== 1 && item.polarity !== -1) continue;
+    const { halfLifeMs, activity: claimed, ...rest } = item;
+    const activity = ContextActivityKindSchema.safeParse(claimed);
     out.push({
-      ...item,
+      ...rest,
       // Ids end up in published state: keep them short and non-empty.
       id: String(item.id).slice(0, 96) || 'external',
       ...(item.deviceId === undefined
@@ -907,6 +922,15 @@ function sanitizeExternal(
       source: 'external',
       strength: Math.min(EXTERNAL_CAP, Math.max(0, item.strength)),
       observedAt: Math.min(now, item.observedAt),
+      ...(typeof halfLifeMs === 'number' && Number.isFinite(halfLifeMs)
+        ? {
+            halfLifeMs: Math.min(
+              EXTERNAL_HALF_LIFE_MAX_MS,
+              Math.max(EXTERNAL_HALF_LIFE_MIN_MS, halfLifeMs),
+            ),
+          }
+        : {}),
+      ...(activity.success ? { activity: activity.data } : {}),
     });
   }
   return out;
@@ -1011,7 +1035,7 @@ export function analyze(
     const desk = all.find(
       (d) =>
         d.anchored &&
-        !d.placementElsewhere &&
+        d.placedInRoom &&
         d.state === 'active' &&
         d.inputAgeMs !== null &&
         d.inputAgeMs <= params.sensorMissInputMs,

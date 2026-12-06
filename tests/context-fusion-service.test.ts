@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { ContextFusionService } from '../src/application/context-fusion-service.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
@@ -56,6 +56,7 @@ async function fixture(
   over: {
     mode?: 'shadow' | 'active' | 'off';
     external?: ExternalEvidenceSource[];
+    onError?: (line: string) => void;
   } = {},
 ) {
   const clock = new FakeClock(Date.parse('2026-12-06T12:00:00Z'));
@@ -77,6 +78,7 @@ async function fixture(
     config: config({ mode: over.mode ?? 'shadow' }),
     ...(over.external ? { external: over.external } : {}),
     onChange: (line) => lines.push(line),
+    ...(over.onError ? { onError: over.onError } : {}),
   });
   cleanups.push(() => service.dispose());
   await flush();
@@ -122,6 +124,30 @@ describe('context fusion service', () => {
     expect(estimate.devices['desktop']?.state).toBe('active');
     expect(f.service.current()).toEqual(estimate);
     expect(RoomStateSchema.safeParse(f.engine.state).success).toBe(true);
+  });
+
+  it('keeps current() equal to state.context when publishing throws, and retries', async () => {
+    const errors: string[] = [];
+    const f = await fixture({ onError: (line) => errors.push(line) });
+    const accept = vi.spyOn(f.engine, 'acceptContext');
+    accept.mockImplementationOnce(() => {
+      throw new Error('schema rejected');
+    });
+    f.computer('desktop', { inputAgeMs: 500 });
+    await flush();
+    expect(errors.join(' ')).toContain('schema rejected');
+    // What the service reports is what the room state holds, not the estimate
+    // it failed to publish.
+    expect(f.service.current()).toEqual(f.engine.state.context.estimate);
+    expect(f.service.current()?.devices['desktop']?.state).not.toBe('active');
+    // The next event is not mistaken for "nothing changed since the last
+    // publication": the estimate is published then.
+    f.computer('desktop', { inputAgeMs: 500 });
+    await flush();
+    expect(f.engine.state.context.estimate?.devices['desktop']?.state).toBe(
+      'active',
+    );
+    expect(f.service.current()).toEqual(f.engine.state.context.estimate);
   });
 
   it('reaches the Hub payload and the state snapshot unchanged', async () => {

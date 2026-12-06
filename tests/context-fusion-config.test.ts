@@ -23,6 +23,12 @@ const base = {
   scenes: [],
 };
 
+const placed = {
+  desktop: { kind: 'desktop', mobility: 'fixed', placement: 'room' },
+  laptop: { kind: 'laptop', mobility: 'portable', placement: 'elsewhere' },
+};
+const dynamicLighting = { targets: { 'lighting.ceiling': 'accent' } };
+
 function load(config: unknown) {
   const directory = mkdtempSync(join(tmpdir(), 'lugn-context-fusion-'));
   directories.push(directory);
@@ -130,7 +136,7 @@ describe('contextFusion configuration', () => {
         targets: { 'lighting.ceiling': 'accent' },
         computerDeviceId: 'laptop',
       },
-      contextFusion: { mode: 'active' },
+      contextFusion: { mode: 'active', devices: placed },
     });
     expect(config.dynamicLighting?.computerDeviceId).toBe('laptop');
     expect(config.contextFusion?.mode).toBe('active');
@@ -145,5 +151,45 @@ describe('contextFusion configuration', () => {
         contextFusion: { mode: 'off' },
       }),
     ).toContain('Dynamic lighting computer must be configured');
+  });
+
+  it('refuses active mode without a placed profile for every computer', () => {
+    // No profiles at all: an unprofiled computer could never become primary.
+    expect(
+      failure({ ...base, dynamicLighting, contextFusion: { mode: 'active' } }),
+    ).toContain(
+      'contextFusion.devices.desktop: Context fusion mode active needs a profile with a placement',
+    );
+    // A profile that leaves the placement unknown is no better.
+    const message = failure({
+      ...base,
+      dynamicLighting,
+      contextFusion: {
+        mode: 'active',
+        devices: {
+          ...placed,
+          laptop: { kind: 'laptop', mobility: 'portable' },
+        },
+      },
+    });
+    expect(message).toContain('contextFusion.devices.laptop');
+    expect(message).not.toContain('contextFusion.devices.desktop');
+    // Shadow mode only publishes context, so it needs neither.
+    expect(
+      load({ ...base, contextFusion: { mode: 'shadow' } }).contextFusion?.mode,
+    ).toBe('shadow');
+  });
+
+  it('refuses active mode without dynamicLighting, since it has no other consumer', () => {
+    expect(
+      failure({ ...base, contextFusion: { mode: 'active', devices: placed } }),
+    ).toContain('needs dynamicLighting to be configured');
+    expect(
+      load({
+        ...base,
+        dynamicLighting,
+        contextFusion: { mode: 'active', devices: placed },
+      }).contextFusion?.mode,
+    ).toBe('active');
   });
 });
