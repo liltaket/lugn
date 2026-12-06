@@ -31,6 +31,7 @@ function setup(
     owner?: Ownership;
     config?: Partial<RearLightConfig['music']>;
     multiColour?: RearLightConfig['multiColour'];
+    ambilight?: { preset: 'off' | 'cinema' | 'gaming' };
   } = {},
 ) {
   const clock = new FakeClock(0);
@@ -92,6 +93,9 @@ function setup(
     clock,
     engine,
     music,
+    ...(options.ambilight
+      ? { ambilight: () => options.ambilight!.preset }
+      : {}),
     output: {
       streamReady: () =>
         ready && state.lighting.devices[rear]!.observed.power === true,
@@ -278,6 +282,26 @@ describe('lamp15 rear light', () => {
     manual.clock.advanceBy(1_000);
     expect(manual.frames).toEqual([]);
     expect(manual.decisions.at(-1)).toContain('colour set by hand');
+  });
+
+  it('leaves the rear to the screen ambilight while Lugn asks for it', () => {
+    const ambilight = { preset: 'off' as 'off' | 'cinema' | 'gaming' };
+    const s = setup({ ambilight });
+    s.setMusic(play());
+    s.clock.advanceBy(2_000);
+    ambilight.preset = 'cinema';
+    s.controller.update();
+    const count = s.frames.length;
+    s.clock.advanceBy(5_000);
+    expect(s.frames.length).toBe(count);
+    expect(s.decisions.at(-1)).toBe(
+      'rear light plain (screen ambilight requested (cinema))',
+    );
+    ambilight.preset = 'off';
+    s.controller.update();
+    s.clock.advanceBy(1_000);
+    expect(s.frames.length).toBeGreaterThan(count);
+    expect(s.decisions.at(-1)).toContain('music: vivid');
   });
 
   it('stops when another sender takes the stream', () => {

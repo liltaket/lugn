@@ -153,6 +153,22 @@ export const Lamp15ConfigSchema = z
       .strict()
       .default({}),
     music: Lamp15MusicConfigSchema.default(Lamp15MusicConfigSchema.parse({})),
+    /**
+     * The screen ambilight on the desk computer asks Lugn whether it should
+     * run (`GET /api/lamp15/ambilight` on the display server, which must be
+     * configured). See docs/LIGHTING.md for the decision.
+     */
+    ambilight: z
+      .object({
+        /** Environment variable holding the bearer token (at least 16 characters). */
+        tokenEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
+        /** A new request must hold this long before it is answered. */
+        enterMs: z.number().int().min(0).max(60_000).default(3_000),
+        /** A request ends only after its reason has been gone this long. */
+        leaveMs: z.number().int().min(0).max(300_000).default(15_000),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((config, context) => {

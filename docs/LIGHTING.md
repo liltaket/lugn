@@ -250,6 +250,53 @@ Lugn's stream with the fade at once. `music.speed` (1) and `music.intensity`
 The accent gradient (`rear.multiColour`) uses the same stream as a still look,
 refreshed twice a second.
 
+#### Rear light: the screen ambilight, decided by Dynamisk
+
+The desk computer's screen ambilight can ask Lugn whether it should run on the
+rear, and with which preset. Lugn answers on the display server:
+
+```json
+"lamp15": {
+  "ambilight": { "tokenEnv": "LUGN_LAMP15_AMBILIGHT_TOKEN" }
+}
+```
+
+`GET /api/lamp15/ambilight` with `Authorization: Bearer <token>` (the
+variable's value, at least 16 characters; a missing variable stops startup)
+answers `200 {"ambilight":"off"|"cinema"|"gaming","reason":"<short>"}`. A
+missing or wrong token gets `401 {"error":"unauthorized"}`, compared in
+constant time; other methods get 405; without `lamp15.ambilight` the path is a 404. The request needs the `Host` the display server accepts (its `publicUrl`
+host) and no query string, like every display route. The `display` section is
+required.
+
+The decision, checked in this order:
+
+| Situation                                                                          | Answer        | Reason                            |
+| ---------------------------------------------------------------------------------- | ------------- | --------------------------------- |
+| The scene is not Dynamisk (`adaptive`)                                             | `off` at once | `not_dynamic`                     |
+| The Musik mode (`dynamic: music`)                                                  | `off` at once | `music_mode`                      |
+| Room confirmed empty                                                               | `off` at once | `room_empty`                      |
+| The rear is off in Lugn                                                            | `off` at once | `rear_off`                        |
+| A person set the rear by hand                                                      | `off` at once | `rear_set_by_hand`                |
+| A game is in front (unlocked, full screen or not)                                  | `gaming`      | `game_fullscreen` / `game`        |
+| Dynamisk's cinema: full-screen or tiled video (also while a viewing hold keeps it) | `cinema`      | `fullscreen_media`, `tiled_media` |
+| Anything else                                                                      | `off`         | `nothing_on_screen`               |
+
+A new answer must hold for `enterMs` (3000) before it is given, also between
+`cinema` and `gaming`; `cinema` or `gaming` ends only after the reason has
+been gone for `leaveMs` (15000), so a pause or an alt-tab does not flap the
+lamp. The "at once" rows end a request immediately. Music in the room under
+Dynamisk keeps the artwork look above, unless a film or game wins.
+
+While `cinema` or `gaming` is answered, Lugn's own rear stream steps aside and
+Dynamisk sets the rear's solid colour underneath to 1 % at 2200 K (as an
+automatic change, never a manual one; the rear must be one of
+`dynamicLighting.targets`), so if the computer stops streaming the
+lamp falls back to almost nothing within its 2 s timeout instead of a bright
+accent. Every change of the answer is logged as
+`screen ambilight: <answer> (<reason>)`, and Dynamisk's decision carries the
+`screen` cue it follows.
+
 The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
 have these built-in room-wide definitions.

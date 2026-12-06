@@ -61,6 +61,11 @@ export type RearLightOptions = {
   };
   output: RearStreamOutput;
   music?: RearMusicSource;
+  /**
+   * The screen ambilight preset Lugn currently asks for; anything but `off`
+   * leaves the rear to the computer's stream. Call `update()` when it changes.
+   */
+  ambilight?: () => 'off' | 'cinema' | 'gaming';
   config: RearLightConfig;
   onDecision?: (message: string) => void;
 };
@@ -95,7 +100,8 @@ const settledAmount = 0.002;
  * Everything else is the lamp's solid colour, which the lighting adapter sets
  * as usual; this controller only ever adds on top of a rear that Lugn already
  * has on, and stops at once when that rear goes off, the native lamp stops
- * answering, or another sender (a computer's screen ambilight) streams.
+ * answering, another sender (the computer's screen ambilight) streams, or
+ * Lugn asks the screen ambilight to run.
  *
  * Fades: starting and ending blend from and back to the solid colour, so when
  * the stream stops (and the lamp times it out) nothing visibly changes.
@@ -212,6 +218,12 @@ export class Lamp15RearLightController {
       rear.effectiveDesired.power === false
     )
       return { kind: 'none', reason: 'rear light off' };
+    const ambilight = this.options.ambilight?.() ?? 'off';
+    if (ambilight !== 'off')
+      return {
+        kind: 'none',
+        reason: `screen ambilight requested (${ambilight})`,
+      };
     if (!output.streamReady())
       return { kind: 'none', reason: 'native rear not streamable' };
     const brightness =

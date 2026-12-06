@@ -338,6 +338,15 @@ the cover colours at the desk level.
 - Each change of decision is logged once as
   `[lugn] dynamic lighting (adaptive): cinema — fullscreen_media`.
 
+## The monitor bar's screen ambilight
+
+Dynamisk's decision also carries a `screen` cue: `game` while an unlocked game
+is in front (full screen or not), else `film` while the committed situation is
+a cinema (including a viewing hold). The monitor light bar's screen ambilight
+request follows that cue, and while it runs Dynamisk keeps the bar's rear at a
+dim underlay instead of its own accent. The decision table, timing and
+endpoint are in [LIGHTING § lamp15](LIGHTING.md#rear-light-the-screen-ambilight-decided-by-dynamisk).
+
 ## Evidence
 
 Behavior is covered by deterministic tests against the real room engine with

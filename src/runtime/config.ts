@@ -713,6 +713,13 @@ const FileConfigSchema = z
             message: `lamp15 target ${target} is already a WLED CCT target`,
           });
       }
+    if (config.lamp15?.ambilight && !config.display)
+      context.addIssue({
+        code: 'custom',
+        path: ['lamp15', 'ambilight'],
+        message:
+          'lamp15.ambilight is answered on the display server: configure display',
+      });
 
     const scenes = config.scenes ?? defaultScenes;
     if (
@@ -838,7 +845,10 @@ export type RuntimeConfig = {
     music: z.output<typeof WiimMusicMappingsSchema>;
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
-  lamp15?: z.output<typeof Lamp15ConfigSchema>;
+  lamp15?: Omit<z.output<typeof Lamp15ConfigSchema>, 'ambilight'> & {
+    /** The screen ambilight request, with its bearer token resolved. */
+    ambilight?: { token: string; enterMs: number; leaveMs: number };
+  };
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
@@ -1087,7 +1097,9 @@ export function loadRuntimeConfig(
     },
     ...(mqtt === undefined ? {} : { mqtt }),
     ...(fileConfig.lyrics === undefined ? {} : { lyrics: fileConfig.lyrics }),
-    ...(fileConfig.lamp15 === undefined ? {} : { lamp15: fileConfig.lamp15 }),
+    ...(fileConfig.lamp15 === undefined
+      ? {}
+      : { lamp15: loadLamp15Config(fileConfig.lamp15, environment) }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),
@@ -1193,6 +1205,27 @@ export function validateStateDirectoryAncestors(homeDirectory: string): void {
     }
   }
 }
+function loadLamp15Config(
+  lamp15: z.output<typeof Lamp15ConfigSchema>,
+  environment: NodeJS.ProcessEnv,
+): NonNullable<RuntimeConfig['lamp15']> {
+  const { ambilight, ...rest } = lamp15;
+  if (!ambilight) return rest;
+  const token = requireEnvironmentValue(ambilight.tokenEnv, environment);
+  if (token.length < 16)
+    throw new RuntimeConfigError(
+      `${ambilight.tokenEnv} must hold at least 16 characters`,
+    );
+  return {
+    ...rest,
+    ambilight: {
+      token,
+      enterMs: ambilight.enterMs,
+      leaveMs: ambilight.leaveMs,
+    },
+  };
+}
+
 function requireEnvironmentValue(
   name: string,
   environment: NodeJS.ProcessEnv,

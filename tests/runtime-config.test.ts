@@ -520,6 +520,65 @@ describe('runtime configuration cross references', () => {
       ).message,
     ).toContain('white only');
   });
+  it('resolves the screen ambilight token and needs the display server', () => {
+    const environment = {
+      HA_TOKEN: 'deterministic-test-token',
+      DESK_HUB_TOKEN: 'd'.repeat(32),
+      LUGN_AMBILIGHT_TOKEN: 'a'.repeat(24),
+    };
+    const config = (ambilight: unknown, display = true) => ({
+      ...minimal,
+      homeAssistant: {
+        ...minimal.homeAssistant,
+        entities: {
+          ...minimal.homeAssistant.entities,
+          'lighting.monitor_front': 'light.yeelight_lamp15',
+          'lighting.monitor_back': 'light.yeelight_lamp15_ambilight',
+        },
+      },
+      lamp15: {
+        front: { target: 'lighting.monitor_front' },
+        rear: { target: 'lighting.monitor_back' },
+        ambilight,
+      },
+      ...(display
+        ? {
+            display: {
+              publicUrl: 'http://192.0.2.10:8788',
+              hubs: [
+                {
+                  id: 'desk-hub',
+                  role: 'desk',
+                  castHost: '192.0.2.20',
+                  tokenEnv: 'DESK_HUB_TOKEN',
+                },
+              ],
+            },
+          }
+        : {}),
+    });
+    expect(
+      loadConfig(config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }), environment)
+        .lamp15?.ambilight,
+    ).toEqual({ token: 'a'.repeat(24), enterMs: 3_000, leaveMs: 15_000 });
+    expect(() =>
+      loadConfig(config({ tokenEnv: 'LUGN_MISSING_TOKEN' }), environment),
+    ).toThrow('LUGN_MISSING_TOKEN');
+    expect(() =>
+      loadConfig(config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }), {
+        ...environment,
+        LUGN_AMBILIGHT_TOKEN: 'short',
+      }),
+    ).toThrow('at least 16 characters');
+    expect(
+      captureConfigError(() =>
+        loadConfig(
+          config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }, false),
+          environment,
+        ),
+      ).message,
+    ).toContain('configure display');
+  });
   it('validates per-light control modes and requires mapped targets', () => {
     expect(loadConfig(minimal).lightingControlModes).toEqual({});
     expect(
