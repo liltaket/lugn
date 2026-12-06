@@ -257,12 +257,17 @@ and also when the computer is idle. It is **off by default** and needs all of:
 
 - `dynamicLighting.plexFilm.enabled: true`,
 - a `plex` section (so the `plex` domain is live), and
-- `contextFusion.mode: "active"`, which says whether you are in the room.
+- `contextFusion.mode: "shadow"` or `"active"`, whose estimate says whether you
+  are in the room. It weighs your own devices together with the presence
+  sensor; the sensor alone is never used, because it cannot say whose film it is.
 
 Without any of them nothing here runs and every other rule is exactly as
 before; Lugn logs one warning at start when the setting is on but a requirement
-is missing. It only changes the look of a scene that is already Dynamisk
-(adaptive): it never selects the scene, and the Musik scene is not affected.
+is missing (including fusion `off` or absent). The film look reads only the
+estimate: in `shadow` fusion the primary device still does not choose the
+computer that drives Dynamisk, and nothing else reads the estimate. It only
+changes the look of a scene that is already Dynamisk (adaptive): it never
+selects the scene, and the Musik scene is not affected.
 
 **What counts.** A Plex session is a film only when all of these hold; anything
 unknown or different is simply not a film:
@@ -272,12 +277,13 @@ unknown or different is simply not a film:
 | Whose            | `attribution: "own"`. Another user, or an unknown user, never counts.                       |
 | Where            | The player is placed `location: "room"`. Another room, or an unplaced player, never counts. |
 | What             | `movie` or `episode`. Music, clips and other media never count.                             |
-| You are here     | The fused in-room level is `present` or `likely`.                                           |
+| You are here     | The fused in-room level is `present` or `likely` (`shadow` and `active` fusion alike).      |
 | Plex is reliable | The observation is online, fresh and live. Unknown is never "nothing is playing".           |
 
-A film **starts** only from `playing` (or `buffering`, which includes seeking)
-and only while you are known to be in the room; a paused film or an unknown
-presence never starts the look. The situation is `cinema` with the reason
+A film **starts** only from `playing` (or `buffering`, which includes seeking),
+only while you are known to be in the room, and only while the desk allows it
+(see [The desk wins](#the-desk-wins-during-active-use)); a paused film or an
+unknown presence never starts the look. The situation is `cinema` with the reason
 `plex_film`, and the evidence names the player id from the Plex `devices`
 configuration, for example `Plex movie plays on living-room-tv`. Titles and user
 names are never put in a reason, evidence or log line. A real full-screen film
@@ -291,15 +297,15 @@ locked desktop.
 same `viewingHold`, so the room fades back with the usual glides and never
 snaps:
 
-| What Plex reports                                                     | The room stays dark                                               | Setting                  |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------ |
-| Paused                                                                | 15 min from the pause (at most 1 h)                               | `viewing.pausedHoldMs`   |
-| An episode ends within `endCreditsMs` of its end (the next may start) | 2 min                                                             | `viewing.endedHoldMs`    |
-| Stopped before the end, or a film that has ended                      | 30 s                                                              | `plexFilm.stoppedHoldMs` |
-| A new session starts during that wait (the next episode)              | no change at all: the look never ends                             |                          |
-| Plex cannot be read (offline, stale, unauthorized), or Plex restarted | 5 min, then it lets go; a running pause keeps its own longer wait | `plexFilm.unsureHoldMs`  |
-| The in-room level turns `unknown` while the film plays                | carries on up to 5 min, then lets go                              | `plexFilm.unsureHoldMs`  |
-| You are `absent` or `unlikely` in the room                            | released after the ordinary settle (`settleMs`), no hold          |                          |
+| What Plex reports                                                     | The room stays dark                                                             | Setting                  |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------ |
+| Paused                                                                | 15 min from the pause (at most 1 h)                                             | `viewing.pausedHoldMs`   |
+| An episode ends within `endCreditsMs` of its end (the next may start) | 2 min                                                                           | `viewing.endedHoldMs`    |
+| Stopped before the end, or a film that has ended                      | 30 s                                                                            | `plexFilm.stoppedHoldMs` |
+| A new session starts during that wait (the next episode)              | no change at all: the look never ends                                           |                          |
+| Plex cannot be read (offline, stale, unauthorized), or Plex restarted | 5 min, then it lets go; a running pause keeps its own longer wait               | `plexFilm.unsureHoldMs`  |
+| The in-room level turns `unknown` while the film plays                | carries on up to 5 min, then lets go; a running pause keeps its own longer wait | `plexFilm.unsureHoldMs`  |
+| You are `absent` or `unlikely` in the room                            | released after the ordinary settle (`settleMs`), no hold                        |                          |
 
 `endCreditsMs` (default 3 minutes) is how close to the end a title must have
 got for a stop to count as "the credits"; the position comes from Plex, carried
@@ -310,6 +316,29 @@ off too (only `settleMs` remains). For a film on a computer in `mqtt.computers`
 the pause releases the room within seconds, as for a video in the browser; that
 needs the browser feed, which is the only thing that reports what is in front. A
 film on any other player has nothing to do with the computer's front.
+
+### The desk wins during active use
+
+While the computer that drives Dynamisk is in use (keyboard or pointer input),
+the desk situation is not given up for a film:
+
+- A film **starts**, or **returns** after the desk took over, only once that
+  computer has had no input for `plexFilm.deskSettleMs` (60 s). Until then the
+  look stays with the desk (`desk_in_use` in the film decision, nothing else
+  changes) and Dynamisk looks again when the time is up.
+- A film already followed (playing, paused or in a wait) is **not** dropped by a
+  brief touch: a click or a volume adjustment changes nothing. Only continuous
+  use for `plexFilm.deskReleaseMs` (90 s) lets it go to the desk, and then the
+  first rule applies again, so the room cannot flap between the two. Use counts
+  as continuous while input keeps arriving less than 15 s apart.
+- The input age is the agent's `input_idle_ms` (computer state `device` block)
+  when it reports one, which ignores idle inhibitors; otherwise the idle flag:
+  not idle counts as in use, and idle counts as still for as long as Lugn has
+  seen it idle. A locked computer is not in use, and a computer that is
+  unavailable or reports neither never holds a film back, so a film on a
+  television still works when the desk computer is off. The Linux agent reports
+  only the idle flag (after `idle_secs`, 5 min by default), so there a film
+  starts about a minute after the computer went idle.
 
 Manual control is unchanged: a lamp a person has adjusted, a lamp under external
 control, an OFF or other automation hold and the empty room are handled by the
@@ -326,13 +355,16 @@ remaining).
     "enabled": true,
     "endCreditsMs": 180000,
     "stoppedHoldMs": 30000,
-    "unsureHoldMs": 300000
+    "unsureHoldMs": 300000,
+    "deskSettleMs": 60000,
+    "deskReleaseMs": 90000
   }
 }
 ```
 
-Limits: presence alone is not used because it cannot say whose film it is;
-Plex does not report that someone is browsing the library, so after a stop the
+Limits: the presence sensor alone is not used because it cannot say whose film
+it is; the fused estimate is advisory, and a wrong guess can start or end the
+look at the wrong time but never changes a presence automation; Plex does not report that someone is browsing the library, so after a stop the
 short wait is all there is; and with several films at once Dynamisk follows the
 most recently changed one of yours that plays, else one that is paused.
 
@@ -424,9 +456,10 @@ a game cover or dimming for a film, and the thresholds above are starting values
 
 The Plex film look is covered by `tests/plex-film.test.ts` (the pure decision on
 a simulated timeline), `tests/dynamic-lighting-plex-film.test.ts` (the real
-room engine with a simulated Plex observation and fused context: own film in the
-room, a 3 and a 20 minute pause, another user, another room, leaving the room,
-manual override, two episodes in a row, Plex lost and back, glides) and the
+room engine with a simulated Plex observation and fused estimate in `shadow` and
+`active` mode: own film in the room, a 3 and a 20 minute pause, another user,
+another room, leaving the room, manual override, two episodes in a row, Plex
+lost and back, the desk in use and still, a brief and a sustained touch, glides) and the
 "Plex film" group of `tests/dynamic-lighting-plan.test.ts`. These are software
 tests: no real Plex server, television or lamp has been observed with it.
 

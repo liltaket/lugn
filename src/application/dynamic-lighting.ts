@@ -30,6 +30,7 @@ import {
 import type { ContextSource } from '../core/context-fusion.js';
 import {
   emptyPlexFilmMemory,
+  deskInputAgeMs,
   filmPresence,
   stepPlexFilm,
   type PlexFilmDecision,
@@ -87,10 +88,16 @@ export type DynamicLightingOptions = {
    * Fused multi-device context. Give it only when context fusion is `active`:
    * the device it names as primary then supplies the computer input, and the
    * legacy choice (`computerDeviceId`, else the first computer) is the fallback.
-   * Without it the behaviour is exactly the earlier one. The Plex film look
-   * (`config.plexFilm`) also needs it, to know that you are in the room.
+   * Without it the behaviour is exactly the earlier one.
    */
   context?: ContextSource;
+  /**
+   * The fused estimate the Plex film look (`config.plexFilm`) reads to know
+   * that you are in the room. Give it in both `shadow` and `active` fusion: it
+   * weighs your own devices together with the sensor, and it never chooses the
+   * computer. Defaults to `context`; without either the film look is inert.
+   */
+  filmContext?: ContextSource;
   /**
    * With fused context: how long the previous primary computer stays the
    * driver after it stops being usable, before the legacy choice takes over.
@@ -180,6 +187,10 @@ export class DynamicLightingController {
       this.unsubscribe.push(options.gameCover.subscribe(() => this.observe()));
     if (options.context)
       this.unsubscribe.push(options.context.subscribe(() => this.observe()));
+    if (options.filmContext && options.filmContext !== options.context)
+      this.unsubscribe.push(
+        options.filmContext.subscribe(() => this.observe()),
+      );
     this.observe();
   }
 
@@ -246,7 +257,7 @@ export class DynamicLightingController {
     );
     const computer = this.computerInput(state);
     // Only the adaptive mode follows a film from Plex, and only with Plex,
-    // fused context and the setting all present; otherwise this is absent.
+    // a fused estimate and the setting all present; otherwise this is absent.
     const film =
       kind === 'adaptive' ? this.filmInput(state, computer) : undefined;
     // Only the adaptive mode follows a game; Musik is about the music alone.
@@ -389,17 +400,19 @@ export class DynamicLightingController {
 
   /**
    * The Plex film look, when it is switched on and everything it needs is
-   * there. Whether you are in the room comes from the fused context only: the
-   * presence sensor alone cannot say whose film it is. A film on a computer
-   * that is locked is not being watched.
+   * there. Whether you are in the room comes from the fused estimate only: the
+   * presence sensor alone cannot say whose film it is. The desk wins while the
+   * driving computer is in use. A film on a computer that is locked is not
+   * being watched.
    */
   private filmInput(
     state: RoomState,
     computer: DynamicComputerInput | null,
   ): { evidence: string } | undefined {
-    const { config, clock, context } = this.options;
+    const { config, clock } = this.options;
+    const estimates = this.options.filmContext ?? this.options.context;
     const film = config.plexFilm;
-    if (!film.enabled || !context) {
+    if (!film.enabled || !estimates) {
       this.film = null;
       return undefined;
     }
@@ -408,13 +421,15 @@ export class DynamicLightingController {
       {
         now: clock.now(),
         plex: state.plex,
-        presence: filmPresence(context.current()),
+        presence: filmPresence(estimates.current()),
+        deskInputAgeMs: deskInputAgeMs(computer),
       },
       film,
       config.viewing,
     );
     this.filmMemory = step.memory;
     this.film = step.decision;
+    if (step.recheckInMs !== null) this.armWake(step.recheckInMs + 50);
     if (step.decision.mode !== 'watching') return undefined;
     if (
       computer?.locked === true &&
@@ -730,9 +745,21 @@ export class DynamicLightingController {
       )
         activity = 'video';
     }
+    // The agent's own input age, when it reports one, ignores idle inhibitors.
+    const reportedInputAge = observation.observed.device?.inputIdleMs;
+    const inputAgeMs =
+      reportedInputAge === null || reportedInputAge === undefined
+        ? null
+        : reportedInputAge +
+          Math.max(
+            0,
+            clock.now() -
+              (observation.receivedAt ?? observation.observedAt ?? clock.now()),
+          );
     return {
       locked: observation.observed.locked,
       idle,
+      ...(inputAgeMs !== null ? { inputAgeMs } : {}),
       fullscreen: observation.observed.fullscreen,
       activity,
       steamAppId:

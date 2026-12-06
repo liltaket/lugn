@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DynamicViewingConfigSchema } from '../src/core/dynamic-context.js';
 import {
+  deskInputAgeMs,
+  DESK_USE_GAP_MS,
   emptyPlexFilmMemory,
   filmPresence,
   PlexFilmConfigSchema,
@@ -26,18 +28,30 @@ const viewing = DynamicViewingConfigSchema.parse({});
 function run(viewingConfig = viewing) {
   let memory: PlexFilmMemory = emptyPlexFilmMemory();
   let now = 1_000_000;
-  const look = (plex: PlexObservation, presence: FilmPresence = 'in_room') => {
+  let recheckInMs: number | null = null;
+  const look = (
+    plex: PlexObservation,
+    presence: FilmPresence = 'in_room',
+    deskInputAgeMs?: number | null,
+  ) => {
     const step = stepPlexFilm(
       memory,
-      { now, plex, presence },
+      {
+        now,
+        plex,
+        presence,
+        ...(deskInputAgeMs === undefined ? {} : { deskInputAgeMs }),
+      },
       film,
       viewingConfig,
     );
     memory = step.memory;
+    recheckInMs = step.recheckInMs;
     return step.decision;
   };
   return {
     look,
+    recheck: () => recheckInMs,
     at: () => now,
     advance: (ms: number) => {
       now += ms;
@@ -375,6 +389,204 @@ describe('when something is unknown', () => {
     });
     // Back in the room with the film still playing: it starts again.
     expect(t.look(live(t.s({}, MINUTE)), 'in_room').mode).toBe('watching');
+  });
+});
+
+describe('a pause while presence is unknown', () => {
+  it('keeps the longer pause wait when the unknown outlasts the unsure wait', () => {
+    const t = run();
+    t.look(live(t.s()));
+    t.advance(10 * MINUTE);
+    const pausedAt = t.at();
+    const paused = () =>
+      session({ state: 'paused', at: pausedAt, stateChangedAt: pausedAt });
+    expect(t.look(live(paused()), 'in_room').mode).toBe('holding');
+    // Presence turns unknown right away; five minutes later the unsure wait is
+    // over, but ten minutes of the pause wait remain.
+    expect(t.look(live(paused()), 'unknown').mode).toBe('holding');
+    t.advance(film.unsureHoldMs);
+    const later = t.look(live(paused()), 'unknown');
+    expect(later).toMatchObject({ mode: 'holding', reason: 'paused' });
+    expect(later.hold!.remainingMs).toBe(
+      viewing.pausedHoldMs - film.unsureHoldMs,
+    );
+    // The pause wait runs out as it would with presence known.
+    t.advance(viewing.pausedHoldMs - film.unsureHoldMs - SECOND);
+    expect(t.look(live(paused()), 'unknown').mode).toBe('holding');
+    t.advance(2 * SECOND);
+    expect(t.look(live(paused()), 'unknown').mode).toBe('off');
+  });
+
+  it('lets go after the unsure wait when the film plays on', () => {
+    const t = run();
+    t.look(live(t.s()));
+    t.look(live(t.s()), 'unknown');
+    t.advance(film.unsureHoldMs);
+    expect(t.look(live(t.s({}, film.unsureHoldMs)), 'unknown')).toMatchObject({
+      mode: 'off',
+      reason: 'presence_unsure',
+    });
+  });
+});
+
+describe('deskInputAgeMs', () => {
+  const base = { locked: false, idle: null, idleForMs: null };
+  it('prefers the agent’s own input age over the idle flag', () => {
+    expect(deskInputAgeMs({ ...base, idle: false, inputAgeMs: 90_000 })).toBe(
+      90_000,
+    );
+  });
+  it('reads a locked computer as not in use', () => {
+    expect(deskInputAgeMs({ ...base, locked: true, idle: false })).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+  it('falls back to the idle flag: busy now, or still for as long as seen idle', () => {
+    expect(deskInputAgeMs({ ...base, idle: false })).toBe(0);
+    expect(deskInputAgeMs({ ...base, idle: true, idleForMs: 70_000 })).toBe(
+      70_000,
+    );
+    expect(deskInputAgeMs({ ...base, idle: true })).toBe(0);
+  });
+  it('is unknown when nothing says, or there is no computer', () => {
+    expect(deskInputAgeMs(base)).toBeNull();
+    expect(deskInputAgeMs(null)).toBeNull();
+    expect(deskInputAgeMs(undefined)).toBeNull();
+  });
+});
+
+describe('the desk wins during active use', () => {
+  const settle = film.deskSettleMs;
+  const release = film.deskReleaseMs;
+
+  it('defaults to 60 s to settle and 90 s to release, and keeps them above the use gap', () => {
+    expect(settle).toBe(60_000);
+    expect(release).toBe(90_000);
+    expect(() => PlexFilmConfigSchema.parse({ deskSettleMs: 5_000 })).toThrow();
+    expect(() =>
+      PlexFilmConfigSchema.parse({ deskReleaseMs: 5_000 }),
+    ).toThrow();
+    expect(DESK_USE_GAP_MS).toBeLessThanOrEqual(15_000);
+  });
+
+  it('does not start a film while the computer is in use, and says when to look again', () => {
+    const t = run();
+    const decision = t.look(live(t.s()), 'in_room', 5 * SECOND);
+    expect(decision).toMatchObject({ mode: 'off', reason: 'desk_in_use' });
+    expect(t.recheck()).toBe(settle - 5 * SECOND);
+    t.advance(30 * SECOND);
+    expect(
+      t.look(live(t.s({}, 30 * SECOND)), 'in_room', 35 * SECOND),
+    ).toMatchObject({ mode: 'off', reason: 'desk_in_use' });
+    expect(t.recheck()).toBe(settle - 35 * SECOND);
+  });
+
+  it('starts once the computer has been still for the settle time', () => {
+    const t = run();
+    t.look(live(t.s()), 'in_room', 0);
+    t.advance(settle - SECOND);
+    expect(
+      t.look(live(t.s({}, settle - SECOND)), 'in_room', settle - SECOND).mode,
+    ).toBe('off');
+    t.advance(SECOND);
+    expect(t.look(live(t.s({}, settle)), 'in_room', settle)).toMatchObject({
+      mode: 'watching',
+      reason: 'playing',
+    });
+    expect(t.recheck()).toBeNull();
+  });
+
+  it.each([
+    ['unknown input age', null],
+    ['no input age given', undefined],
+    ['a locked computer', Number.POSITIVE_INFINITY],
+  ])('does not hold a film back for %s', (_name, age) => {
+    const t = run();
+    expect(t.look(live(t.s()), 'in_room', age).mode).toBe('watching');
+  });
+
+  it('survives a brief touch while the film is on', () => {
+    const t = run();
+    t.look(live(t.s()), 'in_room', 10 * MINUTE);
+    t.advance(MINUTE);
+    // A quick adjustment, then still again.
+    expect(t.look(live(t.s({}, MINUTE)), 'in_room', 2 * SECOND).mode).toBe(
+      'watching',
+    );
+    expect(t.recheck()).toBe(release);
+    t.advance(20 * SECOND);
+    expect(
+      t.look(live(t.s({}, 80 * SECOND)), 'in_room', 20 * SECOND).mode,
+    ).toBe('watching');
+    // A later touch starts a new stretch: the first one is not added to it.
+    t.advance(60 * SECOND);
+    t.look(live(t.s({}, 140 * SECOND)), 'in_room', 3 * SECOND);
+    t.advance(60 * SECOND);
+    expect(
+      t.look(live(t.s({}, 200 * SECOND)), 'in_room', 3 * SECOND).mode,
+    ).toBe('watching');
+  });
+
+  it('is left to the desk only after sustained use, and returns after the settle time', () => {
+    const t = run();
+    t.look(live(t.s()), 'in_room', 10 * MINUTE);
+    t.advance(MINUTE);
+    t.look(live(t.s({}, MINUTE)), 'in_room', 0);
+    for (let i = 0; i < 2; i++) {
+      t.advance(30 * SECOND);
+      expect(t.look(live(t.s({}, MINUTE)), 'in_room', 0).mode).toBe('watching');
+    }
+    t.advance(30 * SECOND);
+    expect(t.look(live(t.s({}, MINUTE)), 'in_room', 0)).toMatchObject({
+      mode: 'off',
+      reason: 'desk_in_use',
+    });
+    // Still in use: the film does not come back. Then still for 60 s: it does.
+    t.advance(30 * SECOND);
+    expect(t.look(live(t.s({}, MINUTE)), 'in_room', 0).mode).toBe('off');
+    t.advance(settle);
+    expect(t.look(live(t.s({}, MINUTE)), 'in_room', settle).mode).toBe(
+      'watching',
+    );
+  });
+
+  it('counts only continuous use: a gap of more than the use gap starts a new stretch', () => {
+    const t = run();
+    t.look(live(t.s()), 'in_room', 10 * MINUTE);
+    for (let i = 0; i < 5; i++) {
+      t.advance(40 * SECOND);
+      t.look(live(t.s({}, MINUTE)), 'in_room', 0);
+      t.advance(40 * SECOND);
+      expect(t.look(live(t.s({}, MINUTE)), 'in_room', 40 * SECOND).mode).toBe(
+        'watching',
+      );
+    }
+  });
+
+  it('releases a paused film that is being held, and an ended one, to the desk', () => {
+    const t = run();
+    t.look(live(t.s()), 'in_room', 10 * MINUTE);
+    t.advance(MINUTE);
+    const pausedAt = t.at();
+    const paused = () =>
+      session({ state: 'paused', at: pausedAt, stateChangedAt: pausedAt });
+    expect(t.look(live(paused()), 'in_room', 10 * MINUTE).mode).toBe('holding');
+    t.advance(10 * SECOND);
+    expect(t.look(live(paused()), 'in_room', 0).mode).toBe('holding');
+    t.advance(release);
+    expect(t.look(live(paused()), 'in_room', 0)).toMatchObject({
+      mode: 'off',
+      reason: 'desk_in_use',
+    });
+  });
+
+  it('ignores the desk when no film is involved', () => {
+    const t = run();
+    expect(t.look(live(), 'in_room', 0)).toMatchObject({
+      mode: 'off',
+      reason: 'not_watching',
+    });
+    expect(t.recheck()).toBeNull();
   });
 });
 

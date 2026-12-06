@@ -55,9 +55,13 @@ const user = { type: 'user' as const, id: 'tester' };
 
 class FakeContext implements ContextSource {
   level: InRoomLevel | null = 'present';
+  /** The computer the estimate names as primary. */
+  primary: string | null = null;
   private readonly listeners = new Set<() => void>();
   current(): ContextEstimate | null {
-    return this.level === null ? null : estimate(this.level);
+    return this.level === null
+      ? null
+      : { ...estimate(this.level), primaryDeviceId: this.primary };
   }
   subscribe(listener: () => void) {
     this.listeners.add(listener);
@@ -69,9 +73,29 @@ class FakeContext implements ContextSource {
   }
 }
 
+/** An agent that reports how long ago the last keyboard or pointer input was. */
+const device = (inputIdleMs: number | null) => ({
+  platform: 'linux',
+  form: 'desktop' as const,
+  displayAwake: true,
+  lidClosed: false,
+  externalDisplays: 1,
+  powerSource: 'ac' as const,
+  batteryPercent: null,
+  batteryCharging: null,
+  inputIdleMs,
+  cameraInUse: null,
+  microphoneInUse: null,
+  atHome: true,
+});
+
 type Over = {
   enabled?: boolean;
   withContext?: boolean;
+  /** `shadow` gives the controller the estimate for the film only, as Lugn does. */
+  fusion?: 'active' | 'shadow';
+  /** Plex film settings, such as the desk times. */
+  plexFilm?: Record<string, unknown>;
   glide?: boolean;
   viewing?: Record<string, unknown>;
   computer?: boolean;
@@ -107,10 +131,14 @@ async function fixture(over: Over = {}) {
       settleMs: 4000,
       minChangeIntervalMs: 1000,
       glide: over.glide ? { enabled: true } : { enabled: false },
-      plexFilm: { enabled: over.enabled ?? true },
+      plexFilm: { enabled: over.enabled ?? true, ...over.plexFilm },
       ...(over.viewing ? { viewing: over.viewing } : {}),
     }),
-    ...(over.withContext === false ? {} : { context }),
+    ...(over.withContext === false
+      ? {}
+      : over.fusion === 'shadow'
+        ? { filmContext: context }
+        : { context }),
     onDecision: (message) => decisions.push(message),
   });
   cleanups.push(() => controller.dispose());
@@ -118,9 +146,10 @@ async function fixture(over: Over = {}) {
   const computer = (
     readings: Partial<ReturnType<typeof unknownComputerReadings>> = {},
     activity: ComputerObservation['activity']['classification'] = 'desktop',
+    deviceId = 'desktop',
   ) => {
     engine.acceptComputerObservation({
-      deviceId: 'desktop',
+      deviceId,
       availability: 'online',
       freshness: 'fresh',
       reason: 'live',
@@ -135,6 +164,8 @@ async function fixture(over: Over = {}) {
         locked: false,
         idle: false,
         fullscreen: false,
+        // Nobody has touched the computer for a long while, unless a test says.
+        device: device(10 * MINUTE),
         ...readings,
       },
       activity: {
@@ -516,6 +547,135 @@ describe('Dynamisk film look from Plex', () => {
       front(f, 'mail', f.clock.now());
       await f.advance(10 * SECOND);
       expect(f.controller.snapshot().situation).toBe('cinema');
+    });
+  });
+
+  describe('the desk wins during active use', () => {
+    /** The computer was touched just now. */
+    const touch = (f: Fixture) => f.computer({ device: device(0) });
+
+    it('does not take the room from the desk while the computer is in use, and takes it once still', async () => {
+      const f = await fixture();
+      touch(f);
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(5 * SECOND);
+      f.plex(live(f.film()));
+      await f.advance(50 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('desk');
+      expect(f.desired('lighting.desk').power).toBe(true);
+      // No further input: after the settle time the film look follows.
+      await f.advance(20 * SECOND);
+      expect(f.controller.snapshot()).toMatchObject({
+        situation: 'cinema',
+        reason: 'plex_film',
+      });
+    });
+
+    it('keeps the film through a brief touch of the computer', async () => {
+      const f = await fixture();
+      await startFilm(f);
+      touch(f);
+      await f.advance(10 * SECOND);
+      f.computer({ device: device(2 * SECOND) });
+      await f.advance(20 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('cinema');
+      const sent = f.adapter.dispatched.length;
+      await f.advance(2 * MINUTE, 10 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('cinema');
+      expect(f.adapter.dispatched.length).toBe(sent);
+    });
+
+    it('lets the film go to the desk only after sustained use, and brings it back once still', async () => {
+      const f = await fixture();
+      await startFilm(f);
+      for (let i = 0; i < 6; i++) {
+        touch(f);
+        await f.advance(10 * SECOND);
+      }
+      expect(f.controller.snapshot().situation).toBe('cinema');
+      for (let i = 0; i < 6; i++) {
+        touch(f);
+        await f.advance(10 * SECOND);
+      }
+      expect(f.controller.snapshot().situation).toBe('desk');
+      expect(f.desired('lighting.desk').power).toBe(true);
+      // Still in use: the room stays with the desk, however long.
+      for (let i = 0; i < 3; i++) {
+        touch(f);
+        await f.advance(10 * SECOND);
+      }
+      expect(f.controller.snapshot().situation).toBe('desk');
+      await f.advance(80 * SECOND, 5 * SECOND);
+      expect(f.controller.snapshot()).toMatchObject({
+        situation: 'cinema',
+        reason: 'plex_film',
+      });
+    });
+
+    it('follows the configured settle time', async () => {
+      const f = await fixture({ plexFilm: { deskSettleMs: 20_000 } });
+      touch(f);
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(5 * SECOND);
+      f.plex(live(f.film()));
+      await f.advance(10 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('desk');
+      await f.advance(20 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('cinema');
+    });
+  });
+
+  describe('in-room evidence from the fused estimate', () => {
+    it('starts the film from the estimate in shadow fusion, without choosing a computer', async () => {
+      const f = await fixture({ fusion: 'shadow' });
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(5 * SECOND);
+      f.plex(live(f.film()));
+      await f.advance(10 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('cinema');
+      // The estimate losing track of you ends the wait as in active fusion.
+      f.context.set('absent');
+      await f.advance(10 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('desk');
+    });
+
+    it('does not start from the estimate when it does not know you are there', async () => {
+      const f = await fixture({ fusion: 'shadow' });
+      f.context.set('unknown');
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(5 * SECOND);
+      f.plex(live(f.film()));
+      await f.advance(30 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('desk');
+    });
+
+    it('leaves the choice of computer to the earlier rule in shadow, and to the primary in active', async () => {
+      for (const fusion of ['shadow', 'active'] as const) {
+        const f = await fixture({ fusion });
+        f.context.primary = 'laptop';
+        // The first computer is in use; the laptop, the fused primary, is still.
+        f.computer({ device: device(0) }, 'desktop', 'desktop');
+        f.computer({ device: device(10 * MINUTE) }, 'desktop', 'laptop');
+        await f.engine.activateScene('scene.adaptive', user);
+        await f.advance(5 * SECOND);
+        f.plex(live(f.film()));
+        await f.advance(10 * SECOND);
+        // Shadow still follows the first computer, which is busy; active
+        // follows the laptop, which is not.
+        expect(f.controller.snapshot().situation).toBe(
+          fusion === 'shadow' ? 'desk' : 'cinema',
+        );
+      }
+    });
+
+    it('is inert from the presence sensor alone: no fused estimate, no film', async () => {
+      const f = await fixture({ withContext: false });
+      expect(f.engine.state.presence.state).toBe('occupied');
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(5 * SECOND);
+      f.plex(live(f.film()));
+      await f.advance(2 * MINUTE, 10 * SECOND);
+      expect(f.controller.snapshot().situation).toBe('desk');
     });
   });
 

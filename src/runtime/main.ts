@@ -747,8 +747,9 @@ export async function startRuntime(
     ? new SteamCoverPaletteService()
     : undefined;
   // Fused multi-device context (docs/CONTEXT-FUSION.md). Absent or `off`
-  // creates nothing. `shadow` only publishes `state.context`; `active` also
-  // lets Dynamisk take its computer from the fused primary device.
+  // creates nothing. `shadow` publishes `state.context` (read for `inRoom` by the
+  // optional Plex film look only); `active` also lets Dynamisk take its computer
+  // from the fused primary device.
   const contextFusion =
     config.contextFusion && config.contextFusion.mode !== 'off'
       ? new ContextFusionService({
@@ -759,13 +760,14 @@ export async function startRuntime(
           onError: (message) => console.warn(`[lugn] ${message}`),
         })
       : undefined;
-  // The Plex film look needs Plex and active fusion; without them it is inert.
+  // The Plex film look needs Plex and the fused estimate (`shadow` or
+  // `active`); without them it is inert.
   if (
     config.dynamicLighting?.plexFilm.enabled &&
-    (!config.plex || config.contextFusion?.mode !== 'active')
+    (!config.plex || !contextFusion)
   )
     console.warn(
-      '[lugn] dynamicLighting.plexFilm is enabled but needs a plex section and contextFusion.mode "active"; it stays inert',
+      '[lugn] dynamicLighting.plexFilm is enabled but needs a plex section and contextFusion.mode "shadow" or "active"; it stays inert',
     );
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
@@ -775,9 +777,12 @@ export async function startRuntime(
           config: config.dynamicLighting,
           palette: artworkPalette,
           ...(gameCoverPalette ? { gameCover: gameCoverPalette } : {}),
+          // Only `active` fusion lets the primary device choose the computer;
+          // the film look reads the estimate in `shadow` too and steers nothing else.
           ...(contextFusion && config.contextFusion?.mode === 'active'
             ? { context: contextFusion }
             : {}),
+          ...(contextFusion ? { filmContext: contextFusion } : {}),
           idleBlockers: (id) => {
             const snapshot = displayAdapters.get(id)?.getSnapshot();
             if (!snapshot?.fresh) return null;

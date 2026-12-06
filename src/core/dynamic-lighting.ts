@@ -197,6 +197,11 @@ export type DynamicComputerInput = {
   activity: ComputerActivityClass;
   /** How long the computer has reported idle, or null if it is not idle. */
   idleForMs: number | null;
+  /**
+   * Age of the last keyboard or pointer input, when the agent reports one. It
+   * ignores idle inhibitors, so a playing video does not make it young.
+   */
+  inputAgeMs?: number | null;
   /** Steam app id of the focused game window, when the agent reports one. */
   steamAppId?: string | null;
   /** What is in front of the person, when the browser feed or window list says. */

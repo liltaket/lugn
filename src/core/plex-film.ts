@@ -21,6 +21,12 @@ import type { PlexObservation, PlexSession } from './plex.js';
  * Ending is the same context-dependent hysteresis as for a video in the
  * browser: the wait is worked out by `viewingHold`, so a pause, a finished
  * episode and a stopped film each keep the room dark for their own time.
+ *
+ * The desk wins while the computer that drives Dynamisk is in active use: a
+ * film starts, or comes back, only once that computer has been still for
+ * `deskSettleMs`. A film already followed survives a brief touch of the mouse
+ * and is let go to the desk only after `deskReleaseMs` of continuous use, so
+ * the look does not flap between the two.
  */
 export const PlexFilmConfigSchema = z
   .object({
@@ -32,6 +38,16 @@ export const PlexFilmConfigSchema = z
     stoppedHoldMs: z.number().int().min(5_000).max(600_000).default(30_000),
     /** Plex, or whether you are here, went unknown: the look stays this long, then goes. */
     unsureHoldMs: z.number().int().min(10_000).max(1_800_000).default(300_000),
+    /**
+     * The computer driving Dynamisk must have had no keyboard or pointer input
+     * for this long before a film starts, or returns after the desk took over.
+     */
+    deskSettleMs: z.number().int().min(15_000).max(1_800_000).default(60_000),
+    /**
+     * Continuous use of that computer for this long lets a followed film go to
+     * the desk. Shorter use (adjusting the volume, a quick click) does not.
+     */
+    deskReleaseMs: z.number().int().min(15_000).max(1_800_000).default(90_000),
   })
   .strict();
 export type PlexFilmConfig = z.output<typeof PlexFilmConfigSchema>;
@@ -55,7 +71,42 @@ export function filmPresence(
   }
 }
 
+/**
+ * Input younger than this counts as the same stretch of use; a longer gap
+ * ends the stretch. Kept below the smallest `deskSettleMs`.
+ */
+export const DESK_USE_GAP_MS = 15_000;
+
+/**
+ * How long ago the computer driving Dynamisk last had keyboard or pointer
+ * input, or null when that is not known (no computer, or it reports neither
+ * an input age nor an idle state). A locked computer is not in use. Without
+ * an input age from the agent, a computer that reports not idle counts as in
+ * use now, and one that reports idle as still for as long as it has been
+ * seen idle.
+ */
+export function deskInputAgeMs(
+  computer:
+    | {
+        locked: boolean | null;
+        idle: boolean | null;
+        idleForMs: number | null;
+        inputAgeMs?: number | null;
+      }
+    | null
+    | undefined,
+): number | null {
+  if (!computer) return null;
+  if (computer.locked === true) return Number.POSITIVE_INFINITY;
+  if (computer.inputAgeMs !== null && computer.inputAgeMs !== undefined)
+    return computer.inputAgeMs;
+  if (computer.idle === false) return 0;
+  if (computer.idle === true) return computer.idleForMs ?? 0;
+  return null;
+}
+
 export type PlexFilmReason =
+  | 'desk_in_use'
   | 'not_watching'
   | 'playing'
   | 'paused'
@@ -104,12 +155,15 @@ export type PlexFilmMemory = {
   gone: Gone | null;
   /** When Plex or the in-room signal first went unknown during a film. */
   unsureSince: number | null;
+  /** When the current continuous stretch of desk use began, if there is one. */
+  deskUseSince: number | null;
 };
 
 export const emptyPlexFilmMemory = (): PlexFilmMemory => ({
   watched: null,
   gone: null,
   unsureSince: null,
+  deskUseSince: null,
 });
 
 export type PlexFilmInput = {
@@ -117,6 +171,18 @@ export type PlexFilmInput = {
   now: number;
   plex: PlexObservation;
   presence: FilmPresence;
+  /**
+   * Time since the last input on the computer driving Dynamisk (see
+   * `deskInputAgeMs`). Absent or null: unknown, which never holds a film back.
+   */
+  deskInputAgeMs?: number | null;
+};
+
+export type PlexFilmStep = {
+  memory: PlexFilmMemory;
+  decision: PlexFilmDecision;
+  /** When to look again although nothing changes, because the desk decides then. */
+  recheckInMs: number | null;
 };
 
 const MINUTE = 60_000;
@@ -254,12 +320,8 @@ function unsureDecision(
   };
 }
 
-/**
- * One look at the situation. Returns the next memory and the decision; give
- * the returned memory back on the next call. Calling again with the same input
- * gives the same decision, so repeated evaluations are harmless.
- */
-export function stepPlexFilm(
+/** What Plex and your presence say, before the desk has its say. */
+function stepFilm(
   memory: PlexFilmMemory,
   input: PlexFilmInput,
   film: PlexFilmConfig,
@@ -339,22 +401,14 @@ export function stepPlexFilm(
     return decision.mode === 'off'
       ? reset(decision)
       : {
-          memory: { watched: null, gone, unsureSince: null },
+          memory: {
+            watched: null,
+            gone,
+            unsureSince: null,
+            deskUseSince: null,
+          },
           decision,
         };
-  }
-
-  // A film begins only when you are known to be there; it carries on through
-  // an unknown for a while, never indefinitely.
-  let unsureSince: number | null = null;
-  if (presence === 'unknown') {
-    if (!memory.watched && !memory.gone)
-      return reset(off('presence_unsure', 'Not known to be in the room'));
-    unsureSince = memory.unsureSince ?? now;
-    if (now - unsureSince >= film.unsureHoldMs)
-      return reset(
-        off('presence_unsure', 'Not known to be in the room for long enough'),
-      );
   }
 
   const watched: Watched = {
@@ -368,7 +422,31 @@ export function stepPlexFilm(
     positionObservedAt: session.positionObservedAt,
     durationMs: session.durationMs,
   };
-  const next: PlexFilmMemory = { watched, gone: null, unsureSince };
+
+  // A film begins only when you are known to be there; it carries on through
+  // an unknown for a while, never indefinitely.
+  let unsureSince: number | null = null;
+  if (presence === 'unknown') {
+    if (!memory.watched && !memory.gone)
+      return reset(off('presence_unsure', 'Not known to be in the room'));
+    unsureSince = memory.unsureSince ?? now;
+    // A pause already running keeps its own, longer wait, as it does when
+    // Plex cannot be read; the paused branch below decides how long.
+    const pauseRuns =
+      watched.state === 'paused' &&
+      (pausedHold(watched, now, viewing)?.remainingMs ?? 0) > 0;
+    if (now - unsureSince >= film.unsureHoldMs && !pauseRuns)
+      return reset(
+        off('presence_unsure', 'Not known to be in the room for long enough'),
+      );
+  }
+
+  const next: PlexFilmMemory = {
+    watched,
+    gone: null,
+    unsureSince,
+    deskUseSince: null,
+  };
   const stateAgeMs = Math.max(0, now - session.stateChangedAt);
 
   if (watched.state === 'playing')
@@ -405,5 +483,63 @@ export function stepPlexFilm(
       computerDeviceId: watched.computerDeviceId,
       stateAgeMs,
     },
+  };
+}
+
+/**
+ * One look at the situation. Returns the next memory, the decision and, when
+ * the desk is what decides next, when to look again; give the returned memory
+ * back on the next call. Calling again with the same input gives the same
+ * decision, so repeated evaluations are harmless.
+ *
+ * The desk comes first: while the computer is in use a film that is not yet
+ * followed does not start, and a followed film goes to the desk only after
+ * `deskReleaseMs` of continuous use.
+ */
+export function stepPlexFilm(
+  memory: PlexFilmMemory,
+  input: PlexFilmInput,
+  film: PlexFilmConfig,
+  viewing: DynamicViewingConfig,
+): PlexFilmStep {
+  const { now } = input;
+  const age = input.deskInputAgeMs ?? null;
+  const inUse = age !== null && age < DESK_USE_GAP_MS;
+  const deskUseSince = inUse ? (memory.deskUseSince ?? now) : null;
+  const followed = memory.watched !== null || memory.gone !== null;
+  const withDesk = (next: PlexFilmMemory): PlexFilmMemory => ({
+    ...next,
+    deskUseSince,
+  });
+  const toDesk = (evidence: string): PlexFilmStep => ({
+    memory: withDesk(emptyPlexFilmMemory()),
+    decision: off('desk_in_use', evidence),
+    recheckInMs: null,
+  });
+
+  if (
+    followed &&
+    deskUseSince !== null &&
+    now - deskUseSince >= film.deskReleaseMs
+  )
+    return toDesk('The computer has been in use; the desk has the room');
+
+  const step = stepFilm(memory, input, film, viewing);
+  if (!followed && step.decision.mode === 'watching' && age !== null) {
+    const stillFor = Number.isFinite(age) ? age : film.deskSettleMs;
+    if (stillFor < film.deskSettleMs)
+      return {
+        ...toDesk('The computer is in use; the film waits for it to be still'),
+        recheckInMs: film.deskSettleMs - stillFor,
+      };
+  }
+  const following = step.memory.watched !== null || step.memory.gone !== null;
+  return {
+    memory: withDesk(step.memory),
+    decision: step.decision,
+    recheckInMs:
+      following && deskUseSince !== null
+        ? Math.max(0, film.deskReleaseMs - (now - deskUseSince))
+        : null,
   };
 }

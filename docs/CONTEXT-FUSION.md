@@ -37,11 +37,11 @@ The model is pure and deterministic (`src/core/context-fusion.ts`): inputs carry
 }
 ```
 
-| Key       | Default | Meaning                                                                                     |
-| --------- | ------- | ------------------------------------------------------------------------------------------- |
-| `mode`    | `off`   | `off`: nothing is created. `shadow`: publish `state.context` only. `active`: see below.     |
-| `devices` | `{}`    | A profile per computer. Every id must be in `mqtt.computers`.                               |
-| `params`  | below   | Dwell, hysteresis and primary-device tuning. The defaults are meant to be left alone first. |
+| Key       | Default | Meaning                                                                                                               |
+| --------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| `mode`    | `off`   | `off`: nothing is created. `shadow`: publish `state.context` (the Plex film look also reads it). `active`: see below. |
+| `devices` | `{}`    | A profile per computer. Every id must be in `mqtt.computers`.                                                         |
+| `params`  | below   | Dwell, hysteresis and primary-device tuning. The defaults are meant to be left alone first.                           |
 
 A device profile:
 
@@ -65,7 +65,8 @@ its desk (`dockedMeans`), can drive anything.
 `mode: "active"` is refused at startup unless `dynamicLighting` is configured and
 every computer in `mqtt.computers` has a profile whose `placement` is `room` or
 `elsewhere`, so no machine can steer the lamps by accident. `shadow` has no such
-requirement: it publishes context and nothing else.
+requirement: it publishes context and steers nothing (the optional Plex film look
+reads `inRoom` from it).
 
 `params` (defaults): `arriveDwellMs` 3000, `leaveDwellMs` 60000, `hysteresis`
 0.6, `sensorMissInputMs` 20000, `idleAfterMs` 300000, `maxObservationAgeMs`
@@ -277,7 +278,8 @@ publication. `reasons` carry device ids and numbers only.
 1. **`shadow`.** Set `mode: "shadow"` with profiles for your computers. Look at
    `state.context` (and the Datorer page, see below) while you use the room
    normally. Lugn logs one info line when the in-room level or primary device
-   changes. Nothing else reads it.
+   changes. Nothing reads it except Dynamisk's optional Plex film look, which
+   uses `inRoom` only (see [A film from Plex](DYNAMIC-LIGHTING.md#a-film-from-plex)).
 2. Compare: does `primaryDeviceId` name the computer you were using? Does
    `inRoom.level` agree with the sensor, and do the `conflicts` fall where you
    would expect? Adjust `placement`, `dockedMeans` and `weights`.
