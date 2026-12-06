@@ -61,9 +61,18 @@ export const Lamp15MusicConfigSchema = z
 
 export const Lamp15ConfigSchema = z
   .object({
-    /** IPv4 address (give the lamp a DHCP reservation). */
-    host: z.ipv4(),
-    /** Status poll; two missed polls switch to the Home Assistant fallback. */
+    /**
+     * IPv4 address tried first. Optional: the lamp is found by a broadcast
+     * status request, again whenever it stops answering (its DHCP address
+     * may change).
+     */
+    host: z.ipv4().optional(),
+    /** Look for the lamp by broadcast when `host` does not answer. */
+    discover: z.boolean().default(true),
+    /**
+     * Two missed polls start a search; when nothing answers, the Home
+     * Assistant fallback takes over.
+     */
     pollMs: z.number().int().min(1_000).max(60_000).default(5_000),
     front: z
       .object({
@@ -147,6 +156,12 @@ export const Lamp15ConfigSchema = z
   })
   .strict()
   .superRefine((config, context) => {
+    if (config.host === undefined && !config.discover)
+      context.addIssue({
+        code: 'custom',
+        path: ['host'],
+        message: 'Without discovery the lamp needs a host',
+      });
     if (config.front.target === config.rear.target)
       context.addIssue({
         code: 'custom',
@@ -165,10 +180,13 @@ export type ResolvedLamp15Config = z.output<typeof Lamp15ConfigSchema>;
 
 /** Device I/O, injectable for tests. Replies arrive through `onReply`. */
 export interface Lamp15Transport {
-  send(port: number, bytes: Uint8Array): void;
-  onReply(listener: (bytes: Uint8Array) => void): () => void;
+  send(address: string, port: number, bytes: Uint8Array): void;
+  /** Every datagram received, with the IPv4 address that sent it. */
+  onReply(listener: (bytes: Uint8Array, address: string) => void): () => void;
   /** HTTP POST to the lamp (path with query); resolves false on any failure. */
-  post(path: string): Promise<boolean>;
+  post(address: string, path: string): Promise<boolean>;
+  /** Where a discovery request goes: the limited and the subnet broadcasts. */
+  broadcastAddresses(): string[];
   close(): void;
 }
 
@@ -183,6 +201,8 @@ export class Lamp15UnreachableError extends Error {
 }
 
 const replyTimeoutMs = 300;
+/** How long a broadcast search collects replies. */
+const discoveryWindowMs = 400;
 /** A stream Lugn sent within this window is Lugn's own. */
 const ownStreamMs = 3_000;
 const provenance = {
@@ -201,12 +221,21 @@ type RearLook = {
  * SET_FRONT, the rear's solid colour over SET_REAR_SOLID/REAR_OFF, state from
  * the STATUS reply, and realtime rear frames for the rear light controller.
  * Reports `unavailable` and hands over to the fallback when the lamp stops
- * answering (it boots stock firmware after a power cut until confirmed).
+ * answering (a reset before the firmware has confirmed itself boots stock).
  */
 export class Lamp15Controller {
   private linkState: Lamp15Link = 'unknown';
+  /** Where the lamp answers now; null until it is found. */
+  private address: string | null;
   private seq = 0;
-  private readonly waiting = new Map<number, (status: Lamp15Status) => void>();
+  private readonly waiting = new Map<
+    number,
+    { address: string; resolve: (status: Lamp15Status) => void }
+  >();
+  /** Replies to a broadcast search, by sender. */
+  private search: { seq: number; replies: Map<string, Lamp15Status> } | null =
+    null;
+  private searching: Promise<string | null> | null = null;
   private readonly unsubscribeReplies: () => void;
   private pollTimer: TimerHandle | undefined;
   private polling = false;
@@ -240,14 +269,25 @@ export class Lamp15Controller {
     private readonly onLinkChange: (link: Lamp15Link) => void = () => undefined,
     private readonly log: (message: string) => void = () => undefined,
   ) {
-    this.unsubscribeReplies = transport.onReply((bytes) => {
+    this.address = config.host ?? null;
+    this.unsubscribeReplies = transport.onReply((bytes, address) => {
       const status = decodeStatus(bytes);
       if (!status) return;
-      const resolve = this.waiting.get(status.seq);
-      if (!resolve) return;
+      if (this.search?.seq === status.seq) {
+        this.search.replies.set(address, status);
+        return;
+      }
+      const waiting = this.waiting.get(status.seq);
+      // A reply from anywhere else is not the answer to this request.
+      if (!waiting || waiting.address !== address) return;
       this.waiting.delete(status.seq);
-      resolve(status);
+      waiting.resolve(status);
     });
+  }
+
+  /** The address the lamp answers at, once known. */
+  get host(): string | null {
+    return this.address;
   }
 
   has(target: string): boolean {
@@ -346,7 +386,7 @@ export class Lamp15Controller {
     this.packetIndex ^= 1;
     const packet = this.packets[this.packetIndex]!;
     encodeDrgb16(source, timeoutS, this.config.rear.flip, packet);
-    this.transport.send(LAMP15_STREAM_PORT, packet);
+    this.transport.send(this.address!, LAMP15_STREAM_PORT, packet);
     this.lastStreamAt = this.clock.now();
     return true;
   }
@@ -422,7 +462,10 @@ export class Lamp15Controller {
         this.rearSent = { bytes, look };
       };
     }
-    const status = await this.request(build);
+    let status = this.address ? await this.request(this.address, build) : null;
+    // The lamp may have a new address: look for it once before giving up.
+    if (!status && (await this.rediscover()))
+      status = await this.request(this.address!, build);
     if (!status) {
       this.goDown(`no reply to a command for ${target}`);
       throw new Lamp15UnreachableError(
@@ -445,6 +488,7 @@ export class Lamp15Controller {
 
   /** Sends with a reply, retrying once (UDP may drop a datagram). */
   private async request(
+    address: string,
     build: (seq: number) => Uint8Array,
   ): Promise<Lamp15Status | null> {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -455,12 +499,15 @@ export class Lamp15Controller {
           this.waiting.delete(seq);
           resolve(null);
         }, replyTimeoutMs);
-        this.waiting.set(seq, (reply) => {
-          this.clock.clearTimeout(timer);
-          resolve(reply);
+        this.waiting.set(seq, {
+          address,
+          resolve: (reply) => {
+            this.clock.clearTimeout(timer);
+            resolve(reply);
+          },
         });
         try {
-          this.transport.send(LAMP15_CONTROL_PORT, build(seq));
+          this.transport.send(address, LAMP15_CONTROL_PORT, build(seq));
         } catch {
           // A send error is a missing reply.
         }
@@ -470,10 +517,84 @@ export class Lamp15Controller {
     return null;
   }
 
+  /**
+   * Finds the lamp again: the configured host first (when it is not the
+   * address that just failed), then a broadcast status request. One search
+   * runs at a time; true when the lamp answered somewhere.
+   */
+  private rediscover(): Promise<boolean> {
+    this.searching ??= this.find().finally(() => {
+      this.searching = null;
+    });
+    return this.searching.then((found) => {
+      if (!found) return false;
+      if (found !== this.address)
+        this.log(
+          this.address
+            ? `lamp15 answers at a new address ${found} (was ${this.address})`
+            : `lamp15 found at ${found}`,
+        );
+      this.address = found;
+      return true;
+    });
+  }
+
+  private async find(): Promise<string | null> {
+    const hint = this.config.host;
+    if (hint && hint !== this.address) {
+      const status = await this.request(hint, encodeStatusRequest);
+      if (status) return hint;
+    }
+    if (!this.config.discover || this.closed) return null;
+    const seq = this.nextSeq();
+    const replies = new Map<string, Lamp15Status>();
+    this.search = { seq, replies };
+    const packet = encodeStatusRequest(seq);
+    const sendAll = () => {
+      for (const address of this.transport.broadcastAddresses())
+        try {
+          this.transport.send(address, LAMP15_CONTROL_PORT, packet);
+        } catch {
+          // An interface without a route answers nothing.
+        }
+    };
+    sendAll();
+    // Once more half way, in case a datagram was lost.
+    await new Promise<void>((resolve) =>
+      this.clock.setTimeout(resolve, discoveryWindowMs / 2),
+    );
+    if (replies.size === 0) sendAll();
+    await new Promise<void>((resolve) =>
+      this.clock.setTimeout(resolve, discoveryWindowMs / 2),
+    );
+    if (this.search?.seq === seq) this.search = null;
+    const chosen = chooseLamp([...replies.keys()], this.address, hint);
+    if (replies.size > 1)
+      this.log(
+        `several lamp15 bars answered (${[...replies.keys()].sort(compareIpv4).join(', ')}); using ${chosen}`,
+      );
+    return chosen;
+  }
+
   private async poll(): Promise<void> {
     if (!this.polling) return;
     const generation = this.commandGeneration;
-    const status = await this.request(encodeStatusRequest);
+    let status = this.address
+      ? await this.request(this.address, encodeStatusRequest)
+      : null;
+    if (!this.polling) return;
+    // Until the lamp has answered (or while it is down) a silent address is
+    // searched for at once; a known-good one gets a second poll first.
+    if (
+      !status &&
+      (this.address === null ||
+        this.linkState !== 'native' ||
+        ++this.misses >= 2)
+    ) {
+      if ((await this.rediscover()) && this.polling)
+        status = await this.request(this.address!, encodeStatusRequest);
+      if (!status) this.goDown('no reply to status polls or a search');
+    }
     if (!this.polling) return;
     if (status) {
       this.misses = 0;
@@ -481,8 +602,6 @@ export class Lamp15Controller {
       this.accept(status, fresh);
       if (fresh)
         for (const target of this.targets) this.publish(target, status);
-    } else if (++this.misses >= 2) {
-      this.goDown('no reply to two status polls');
     }
     if (this.polling)
       this.pollTimer = this.clock.setTimeout(
@@ -498,7 +617,15 @@ export class Lamp15Controller {
       this.lastUptime !== null && status.uptimeS + 2 < this.lastUptime;
     const firstContact = this.linkState !== 'native';
     this.lastUptime = status.uptimeS;
+    const wasConfirmed = this.status?.confirmed;
     this.status = status;
+    if (
+      !firstContact &&
+      !rebooted &&
+      wasConfirmed === false &&
+      status.confirmed
+    )
+      this.log(`lamp15 native firmware ${status.firmware} confirmed itself`);
     if (fresh) this.rearOn = status.rearTarget.some((channel) => channel > 0);
     if (!firstContact && !rebooted) return;
     // The lamp's earlier state is gone (or came from the fallback): make the
@@ -519,7 +646,7 @@ export class Lamp15Controller {
     }
     this.linkState = 'native';
     this.log(
-      `lamp15 native firmware ${status.firmware} answering${rebooted ? ' after a reboot' : ''} (${status.confirmed ? 'confirmed' : 'unconfirmed: a reset returns to stock'})`,
+      `lamp15 native firmware ${status.firmware} answering${rebooted ? ' after a reboot' : ''} (${status.confirmed ? 'confirmed' : 'not confirmed yet: it confirms itself after about 30 s of healthy running, a reset before that returns to stock'})`,
     );
     void this.pushBootSettings();
     this.onLinkChange('native');
@@ -561,7 +688,12 @@ export class Lamp15Controller {
       const query = new URLSearchParams(
         entries.map(([key, value]) => [key, String(value)]),
       );
-      const ok = await this.transport.post(`/${path}?${query.toString()}`);
+      const address = this.address;
+      if (!address) return;
+      const ok = await this.transport.post(
+        address,
+        `/${path}?${query.toString()}`,
+      );
       if (!ok) this.log(`lamp15 did not accept the boot settings for /${path}`);
     }
   }
@@ -636,4 +768,29 @@ export class Lamp15Controller {
       provenance,
     };
   }
+}
+
+/** Orders IPv4 addresses numerically. */
+function compareIpv4(first: string, second: string): number {
+  const a = first.split('.').map(Number);
+  const b = second.split('.').map(Number);
+  for (let index = 0; index < 4; index++)
+    if (a[index] !== b[index]) return a[index]! - b[index]!;
+  return 0;
+}
+
+/**
+ * The lamp to use among those that answered a search: the one already in
+ * use, else the configured host, else the lowest address, so the choice never
+ * depends on which reply came first.
+ */
+export function chooseLamp(
+  answered: readonly string[],
+  current: string | null,
+  hint: string | undefined,
+): string | null {
+  if (answered.length === 0) return null;
+  if (current && answered.includes(current)) return current;
+  if (hint && answered.includes(hint)) return hint;
+  return [...answered].sort(compareIpv4)[0]!;
 }

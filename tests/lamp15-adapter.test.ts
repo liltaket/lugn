@@ -3,7 +3,9 @@ import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lig
 import type { LightingObservation } from '../src/adapters/simulated-lighting.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
-import { FakeLamp15 } from './support/fake-lamp15.js';
+import { chooseLamp, type Lamp15Transport } from '../src/adapters/lamp15.js';
+import { ipv4BroadcastAddresses } from '../src/runtime/lamp15-transport.js';
+import { FakeLamp15, FakeLan } from './support/fake-lamp15.js';
 
 const front = 'lighting.yeelight_monitor_front';
 const rear = 'lighting.yeelight_monitor_back';
@@ -266,7 +268,8 @@ describe('lamp15 native lighting', () => {
       target: front,
       values: { power: true, brightness: 50 },
     });
-    await run(s.clock, 1_000);
+    // Two tries at the known address, then a search, then the fallback.
+    await run(s.clock, 3_000);
     await sending;
     expect(s.haCalls.at(-1)?.body).toEqual({
       entity_id: frontEntity,
@@ -410,5 +413,167 @@ describe('lamp15 native lighting', () => {
       'scene',
     );
     engine.dispose();
+  });
+
+  describe('finding the lamp', () => {
+    function discovering(
+      transport: Lamp15Transport,
+      lamp15: Record<string, unknown> = {},
+    ) {
+      const clock = new FakeClock(1_000);
+      const logs: string[] = [];
+      const adapter = new HomeAssistantLightingAdapter(
+        {
+          baseUrl: 'http://ha.test:8123',
+          token: 'secret',
+          entities: { [front]: frontEntity, [rear]: rearEntity },
+        },
+        async () => Response.json([]),
+        clock,
+        {
+          lamp15: {
+            config: {
+              front: { target: front },
+              rear: { target: rear },
+              ...lamp15,
+            },
+            transport,
+            log: (message) => logs.push(message),
+          },
+        },
+      );
+      const observations: LightingObservation[] = [];
+      adapter.subscribe((observation) => observations.push(observation));
+      return { adapter, clock, logs, observations };
+    }
+
+    it('logs once when the firmware confirms itself', async () => {
+      const lamp = new FakeLamp15();
+      const s = discovering(lamp, { host: lamp.ip });
+      await run(s.clock, 1_000);
+      expect(s.logs.at(-1)).toContain('not confirmed yet');
+      lamp.confirmed = true;
+      await run(s.clock, 12_000);
+      expect(
+        s.logs.filter((line) => line.endsWith('confirmed itself')),
+      ).toHaveLength(1);
+    });
+
+    it('finds a lamp without a configured host by broadcast', async () => {
+      const lamp = new FakeLamp15();
+      lamp.ip = '192.0.2.77';
+      const s = discovering(lamp, { boot: { back: { max_pm: 900 } } });
+      await run(s.clock, 1_000);
+      expect(s.adapter.lamp15?.link).toBe('native');
+      expect(s.adapter.lamp15?.host).toBe('192.0.2.77');
+      expect(lamp.posts).toEqual(['/back?max_pm=900']);
+      expect(s.logs).toContain('lamp15 found at 192.0.2.77');
+    });
+
+    it('follows the lamp to a new address without falling back', async () => {
+      const lamp = new FakeLamp15();
+      const s = discovering(lamp, { host: '192.0.2.108' });
+      await run(s.clock, 1_000);
+      await s.adapter.dispatch({
+        id: 'c1',
+        target: rear,
+        values: { power: true, rgb: [255, 0, 0] },
+      });
+      lamp.ip = '192.0.2.140'; // a new DHCP lease
+      await run(s.clock, 12_000);
+      expect(s.adapter.lamp15?.link).toBe('native');
+      expect(s.adapter.lamp15?.host).toBe('192.0.2.140');
+      expect(s.logs.at(-1)).toBe(
+        'lamp15 answers at a new address 192.0.2.140 (was 192.0.2.108)',
+      );
+      expect(
+        s.observations.some(
+          (observation) => observation.availability === 'unavailable',
+        ),
+      ).toBe(true); // only the first contact, never a fallback
+      expect(s.logs.some((line) => line.includes('not answering'))).toBe(false);
+      const frames = lamp.frames.length;
+      expect(
+        s.adapter.lamp15!.sendRearFrame(new Float32Array(120).fill(0.1)),
+      ).toBe(true);
+      expect(lamp.frames.length).toBe(frames + 1);
+    });
+
+    it('chooses among several answering lamps deterministically', async () => {
+      const ips = ['192.0.2.90', '192.0.2.12', '192.0.2.130'];
+      const lan = new FakeLan(
+        ips.map((ip) => Object.assign(new FakeLamp15(), { ip })),
+      );
+      const s = discovering(lan);
+      await run(s.clock, 1_000);
+      expect(s.adapter.lamp15?.host).toBe('192.0.2.12');
+      expect(s.logs).toContain(
+        'several lamp15 bars answered (192.0.2.12, 192.0.2.90, 192.0.2.130); using 192.0.2.12',
+      );
+      expect(chooseLamp(ips, null, '192.0.2.130')).toBe('192.0.2.130');
+      expect(chooseLamp(ips, '192.0.2.90', '192.0.2.130')).toBe('192.0.2.90');
+      expect(chooseLamp([], null, undefined)).toBeNull();
+    });
+
+    it('falls back when nothing answers anywhere, and finds the lamp later', async () => {
+      const lamp = new FakeLamp15();
+      lamp.alive = false;
+      lamp.ip = '192.0.2.50';
+      const s = discovering(lamp, { host: '192.0.2.108' });
+      await run(s.clock, 2_000);
+      expect(s.adapter.lamp15?.link).toBe('down');
+      lamp.alive = true;
+      await run(s.clock, 7_000);
+      expect(s.adapter.lamp15?.link).toBe('native');
+      expect(s.adapter.lamp15?.host).toBe('192.0.2.50');
+    });
+  });
+});
+
+describe('ipv4BroadcastAddresses', () => {
+  it('lists the limited and every directed IPv4 broadcast', () => {
+    expect(
+      ipv4BroadcastAddresses({
+        lo: [
+          {
+            address: '127.0.0.1',
+            netmask: '255.0.0.0',
+            family: 'IPv4',
+            mac: '00:00:00:00:00:00',
+            internal: true,
+            cidr: '127.0.0.1/8',
+          },
+        ],
+        eth0: [
+          {
+            address: '192.0.2.20',
+            netmask: '255.255.255.0',
+            family: 'IPv4',
+            mac: '00:00:00:00:00:01',
+            internal: false,
+            cidr: '192.0.2.20/24',
+          },
+          {
+            address: 'fe80::1',
+            netmask: 'ffff:ffff:ffff:ffff::',
+            family: 'IPv6',
+            mac: '00:00:00:00:00:01',
+            internal: false,
+            cidr: 'fe80::1/64',
+            scopeid: 2,
+          },
+        ],
+        wg0: [
+          {
+            address: '10.8.1.5',
+            netmask: '255.255.252.0',
+            family: 'IPv4',
+            mac: '00:00:00:00:00:02',
+            internal: false,
+            cidr: '10.8.1.5/22',
+          },
+        ],
+      }),
+    ).toEqual(['255.255.255.255', '192.0.2.255', '10.8.3.255']);
   });
 });

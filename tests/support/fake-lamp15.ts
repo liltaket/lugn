@@ -1,8 +1,15 @@
 import type { Lamp15Transport } from '../../src/adapters/lamp15.js';
 
-/** A lamp15 native firmware (0.3.1) on the other end of a fake transport. */
+const BROADCAST = '255.255.255.255';
+
+/**
+ * A lamp15 native firmware (0.3.1) on a fake LAN. On its own it is also the
+ * transport (a LAN with one lamp); `FakeLan` puts several on one network.
+ */
 export class FakeLamp15 implements Lamp15Transport {
   alive = true;
+  /** The lamp's current DHCP address. */
+  ip = '192.0.2.108';
   frontOn = false;
   frontPermille = 500;
   frontKelvin = 4000;
@@ -13,10 +20,25 @@ export class FakeLamp15 implements Lamp15Transport {
   readonly control: Uint8Array[] = [];
   readonly frames: Uint8Array[] = [];
   readonly posts: string[] = [];
-  private readonly listeners = new Set<(bytes: Uint8Array) => void>();
+  private readonly listeners = new Set<
+    (bytes: Uint8Array, address: string) => void
+  >();
   closed = false;
 
-  send(port: number, bytes: Uint8Array): void {
+  send(address: string, port: number, bytes: Uint8Array): void {
+    this.receive(address, port, bytes, (reply) => {
+      for (const listener of this.listeners) listener(reply, this.ip);
+    });
+  }
+
+  /** Handles a datagram sent to `address`; replies through `reply`. */
+  receive(
+    address: string,
+    port: number,
+    bytes: Uint8Array,
+    reply: (bytes: Uint8Array) => void,
+  ): void {
+    if (address !== this.ip && address !== BROADCAST) return;
     if (port === 21324) {
       this.frames.push(Uint8Array.from(bytes));
       if (this.alive) this.streamLive = true;
@@ -38,17 +60,22 @@ export class FakeLamp15 implements Lamp15Transport {
       this.rear = [0, 0, 0];
       if (bytes[4]! & 1) this.streamLive = false;
     }
-    if (bytes[3] !== 0) this.reply(bytes[3]!);
+    if (bytes[3] !== 0) reply(this.status(bytes[3]!));
   }
 
-  onReply(listener: (bytes: Uint8Array) => void): () => void {
+  onReply(listener: (bytes: Uint8Array, address: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  async post(path: string): Promise<boolean> {
+  async post(address: string, path: string): Promise<boolean> {
+    if (address !== this.ip) return false;
     this.posts.push(path);
     return this.alive;
+  }
+
+  broadcastAddresses(): string[] {
+    return [BROADCAST];
   }
 
   close(): void {
@@ -60,7 +87,7 @@ export class FakeLamp15 implements Lamp15Transport {
     return this.control.filter((packet) => packet[2] === command);
   }
 
-  private reply(seq: number): void {
+  private status(seq: number): Uint8Array {
     const reply = Buffer.alloc(30);
     reply.set([0x4c, 1, 0x84, seq, 0]);
     reply[5] =
@@ -73,6 +100,44 @@ export class FakeLamp15 implements Lamp15Transport {
     reply.set(this.rear, 14);
     reply.writeUInt32LE(this.uptimeS, 20);
     reply.set([0, 3, 1], 25);
-    for (const listener of this.listeners) listener(reply);
+    return reply;
+  }
+}
+
+/** Several lamps on one fake LAN; replies arrive in `order`. */
+export class FakeLan implements Lamp15Transport {
+  private readonly listeners = new Set<
+    (bytes: Uint8Array, address: string) => void
+  >();
+  closed = false;
+
+  constructor(readonly lamps: FakeLamp15[]) {}
+
+  send(address: string, port: number, bytes: Uint8Array): void {
+    for (const lamp of this.lamps)
+      lamp.receive(address, port, bytes, (reply) => {
+        for (const listener of this.listeners) listener(reply, lamp.ip);
+      });
+  }
+
+  onReply(listener: (bytes: Uint8Array, address: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async post(address: string, path: string): Promise<boolean> {
+    return (
+      (await this.lamps
+        .find((lamp) => lamp.ip === address)
+        ?.post(address, path)) ?? false
+    );
+  }
+
+  broadcastAddresses(): string[] {
+    return [BROADCAST];
+  }
+
+  close(): void {
+    this.closed = true;
   }
 }

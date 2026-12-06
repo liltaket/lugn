@@ -181,7 +181,7 @@ export async function startRuntime(
       ? {
           lamp15: {
             config: config.lamp15,
-            transport: createLamp15Transport(config.lamp15.host),
+            transport: createLamp15Transport(),
             log: (message) => console.info(`[lugn] ${message}`),
           },
         }

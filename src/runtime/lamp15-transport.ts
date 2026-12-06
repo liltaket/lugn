@@ -1,37 +1,63 @@
 import { createSocket } from 'node:dgram';
+import { networkInterfaces } from 'node:os';
 import type { Lamp15Transport } from '../adapters/lamp15.js';
 
 /**
- * UDP and HTTP to the lamp15 bar at an IPv4 address. Replies are accepted
- * only from that address. The socket does not keep the process alive.
+ * The directed broadcast address of every IPv4 interface that is up, plus
+ * the limited broadcast, for finding the lamp when its address is unknown.
+ */
+export function ipv4BroadcastAddresses(
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+): string[] {
+  const addresses = new Set<string>(['255.255.255.255']);
+  for (const entries of Object.values(interfaces))
+    for (const entry of entries ?? []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue;
+      const address = entry.address.split('.').map(Number);
+      const mask = entry.netmask.split('.').map(Number);
+      if (address.length !== 4 || mask.length !== 4) continue;
+      addresses.add(
+        address
+          .map((part, index) => (part | (~mask[index]! & 255)) & 255)
+          .join('.'),
+      );
+    }
+  return [...addresses];
+}
+
+/**
+ * UDP and HTTP to the lamp15 bar. Replies carry the sender's address so the
+ * controller can match them; the socket may broadcast (for discovery) and
+ * does not keep the process alive.
  */
 export function createLamp15Transport(
-  host: string,
   fetcher: typeof fetch = fetch,
 ): Lamp15Transport {
   const socket = createSocket('udp4');
-  const listeners = new Set<(bytes: Uint8Array) => void>();
+  const listeners = new Set<(bytes: Uint8Array, address: string) => void>();
   let closed = false;
   socket.on('message', (message, remote) => {
-    if (remote.address !== host) return;
-    for (const listener of listeners) listener(message);
+    for (const listener of listeners) listener(message, remote.address);
   });
   // A send to an unreachable lamp must not crash Lugn; a missing reply is
   // how the controller learns about it.
   socket.on('error', () => undefined);
-  socket.bind(0, () => socket.unref());
+  socket.bind(0, () => {
+    socket.setBroadcast(true);
+    socket.unref();
+  });
   return {
-    send(port, bytes) {
+    send(address, port, bytes) {
       if (closed) return;
-      socket.send(bytes, port, host, () => undefined);
+      socket.send(bytes, port, address, () => undefined);
     },
     onReply(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async post(path) {
+    async post(address, path) {
       try {
-        const response = await fetcher(`http://${host}${path}`, {
+        const response = await fetcher(`http://${address}${path}`, {
           method: 'POST',
           signal: AbortSignal.timeout(3_000),
         });
@@ -41,6 +67,7 @@ export function createLamp15Transport(
         return false;
       }
     },
+    broadcastAddresses: () => ipv4BroadcastAddresses(),
     close() {
       if (closed) return;
       closed = true;

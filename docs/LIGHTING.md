@@ -163,11 +163,11 @@ The Yeelight monitor light bar (`lamp15`) can run its own native firmware
 drives its front white and rear RGB directly over UDP, with the same logical
 targets as before. Both targets stay mapped in `homeAssistant.entities`: those
 stock-firmware entities are the fallback while the native firmware does not
-answer (a power cut boots stock firmware until the native one is confirmed).
+answer (a reset in the first 30 s after an update boots stock firmware: the
+native firmware confirms itself after 30 s of healthy running).
 
 ```json
 "lamp15": {
-  "host": "192.0.2.108",
   "front": { "target": "lighting.yeelight_monitor_front" },
   "rear": { "target": "lighting.yeelight_monitor_back" }
 }
@@ -175,8 +175,15 @@ answer (a power cut boots stock firmware until the native one is confirmed).
 
 Optional settings and defaults:
 
-- `pollMs` (5000): status poll. Two missed polls, or an unanswered command
-  (300 ms, one retry), switch both targets to the Home Assistant entities;
+- `host` (optional IPv4): the address tried first. Without it, and whenever
+  the lamp stops answering where it was, Lugn broadcasts a status request on
+  UDP 21325 (to 255.255.255.255 and each interface's subnet broadcast) and
+  follows the lamp to its new address. With several answering bars it keeps
+  the current one, else `host`, else the lowest address, and logs the choice.
+- `discover` (true): `false` uses `host` only.
+- `pollMs` (5000): status poll. Two missed polls followed by a search that
+  finds nothing, or an unanswered command (300 ms, one retry, one search),
+  switch both targets to the Home Assistant entities;
   they first report `unavailable`, so the change is a recovery and never a
   manual override. A later reply switches back the same way and the engine
   re-applies the scene.

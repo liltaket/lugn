@@ -447,6 +447,7 @@ describe('runtime configuration cross references', () => {
     };
     expect(loadConfig(lampConfig(lamp15)).lamp15).toEqual({
       ...lamp15,
+      discover: true,
       pollMs: 5_000,
       front: {
         target: 'lighting.monitor_front',
@@ -481,8 +482,11 @@ describe('runtime configuration cross references', () => {
         }),
       ).lamp15?.boot,
     ).toEqual({ profile: { name: 'quality' }, calib: { ww_gain: 1250 } });
+    const withoutHost = { front: lamp15.front, rear: lamp15.rear };
+    expect(loadConfig(lampConfig(withoutHost)).lamp15?.host).toBeUndefined();
     for (const invalid of [
       { ...lamp15, host: 'lamp15.local' },
+      { ...withoutHost, discover: false },
       { ...lamp15, rear: { target: 'lighting.monitor_front' } },
       { ...lamp15, front: { target: 'lighting.missing' } },
       {
