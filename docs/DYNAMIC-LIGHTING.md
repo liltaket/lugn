@@ -1,5 +1,20 @@
 # Dynamic lighting: Musik and Dynamisk
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Configuration](#configuration) — `dynamicLighting` lamp roles
+- [Musik](#musik) — following the playing track's artwork
+- [Dynamisk](#dynamisk) — situations from the computer, room and music
+- [Time of day](#time-of-day) — the Stockholm clock curve
+- [Staying dark: context-dependent hysteresis](#staying-dark-context-dependent-hysteresis) — how long it stays dark after a pause or switch
+- [Smooth transitions](#smooth-transitions) — glide between looks
+- [Game covers in Dynamisk](#game-covers-in-dynamisk) — Steam cover accents, `gameColors`, decision log line
+- [Safety and manual control](#safety-and-manual-control) — holds, away rules and external control
+- [Evidence](#evidence) — test coverage
+- [Video in Firefox and Zen](#video-in-firefox-and-zen) — browser video counted as watching
+
 Two room presets follow live context instead of holding one fixed look. Both are
 ordinary scenes with a `dynamic` marker. The scene's own lamp values stay its
 **fallback look**, and the room returns to that look whenever there is nothing

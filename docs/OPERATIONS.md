@@ -1,5 +1,28 @@
 # Running Lugn
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Requirements and configuration](#requirements-and-configuration) — Node version, required environment, optional mappings
+- [Interactive first-run setup](#interactive-first-run-setup) — `npm run onboard` commissioning wizard
+- [Lugn Nest Hub dashboards](#lugn-nest-hub-dashboards) — display server on port 8788, Hub tokens, `display` config
+- [Desktop pointer on a Hub](#desktop-pointer-on-a-hub) — `pointerBridge` and `lugn-hub-pointer`
+- [Build and start](#build-and-start) — `npm ci`, build, start
+- [Lighting intent persistence](#lighting-intent-persistence) — state file location and what a restart restores
+- [Discover Home Assistant mappings](#discover-home-assistant-mappings) — `npm run ha:discover`
+- [Read-only commissioning preflight](#read-only-commissioning-preflight) — `npm run preflight` before first start
+- [Keep Lugn running with systemd](#keep-lugn-running-with-systemd) — user-service installer, lingering, stopping
+- [Room control panel](#room-control-panel) — LAN access through the Caddy proxy in `deploy/`, trust and TLS
+- [HTTP API](#http-api) — bearer token and route access rules
+- [Control panel authentication](#control-panel-authentication) — Clerk sign-in and token-login modes
+- [Home Assistant buttons](#home-assistant-buttons) — semantic button mappings
+- [Optional music players](#optional-music-players) — `homeAssistant.music` player and source mapping
+- [Presence and prelight](#presence-and-prelight) — STL27L MQTT adapter settings
+- [Home and room presence](#home-and-room-presence) — room occupancy versus Home Assistant home presence
+- [Operational boundaries](#operational-boundaries) — what Lugn will and will not touch
+- [Runtime history and restarts](#runtime-history-and-restarts) — in-memory history limits and what a restart drops
+
 Lugn runs as a local Node.js service. The runtime controls configured Home
 Assistant lights over the Home Assistant WebSocket (REST while it reconnects),
 observes their state over the same WebSocket, and can consume normalized STL27L events from MQTT. It does not read

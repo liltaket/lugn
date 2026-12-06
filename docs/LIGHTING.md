@@ -1,5 +1,22 @@
 # Lighting
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Goals](#goals) — what lighting must guarantee
+- [Scenes](#scenes) — room-wide presets, including dedicated WLED CCT white strips
+- [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
+- [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
+- [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
+- [Manual adjustment after scene application](#manual-adjustment-after-scene-application), [Where manual control can come from](#where-manual-control-can-come-from) — how overrides are recognized and kept
+- [Leaving the room](#leaving-the-room) — what happens on confirmed empty
+- [Fast path](#fast-path) and [Prelight](#prelight) — latency-critical code path and prelight
+- [Measurement](#measurement) — timing instrumentation
+- [Explicit RGB and return to white](#explicit-rgb-and-return-to-white) — `rgb` versus `colorTemperature`
+- [Outward-facing window light](#outward-facing-window-light) — `windowLighting`: dusk, quiet hours, Christmas season
+- [Govee app effects](#govee-app-effects) — handoff to the [Govee effects companion](GOVEE-EFFECTS.md)
+
 Lighting is one of Lugn's most latency-sensitive and user-visible domains.
 
 ## Goals

@@ -1,5 +1,23 @@
 # UI, Nest Hubs and DashCast
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Live Hub state](#live-hub-state) — SSE stream, snapshot contents, connection limits for Hub displays
+- [Operational control panel](#operational-control-panel) — the web panel (`web/`): what it shows, operator actions, Clerk sign-in and sessions
+- [Current Hub dashboard](#current-hub-dashboard) — Hem layout: clock, climate, lighting tiles, music controls
+- [Hub responsiveness rules](#hub-responsiveness-rules) — rendering rules that keep clicks and the pointer bridge fast on the Hub
+- [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Info
+- [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
+- [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
+- [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
+- [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
+- [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
+- [Hub roles and access](#hub-roles-and-access) — `bed`/`desk` roles, per-Hub secret path, listener separation
+- [DashCast lifecycle](#dashcast-lifecycle) — how Lugn launches, monitors and relaunches the Cast receiver
+- [Configuration sections](#configuration-sections) — web panel sections and the music automation settings editor
+
 ## Live Hub state
 
 Hub displays subscribe to the existing runtime state stream through their private
