@@ -161,6 +161,17 @@ stage/reason, confirmation flags and elapsed time. They contain no command paylo
 media metadata or lease tokens. Use the command UUID to correlate the private
 user-service journal with the controller's result.
 
+## Optional device block
+
+Disabled by default. `device_enabled = true` adds `observations.device` to the state with
+`platform: "linux"` and `input_idle_ms`, the age of the last keyboard or pointer input.
+It comes from the compositor's input-only idle notification (`ext-idle-notify` v2, so on
+Wayland compositors that support it, such as KWin), which ignores idle inhibitors like a
+video player. The age is `null` until there has been no input for
+`display_input_idle_secs` (default 120 s) and exact after that; the idle flag
+(`idle_secs`) still works as before. Lugn uses it to know sooner that you are sitting
+still, for example before starting a film look. Every other device field stays `null`.
+
 ## Optional display sleep and wake
 
 Disabled by default. Set `display_control_enabled = true` (it needs the same MQTT

@@ -33,6 +33,12 @@ pub struct Config {
     pub display_backend: crate::display::BackendSetting,
     #[serde(default = "display_input_idle")]
     pub display_input_idle_secs: u32,
+    /// Describe the machine in the state (`observations.device`): for now the
+    /// age of the last keyboard or pointer input, once there has been none for
+    /// `display_input_idle_secs`. Uses the same input-only idle notification as
+    /// display control. Off by default.
+    #[serde(default)]
+    pub device_enabled: bool,
     #[serde(default = "yes")]
     pub optical_switch_enabled: bool,
     /// Unset: the agent looks for a WiiM on the LAN.
@@ -202,6 +208,13 @@ mod tests {
         c.mqtt_username = Some("synthetic-user".into());
         assert!(c.validate().is_err());
         c.mqtt_password = Some("synthetic-password".into());
+        assert!(c.validate().is_ok());
+    }
+    #[test]
+    fn the_device_block_is_opt_in_and_needs_no_credentials() {
+        let mut c: Config = toml::from_str("device_id='desktop'\nmqtt_host='localhost'").unwrap();
+        assert!(!c.device_enabled);
+        c.device_enabled = true;
         assert!(c.validate().is_ok());
     }
     #[test]

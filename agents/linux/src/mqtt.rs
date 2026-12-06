@@ -171,7 +171,7 @@ fn snapshot(
     session: &str,
     sequence: &mut u64,
     reason: &str,
-    observations: Observations,
+    mut observations: Observations,
 ) -> Result<Snapshot> {
     *sequence += 1;
     ensure!(*sequence <= 9_007_199_254_740_991, "sequence exhausted");
@@ -179,6 +179,12 @@ fn snapshot(
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .try_into()?;
+    // The input age is sampled now, not when the idle notification arrived.
+    observations.device = observations
+        .input
+        .as_ref()
+        .filter(|_| c.device_enabled)
+        .and_then(|input| crate::state::Device::from_input(input, timestamp_ms));
     Ok(Snapshot {
         schema_version: 1,
         device_id: c.device_id.clone(),
@@ -591,6 +597,35 @@ mod tests {
             std::time::Instant::now(),
         ));
         assert!(broker.check_control_clock().is_err());
+    }
+    #[test]
+    fn the_device_block_is_published_only_when_enabled_and_sampled_per_snapshot() {
+        use crate::idle::InputIdle;
+        let mut c: Config = toml::from_str("device_id='desktop'\nmqtt_host='localhost'").unwrap();
+        let mut seq = 0;
+        let observations = Observations {
+            input: Some(InputIdle {
+                idle: Some(true),
+                since_ms: Some(1),
+            }),
+            ..Default::default()
+        };
+        let off = snapshot(&c, "s", &mut seq, "change", observations.clone()).unwrap();
+        assert!(off.observations.device.is_none());
+        c.device_enabled = true;
+        let a = snapshot(&c, "s", &mut seq, "change", observations.clone()).unwrap();
+        let age = a
+            .observations
+            .device
+            .as_ref()
+            .unwrap()
+            .input_idle_ms
+            .unwrap();
+        assert!(age > 0);
+        let wire = serde_json::to_value(&a).unwrap();
+        assert_eq!(wire["observations"]["device"]["platform"], "linux");
+        assert!(wire["observations"]["device"]["battery_percent"].is_null());
+        assert!(wire["observations"].get("input").is_none());
     }
     #[test]
     fn heartbeat_has_new_identity_but_same_observations() {

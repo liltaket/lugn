@@ -31,13 +31,25 @@ async fn main() -> Result<()> {
     if config.display_control_enabled {
         blockers::spawn(blockers_tx);
     }
+    let mut input_events = input_idle.clone();
     idle::spawn(
         tx.clone(),
         config.idle_secs,
-        config
-            .display_control_enabled
+        (config.display_control_enabled || config.device_enabled)
             .then_some((input_idle_tx, config.display_input_idle_secs)),
     );
+    if config.device_enabled {
+        // A change of the input-only idle verdict is itself a state change.
+        let events = tx.clone();
+        tokio::spawn(async move {
+            while input_events.changed().await.is_ok() {
+                let input = *input_events.borrow_and_update();
+                if events.send(state::Event::InputIdle(input)).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let optical = optical::spawn(optical::Settings {
         enabled: config.optical_switch_enabled,
         host: config.wiim_host.clone(),
