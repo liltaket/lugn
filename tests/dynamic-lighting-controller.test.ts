@@ -78,7 +78,16 @@ class FakeGameCovers implements GameCoverSource {
   }
 }
 
-async function fixture(over: { settleMs?: number; at?: string } = {}) {
+async function fixture(
+  over: {
+    settleMs?: number;
+    at?: string;
+    /** The earlier tests check immediate application; fades are tested apart. */
+    glide?: Record<string, unknown> | false;
+    viewing?: Record<string, unknown>;
+    gameColors?: Record<string, string>;
+  } = {},
+) {
   const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T11:00:00Z'));
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
@@ -117,6 +126,9 @@ async function fixture(over: { settleMs?: number; at?: string } = {}) {
       },
       settleMs: over.settleMs ?? 4000,
       minChangeIntervalMs: 1000,
+      glide: over.glide ? over.glide : { enabled: false },
+      ...(over.viewing ? { viewing: over.viewing } : {}),
+      ...(over.gameColors ? { gameColors: over.gameColors } : {}),
     }),
     idleBlockers: () => ({ blockers: listed.blockers, ignored: [] }),
     onDecision: (message) => decisions.push(message),
@@ -667,6 +679,36 @@ describe('dynamic lighting controller', () => {
         );
       });
 
+      it('uses the fixed colour of a game without a Steam cover', async () => {
+        const f = await fixture({
+          gameColors: { 'Velocidrone.x86_64': '#ffa600' },
+        });
+        f.computer('gaming', {
+          activeApplication: { id: '', resourceClass: 'velocidrone.x86_64' },
+          fullscreen: true,
+        });
+        await f.engine.activateScene('scene.adaptive', user);
+        await f.advance(5000);
+        expect(f.desired('lighting.strip')).toMatchObject({
+          power: true,
+          brightness: 6,
+          rgb: [255, 166, 0],
+        });
+        expect(f.controller.snapshot().evidence).toContain(
+          'Accent lamps carry the colours of the game cover',
+        );
+        expect(f.decisions.at(-1)).toContain(
+          '{gaming, full screen, front unknown}',
+        );
+        // A game that has no colour keeps the plain dim light.
+        f.computer('gaming', {
+          activeApplication: { id: '', resourceClass: 'other.x86_64' },
+          fullscreen: true,
+        });
+        await f.advance(70_000);
+        expect(f.desired('lighting.strip').rgb).toBeUndefined();
+      });
+
       it('lets the game cover win over background music', async () => {
         const f = await fixture();
         f.computer('gaming', { ...playing, fullscreen: true });
@@ -730,5 +772,502 @@ describe('dynamic lighting controller', () => {
         expect(f.desired('lighting.strip').rgb).toBeUndefined();
       });
     });
+  });
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const MIN = 60_000;
+const SEC = 1000;
+const zen = { id: 'zen', resourceClass: 'zen' };
+const konsole = { id: 'org.kde.konsole', resourceClass: 'konsole' };
+const game = { id: 'steam_app_620', resourceClass: 'steam_app_620' };
+
+type View = {
+  /** The agent's own classification; it sees a paused video as plain desktop. */
+  activity?: ComputerActivityClass;
+  fullscreen?: boolean;
+  /** What KWin's active-window flag says, when it differs from the browser's. */
+  kwinFullscreen?: boolean;
+  app?: { id: string; resourceClass: string };
+  category?: 'video' | 'mail' | 'assistant';
+  page?: 'watch' | 'home' | 'results' | null;
+  media?: 'playing' | 'paused' | 'ended' | 'loading' | null;
+  /** Epoch ms the player entered its state, and the last use of the page. */
+  stateAt?: number;
+  interactionAt?: number | null;
+  pageAt?: number;
+  activatedAt?: number;
+  visible?: Array<{
+    app: { id: string; resourceClass: string };
+    share: number;
+    active?: boolean;
+  }>;
+  backgroundPlaying?: boolean;
+};
+
+/** One agent snapshot: the browser block is as fresh as the snapshot itself. */
+function show(f: Fixture, view: View): void {
+  const now = f.clock.now();
+  const category = view.category ?? 'video';
+  f.computer(view.activity ?? 'desktop', {
+    fullscreen: view.kwinFullscreen ?? view.fullscreen ?? false,
+    activeApplication: view.app ?? zen,
+    browser: {
+      name: 'zen',
+      updatedAt: now,
+      focused: (view.app ?? zen) === zen,
+      windows: [
+        {
+          focused: (view.app ?? zen) === zen,
+          focusedAt: now - 30 * MIN,
+          state: view.fullscreen ? 'fullscreen' : 'normal',
+          tab: {
+            category,
+            site: category === 'video' ? 'youtube' : null,
+            page: view.page === undefined ? 'watch' : view.page,
+            pageAt: view.pageAt ?? now - 30 * MIN,
+            activatedAt: view.activatedAt ?? now - 30 * MIN,
+            audible: view.media === 'playing',
+            visible: true,
+            media: view.media
+              ? {
+                  state: view.media,
+                  stateAt: view.stateAt ?? now - 30 * MIN,
+                  changedAt: now - 30 * MIN,
+                  fullscreen: view.fullscreen ?? false,
+                  ad: false,
+                  live: false,
+                  interactionAt: view.interactionAt ?? null,
+                }
+              : null,
+          },
+        },
+      ],
+      background: view.backgroundPlaying
+        ? [
+            {
+              category: 'video',
+              site: 'youtube',
+              state: 'playing',
+              audible: true,
+            },
+          ]
+        : [],
+    },
+    ...(view.visible
+      ? {
+          visibleApplications: view.visible.map((entry) => ({
+            id: entry.app.id,
+            resourceClass: entry.app.resourceClass,
+            fullscreen: false,
+            active: entry.active ?? false,
+            sharePercent: entry.share,
+          })),
+        }
+      : {}),
+  });
+}
+
+/** Advances time, sending the same view every 20 s as the extension's keepalive does. */
+async function stay(f: Fixture, ms: number, view: () => View): Promise<void> {
+  for (let left = ms; left > 0; left -= 20 * SEC) {
+    await f.advance(Math.min(20 * SEC, left));
+    show(f, view());
+  }
+}
+
+describe('dynamic lighting controller with browser context', () => {
+  it('sees a full-screen video the active-window flag missed as a cinema', async () => {
+    const f = await fixture({});
+    show(f, {
+      activity: 'video',
+      fullscreen: true,
+      kwinFullscreen: false,
+      media: 'playing',
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      reason: 'fullscreen_media',
+    });
+  });
+
+  it('does not make a windowed video a cinema just because the browser is in front', async () => {
+    const f = await fixture({});
+    show(f, {
+      activity: 'video',
+      fullscreen: false,
+      media: 'playing',
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('keeps a full-screen room dark through a pause, and lets go only after the hold', async () => {
+    const f = await fixture({ viewing: { pausedHoldMs: 10 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+
+    const pausedAt = f.clock.now();
+    const paused = (): View => ({
+      fullscreen: true,
+      media: 'paused',
+      stateAt: pausedAt,
+    });
+    show(f, paused());
+    await stay(f, 9 * MIN, paused);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      hold: { reason: 'paused' },
+    });
+    expect(f.desired('lighting.desk').power).toBe(false);
+    expect(f.desired('lighting.strip').brightness).toBeLessThanOrEqual(6);
+
+    await stay(f, 2 * MIN, paused);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
+  });
+
+  it('stays dark longer while the page is being used', async () => {
+    const f = await fixture({ viewing: { pausedHoldMs: 10 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    let used: number | null = null;
+    const view = (): View => ({
+      fullscreen: true,
+      media: 'paused',
+      stateAt: pausedAt,
+      interactionAt: used,
+    });
+    show(f, view());
+    await stay(f, 9 * MIN, view);
+    used = f.clock.now();
+    await stay(f, 9 * MIN, view);
+    // 18 minutes after the pause, but the page was used 9 minutes ago.
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    await stay(f, 2 * MIN, view);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('reacts within seconds when another page comes in front, though the video is still paused', async () => {
+    const f = await fixture();
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    show(f, { fullscreen: true, media: 'paused', stateAt: pausedAt });
+    await f.advance(2 * MIN);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+
+    // Leaving full screen for the mail tab.
+    const switchedAt = f.clock.now();
+    const mail = (): View => ({
+      category: 'mail',
+      page: null,
+      media: null,
+      activatedAt: switchedAt,
+    });
+    show(f, mail());
+    await f.advance(3 * SEC);
+    show(f, mail());
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    await f.advance(5 * SEC);
+    show(f, mail());
+    await f.advance(500);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
+  });
+
+  it('holds while looking for the next video and follows once that stops', async () => {
+    const f = await fixture({ viewing: { browsingHoldMs: 4 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+
+    // Esc out of full screen, back to the YouTube home page.
+    let pageAt = f.clock.now();
+    const browsing = (): View => ({
+      page: 'home',
+      media: null,
+      pageAt,
+      activatedAt: pageAt - 20 * MIN,
+    });
+    show(f, browsing());
+    await stay(f, 3 * MIN, browsing);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      hold: { reason: 'browsing_next' },
+    });
+    // A search is a new page: the hold starts again.
+    pageAt = f.clock.now();
+    await stay(f, 3 * MIN, browsing);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    await stay(f, 2 * MIN, browsing);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('follows quickly when another application comes in front of a paused video', async () => {
+    const f = await fixture();
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    show(f, { fullscreen: true, media: 'paused', stateAt: pausedAt });
+    await f.advance(MIN);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    show(f, { app: konsole, media: 'paused', stateAt: pausedAt });
+    await f.advance(3 * SEC);
+    show(f, { app: konsole, media: 'paused', stateAt: pausedAt });
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    await f.advance(4 * SEC);
+    show(f, { app: konsole, media: 'paused', stateAt: pausedAt });
+    await f.advance(500);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('does not hold against a lock', async () => {
+    const f = await fixture();
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    show(f, { fullscreen: true, media: 'paused', stateAt: pausedAt });
+    await f.advance(30 * SEC);
+    f.computer('idle', { locked: true, fullscreen: true });
+    await f.advance(6 * SEC);
+    expect(f.controller.snapshot().situation).toBe('lounge');
+  });
+
+  it('is a cinema when a game and a video fill the screen side by side', async () => {
+    const f = await fixture();
+    const split = (): View => ({
+      activity: 'gaming',
+      app: game,
+      media: 'playing',
+      visible: [
+        { app: game, share: 50, active: true },
+        { app: zen, share: 50 },
+      ],
+    });
+    show(f, split());
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      reason: 'tiled_media',
+    });
+    expect(f.desired('lighting.desk').power).toBe(false);
+  });
+
+  it('is only a desk when the game has the screen and the browser is out of sight', async () => {
+    const f = await fixture();
+    show(f, {
+      activity: 'gaming',
+      app: game,
+      media: 'playing',
+      visible: [
+        { app: game, share: 60, active: true },
+        { app: konsole, share: 40 },
+      ],
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('does not take a video playing in a hidden tab for watching', async () => {
+    const f = await fixture();
+    f.listed.blockers = [{ app: 'Zen', reason: 'Playing video' }];
+    show(f, {
+      fullscreen: true,
+      category: 'mail',
+      page: null,
+      media: null,
+      backgroundPlaying: true,
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).not.toBe('cinema');
+  });
+
+  it('keeps the earlier behaviour when the browser feed is off', async () => {
+    const f = await fixture({ viewing: { enabled: false } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    show(f, { fullscreen: true, media: 'paused' });
+    await f.advance(6 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+});
+
+describe('dynamic lighting controller glides', () => {
+  const glide = {
+    enabled: true,
+    darkenMs: 6000,
+    brightenMs: 4000,
+    quickMs: 1800,
+    colorMs: 2000,
+    stepMs: 400,
+  };
+
+  async function trace(f: Fixture, target: string, ms: number, step = 100) {
+    const out: Array<{
+      at: number;
+      power: boolean | undefined;
+      brightness: number | undefined;
+    }> = [];
+    for (let t = 0; t < ms; t += step) {
+      await f.advance(step);
+      const desired = f.desired(target);
+      out.push({
+        at: t + step,
+        power: desired.power,
+        brightness: desired.brightness,
+      });
+    }
+    return out;
+  }
+
+  it('eases the lamps up to the desk look in steps instead of one jump', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    const seen = await trace(f, 'lighting.desk', 6000);
+    const brightness = seen.map((entry) => entry.brightness ?? 0);
+    // From the scene's 40 % to the desk's 80 %, never going backwards.
+    for (let i = 1; i < brightness.length; i++)
+      expect(brightness[i]!).toBeGreaterThanOrEqual(brightness[i - 1]!);
+    expect(brightness.at(-1)).toBe(80);
+    const values = [...new Set(brightness)];
+    expect(values.length).toBeGreaterThanOrEqual(4);
+    expect(values.length).toBeLessThanOrEqual(14);
+    for (let i = 1; i < values.length; i++)
+      expect(values[i]! - values[i - 1]!).toBeLessThanOrEqual(10);
+  });
+
+  it('dims for a film over the dark-going time, and turns main and desk off at the end', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(6 * SEC);
+    f.computer('video', { fullscreen: true });
+    await f.advance(4 * SEC);
+    const seen = await trace(f, 'lighting.desk', 8 * SEC);
+    const powered = seen.filter((entry) => entry.power !== false);
+    expect(powered.length).toBeGreaterThan(40);
+    const brightness = powered.map((entry) => entry.brightness ?? 0);
+    for (let i = 1; i < brightness.length; i++)
+      expect(brightness[i]!).toBeLessThanOrEqual(brightness[i - 1]!);
+    expect(f.desired('lighting.desk').power).toBe(false);
+    expect(f.desired('lighting.strip').brightness).toBeLessThanOrEqual(8);
+  });
+
+  it('turns round half way through a fade without a jump', async () => {
+    const f = await fixture({ glide, settleMs: 500 });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(6 * SEC);
+    f.computer('video', { fullscreen: true });
+    // The fade to the film starts after the settle; stop three seconds into it.
+    for (let t = 0; t < 36; t++) await f.advance(100);
+    const midway = f.desired('lighting.desk').brightness!;
+    expect(midway).toBeGreaterThan(8);
+    expect(midway).toBeLessThan(75);
+    // Back to the desk before the fade is over.
+    f.computer('desktop');
+    const trail: number[] = [midway];
+    for (let i = 0; i < 90; i++) {
+      await f.advance(100);
+      const desired = f.desired('lighting.desk');
+      trail.push(desired.power === false ? 0 : (desired.brightness ?? 0));
+    }
+    const sent = trail.filter((value, i) => i === 0 || value !== trail[i - 1]);
+    // It stays lit all the way round (never down to off) and ends at the desk look.
+    expect(Math.min(...sent)).toBeGreaterThan(0);
+    // Never more than a few points between two commands.
+    for (let i = 1; i < sent.length; i++)
+      expect(Math.abs(sent[i]! - sent[i - 1]!)).toBeLessThanOrEqual(12);
+    expect(trail.at(-1)).toBe(80);
+  });
+
+  it('brightens faster when a person has plainly started something else', async () => {
+    const f = await fixture({ glide, viewing: { pausedHoldMs: 10 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(12 * SEC);
+    const pausedAt = f.clock.now();
+    show(f, { fullscreen: true, media: 'paused', stateAt: pausedAt });
+    await f.advance(MIN);
+    const switchedAt = f.clock.now();
+    const mail = (): View => ({
+      category: 'mail',
+      page: null,
+      media: null,
+      activatedAt: switchedAt,
+    });
+    show(f, mail());
+    await stay(f, 7 * SEC, mail);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    // quickMs is 1.8 s; the ordinary time is 4 s.
+    const seen = await trace(f, 'lighting.desk', 3 * SEC);
+    const done = seen.find((entry) => entry.brightness === 80);
+    expect(done).toBeDefined();
+    expect(done!.at).toBeLessThanOrEqual(2500);
+  });
+
+  it('leaves a lamp alone once a person has adjusted it during a fade', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(2 * SEC);
+    await f.engine.setLighting(
+      'lighting.desk',
+      { power: true, brightness: 23 },
+      { actor: user },
+    );
+    await f.advance(100);
+    const sentBefore = f.adapter.dispatched.filter(
+      (c) => c.target === 'lighting.desk',
+    ).length;
+    await f.advance(8 * SEC);
+    const sentAfter = f.adapter.dispatched.filter(
+      (c) => c.target === 'lighting.desk',
+    ).length;
+    expect(sentAfter).toBe(sentBefore);
+    expect(f.desired('lighting.desk').brightness).toBe(23);
+    expect(f.controller.snapshot().heldByUser).toContain('lighting.desk');
+  });
+
+  it('starts afresh when a scene is selected again during a fade', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(2 * SEC);
+    await f.engine.activateScene('scene.plain', user);
+    await f.advance(10 * SEC);
+    expect(f.desired('lighting.desk')).toMatchObject({
+      brightness: 40,
+      colorTemperature: 2700,
+    });
+    expect(f.controller.snapshot().mode).toBeNull();
+  });
+
+  it('sends no more than one command per step to a lamp while it fades', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(10 * SEC);
+    const sent = f.adapter.dispatched.filter(
+      (c) => c.target === 'lighting.desk',
+    );
+    // A fade of 4 s in steps of at least 0.4 s: about a dozen commands, not dozens.
+    expect(sent.length).toBeLessThanOrEqual(14);
   });
 });

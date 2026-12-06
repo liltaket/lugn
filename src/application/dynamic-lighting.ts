@@ -2,6 +2,19 @@ import type { Rgb } from '../core/artwork-palette.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import { isHumanActor } from '../core/automation-holds.js';
 import {
+  browserContext,
+  frontFullscreen,
+  viewingHold,
+  type ViewingHold,
+} from '../core/dynamic-context.js';
+import {
+  glideDuration,
+  glideFinished,
+  glideValueAt,
+  makeGlide,
+  type Glide,
+} from '../core/dynamic-glide.js';
+import {
   adaptivePlan,
   blockersShowVideo,
   dayCurveDepth,
@@ -37,6 +50,12 @@ export type DynamicLightingStatus = {
   evidence: string[];
   /** Lamps a person adjusted by hand; the modes leave them alone. */
   heldByUser: string[];
+  /** Present while the room stays as it is because of what is in front of the person. */
+  hold?: {
+    reason: ViewingHold['reason'];
+    evidence: string;
+    remainingMs: number;
+  };
 };
 
 export type DynamicLightingOptions = {
@@ -91,6 +110,16 @@ export class DynamicLightingController {
     lostAt: number | null;
   } | null = null;
   private sceneRevision = -1;
+  /** The active application and when it last changed, on the monotonic clock. */
+  private appKey: string | null = null;
+  private appSince: number | null = null;
+  /** The path each lamp is on, and the look it is heading for. */
+  private readonly glides = new Map<string, Glide>();
+  private readonly goals = new Map<string, LightingValues>();
+  /** Lamps whose fade has ended but whose exact final look is not yet sent. */
+  private readonly finishing = new Set<string>();
+  /** The situation just changed because a person plainly began something else. */
+  private urgent = false;
   /** Lamps that may still hold a value this controller put there. */
   private readonly driven = new Set<string>();
   private wake: TimerHandle | undefined;
@@ -162,6 +191,9 @@ export class DynamicLightingController {
       this.applied.clear();
       this.lastSentAt.clear();
       this.driven.clear();
+      this.glides.clear();
+      this.goals.clear();
+      this.finishing.clear();
       this.committed = null;
       this.candidate = null;
       this.lastMusic = null;
@@ -180,7 +212,11 @@ export class DynamicLightingController {
       kind === 'adaptive'
         ? this.gameWithGrace(
             computer?.activity === 'gaming'
-              ? (computer.steamAppId ?? null)
+              ? (computer.steamAppId ??
+                  (computer.gameClass &&
+                  this.fixedGameColour(computer.gameClass)
+                    ? `class:${computer.gameClass}`
+                    : null))
               : null,
             clock.monotonicNow(),
           )
@@ -205,6 +241,7 @@ export class DynamicLightingController {
 
     const now = clock.monotonicNow();
     let plan = raw;
+    let hold: ViewingHold | null = null;
     // Only the adaptive mode settles: a new situation must hold for a few
     // seconds before lamps follow it, so a quick alt-tab never flashes the room.
     if (kind === 'adaptive') {
@@ -218,9 +255,20 @@ export class DynamicLightingController {
       } else {
         if (this.candidate?.situation !== raw.situation)
           this.candidate = { situation: raw.situation, since: now };
-        if (now - this.candidate.since >= config.settleMs) {
+        // Leaving the dark: what is in front of the person decides how long
+        // the room waits. A paused video or the search for the next one keeps
+        // it; another page or application releases it after a few seconds.
+        hold = this.holdFor(this.committed, raw, inputs.computer);
+        const settleAt = this.candidate.since + config.settleMs;
+        const commitAt = Math.max(
+          settleAt,
+          hold ? now + hold.remainingMs : settleAt,
+        );
+        if (now >= commitAt) {
+          this.urgent = hold?.reason === 'switched_away';
           this.committed = raw;
           this.candidate = null;
+          hold = null;
         } else {
           // Keep the committed situation, with the current inputs, meanwhile.
           plan =
@@ -233,7 +281,7 @@ export class DynamicLightingController {
                   inputs,
                   config,
                 );
-          this.armWake(this.candidate.since + config.settleMs - now);
+          this.armWake(commitAt - now);
         }
       }
     }
@@ -245,9 +293,42 @@ export class DynamicLightingController {
       reason: plan.reason,
       evidence: plan.evidence,
       heldByUser: this.status.heldByUser,
+      ...(hold && hold.remainingMs > 0
+        ? {
+            hold: {
+              reason: hold.reason,
+              evidence: hold.evidence,
+              remainingMs: hold.remainingMs,
+            },
+          }
+        : {}),
     };
-    this.log(kind, plan);
+    this.log(kind, plan, hold, inputs.computer);
     await this.apply(plan, sceneId!, state.lighting.sceneRevision);
+    this.urgent = false;
+  }
+
+  /**
+   * How long the room should stay dark instead of following `raw`, from the
+   * context in front of the person. Only the dark (cinema) look is held, and
+   * never against a lock, a lost computer or an unknown state.
+   */
+  private holdFor(
+    committed: DynamicPlan,
+    raw: DynamicPlan,
+    computer: DynamicComputerInput | null,
+  ): ViewingHold | null {
+    const { viewing } = this.options.config;
+    if (
+      !viewing.enabled ||
+      committed.situation !== 'cinema' ||
+      raw.situation === 'cinema' ||
+      raw.situation === 'unknown' ||
+      raw.situation === 'inactive' ||
+      raw.reason === 'screen_locked'
+    )
+      return null;
+    return viewingHold(computer?.front, viewing);
   }
 
   /**
@@ -278,9 +359,13 @@ export class DynamicLightingController {
    */
   private gameWithGrace(appId: string | null, now: number): readonly Rgb[] {
     const source = this.options.gameCover;
-    if (!source || !this.options.config.gameCovers) return [];
+    if (!this.options.config.gameCovers) return [];
     if (appId) {
-      const palette = source.current(appId);
+      // `class:<window class>` is a game without a Steam cover that has a fixed colour.
+      const fixed = appId.startsWith('class:')
+        ? this.fixedGameColour(appId.slice(6))
+        : null;
+      const palette = fixed ? [fixed] : (source?.current(appId) ?? []);
       if (palette.length > 0) {
         this.lastGame = { appId, palette, lostAt: null };
         return palette;
@@ -300,6 +385,18 @@ export class DynamicLightingController {
     return [];
   }
 
+  private fixedGameColour(gameClass: string): Rgb | null {
+    const hex = Object.entries(this.options.config.gameColors).find(
+      ([name]) => name.toLowerCase() === gameClass,
+    )?.[1];
+    if (!hex) return null;
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+
   private async apply(
     plan: DynamicPlan,
     sceneId: string,
@@ -314,6 +411,9 @@ export class DynamicLightingController {
       // The room engine owns an empty room. Forget what was sent so the next
       // entry sends the current look again, rather than assuming it survived.
       this.applied.clear();
+      this.glides.clear();
+      this.goals.clear();
+      this.finishing.clear();
       return;
     }
 
@@ -323,6 +423,9 @@ export class DynamicLightingController {
       if (await this.releaseToScene()) {
         this.applied.clear();
         this.lastSentAt.clear();
+        this.glides.clear();
+        this.goals.clear();
+        this.finishing.clear();
         // Lamps the engine had to skip (an external effect) stay on the list.
         this.syncDriven(engine.state);
         this.status.heldByUser = [];
@@ -333,23 +436,66 @@ export class DynamicLightingController {
       return;
     }
 
-    for (const [target, wanted] of entries) {
+    const glideOn = config.glide.enabled;
+    for (const [target, goal] of entries) {
       if (this.disposed) return;
-      if (wanted === 'release') continue;
+      if (goal === 'release') continue;
       const device = state.lighting.devices[target];
       if (!device || device.availability === 'unavailable') continue;
       if (device.externalControl || isHeldByUser(device)) {
         if (isHeldByUser(device)) held.push(target);
+        // A hand on the lamp ends its fade; it is left exactly as it is.
+        this.glides.delete(target);
+        this.goals.delete(target);
+        this.finishing.delete(target);
         continue;
       }
-      if (sameDynamicValues(this.applied.get(target), wanted)) continue;
-      const since =
-        clock.monotonicNow() - (this.lastSentAt.get(target) ?? -Infinity);
-      if (since < config.minChangeIntervalMs) {
-        this.armWake(config.minChangeIntervalMs - since);
+      const now = clock.monotonicNow();
+      // A new goal starts a new glide from where the lamp is right now, which
+      // is how a half-finished fade turns round without a jump.
+      let glide = this.glides.get(target);
+      if (glideOn && !sameDynamicValues(this.goals.get(target), goal)) {
+        const current = this.currentLook(target, now, state);
+        glide =
+          makeGlide(
+            current,
+            goal,
+            glideDuration(current, goal, config.glide, this.urgent),
+            now,
+          ) ?? undefined;
+        this.goals.set(target, goal);
+        if (glide) {
+          this.glides.set(target, glide);
+          this.finishing.add(target);
+        } else {
+          this.glides.delete(target);
+          this.finishing.delete(target);
+        }
+      }
+      const gliding = glide !== undefined && !glideFinished(glide, now);
+      const wanted = glide && gliding ? glideValueAt(glide, now) : goal;
+      // About a dozen steps to a fade, never closer together than `stepMs`.
+      const stepMs = glide
+        ? Math.max(config.glide.stepMs, Math.ceil(glide.durationMs / 12))
+        : config.minChangeIntervalMs;
+      if (gliding) this.armWake(stepMs);
+      // The last step of a fade is the exact look, not one within a lamp's
+      // tolerance, so the lamp ends precisely where a snap would have put it.
+      const exactFinal =
+        glide !== undefined &&
+        !gliding &&
+        this.finishing.has(target) &&
+        !exactlySame(this.applied.get(target), goal);
+      if (!exactFinal && sameDynamicValues(this.applied.get(target), wanted))
+        continue;
+      const since = now - (this.lastSentAt.get(target) ?? -Infinity);
+      // Steps of a fade are spaced by the step length; other changes by the
+      // ordinary minimum interval.
+      if (since < stepMs) {
+        this.armWake(stepMs - since);
         continue;
       }
-      this.lastSentAt.set(target, clock.monotonicNow());
+      this.lastSentAt.set(target, now);
       try {
         // Target scope: one lamp's white must not retune the rest of the scene.
         await engine.setLighting(
@@ -365,6 +511,7 @@ export class DynamicLightingController {
         );
         this.applied.set(target, wanted);
         this.driven.add(target);
+        if (!gliding) this.finishing.delete(target);
       } catch {
         // Held or unavailable lamps keep their state; the next change retries.
       }
@@ -378,6 +525,26 @@ export class DynamicLightingController {
       }
     }
     this.status.heldByUser = held;
+  }
+
+  /**
+   * Where a lamp is now: on its glide, else at the last value sent, else as
+   * the device was last seen. Unknown (null from `makeGlide`) means set directly.
+   */
+  private currentLook(
+    target: string,
+    now: number,
+    state: RoomState,
+  ): LightingValues | undefined {
+    const glide = this.glides.get(target);
+    if (glide) return glideValueAt(glide, now);
+    const applied = this.applied.get(target);
+    if (applied) return applied;
+    const observed = state.lighting.devices[target]?.observed;
+    if (!observed || Object.keys(observed).length === 0) return undefined;
+    return observed.power === false
+      ? { power: false }
+      : { power: true, ...observed };
   }
 
   /**
@@ -438,6 +605,26 @@ export class DynamicLightingController {
     else this.idleSince = null;
     let activity: DynamicComputerInput['activity'] =
       observation.activity.classification;
+    // What is in front of the person, from the browser feed and the window list.
+    const now = clock.monotonicNow();
+    const appKey = observation.observed.activeApplication
+      ? `${observation.observed.activeApplication.id ?? ''}|${observation.observed.activeApplication.resourceClass ?? ''}`
+      : null;
+    if (appKey !== this.appKey) {
+      // The first sighting says nothing about how long the application has been there.
+      this.appSince = this.appKey === null ? null : now;
+      this.appKey = appKey;
+    }
+    const desktopNow =
+      (observation.observedAt ?? clock.now()) +
+      (clock.now() - (observation.receivedAt ?? clock.now()));
+    const context = config.viewing.enabled
+      ? browserContext(
+          observation.observed,
+          desktopNow,
+          this.appSince === null ? null : now - this.appSince,
+        )
+      : null;
     if (activity !== 'gaming' && activity !== 'video') {
       const listed = this.options.idleBlockers?.(id!);
       // The display power policy's evidence, stricter for lamps (a wrong guess
@@ -453,16 +640,26 @@ export class DynamicLightingController {
             (player.contentType === null ||
               player.contentType.startsWith('video/')),
         ) === true;
-      if (
+      const guessed =
         fullscreenPlayback ||
-        (listed && blockersShowVideo(listed.blockers, listed.ignored))
+        (listed && blockersShowVideo(listed.blockers, listed.ignored));
+      // PowerDevil lists a video in any tab, also one nobody sees. When the
+      // browser says nothing on screen is playing, that guess is not trusted.
+      if (
+        context?.videoPlaying === true ||
+        (guessed && context?.videoPlaying !== false)
       )
         activity = 'video';
     }
     return {
       locked: observation.observed.locked,
       idle,
-      fullscreen: observation.observed.fullscreen,
+      fullscreen:
+        observation.observed.fullscreen === true ||
+        (config.viewing.enabled &&
+          frontFullscreen(observation.observed, desktopNow))
+          ? true
+          : observation.observed.fullscreen,
       activity,
       steamAppId:
         activity === 'gaming'
@@ -470,8 +667,14 @@ export class DynamicLightingController {
               observation.observed.activeApplication?.resourceClass,
             )
           : null,
+      gameClass:
+        activity === 'gaming'
+          ? (observation.observed.activeApplication?.resourceClass?.toLowerCase() ??
+            null)
+          : null,
       idleForMs:
         this.idleSince === null ? null : clock.monotonicNow() - this.idleSince,
+      ...(context ? { front: context.front, coverage: context.coverage } : {}),
     };
   }
 
@@ -508,6 +711,12 @@ export class DynamicLightingController {
     this.driven.clear();
     this.applied.clear();
     this.lastSentAt.clear();
+    this.glides.clear();
+    this.goals.clear();
+    this.finishing.clear();
+    this.urgent = false;
+    this.appKey = null;
+    this.appSince = null;
     this.committed = null;
     this.candidate = null;
     this.lastMusic = null;
@@ -524,12 +733,45 @@ export class DynamicLightingController {
     };
   }
 
-  private log(kind: string, plan: DynamicPlan): void {
-    const line = `dynamic lighting (${kind}): ${plan.situation} — ${plan.reason} (${plan.evidence.join('; ')})`;
+  private log(
+    kind: string,
+    plan: DynamicPlan,
+    hold: ViewingHold | null,
+    computer: DynamicComputerInput | null = null,
+  ): void {
+    const staying =
+      hold && hold.remainingMs > 0
+        ? ` [stays: ${hold.reason} — ${hold.evidence}]`
+        : '';
+    const line = `dynamic lighting (${kind}): ${plan.situation} — ${plan.reason} (${plan.evidence.join('; ')})${staying}${describeInputs(computer)}`;
     if (line === this.lastLogged) return;
     this.lastLogged = line;
     this.options.onDecision?.(line);
   }
+}
+
+/** The inputs behind a decision, without timers, so a line changes only when they do. */
+function describeInputs(computer: DynamicComputerInput | null): string {
+  if (!computer) return '';
+  const front = computer.front;
+  const where = !front
+    ? 'front unknown'
+    : front.kind === 'video_page'
+      ? `front ${front.page ?? 'video site'}${front.media ? ` ${front.media.state}` : ''}`
+      : front.kind === 'other_page'
+        ? `front ${front.category} page`
+        : 'front other app';
+  const tiled = computer.coverage?.evidence.length
+    ? `, ${computer.coverage.windows} media windows ${computer.coverage.percent} %`
+    : '';
+  return ` {${computer.activity}, ${computer.fullscreen === true ? 'full screen' : 'windowed'}, ${where}${tiled}}`;
+}
+
+function exactlySame(
+  left: LightingValues | undefined,
+  right: LightingValues,
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function isHeldByUser(

@@ -52,6 +52,17 @@ pub struct Config {
     pub video_app_ids: Vec<String>,
     #[serde(default)]
     pub music_app_ids: Vec<String>,
+    /// Accept browser context from the Lugn browser extension through the
+    /// native messaging host (protocol/BROWSER.md). Off by default; when off
+    /// the agent creates no socket.
+    #[serde(default)]
+    pub browser_enabled: bool,
+    /// Test override for the browser socket; absolute path.
+    pub browser_socket: Option<PathBuf>,
+    /// Publish which applications are visible (not covered) and how much of
+    /// the screen each one occupies. Off by default.
+    #[serde(default)]
+    pub visible_windows_enabled: bool,
 }
 fn port() -> u16 {
     1883
@@ -146,6 +157,12 @@ impl Config {
         if let Some(sink) = &self.optical_audio_sink {
             crate::optical::validate_sink(sink)?;
         }
+        if let Some(socket) = &self.browser_socket {
+            ensure!(
+                socket.is_absolute() && socket.as_os_str().len() <= 100,
+                "browser_socket must be an absolute path of at most 100 bytes"
+            );
+        }
         ensure!(
             self.mqtt_username.is_some() || self.mqtt_password.is_none(),
             "MQTT password requires username"
@@ -229,6 +246,19 @@ mod tests {
         assert!(c.validate().is_err());
         c.optical_release_ms = 1500;
         c.optical_level_db = -5;
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn browser_and_window_context_are_opt_in() {
+        let mut c: Config = toml::from_str("device_id='desktop'\nmqtt_host='localhost'").unwrap();
+        assert!(!c.browser_enabled);
+        assert!(!c.visible_windows_enabled);
+        assert!(c.browser_socket.is_none());
+        c.browser_socket = Some("relative/browser.sock".into());
+        assert!(c.validate().is_err());
+        c.browser_socket = Some("/tmp/lugn-test/browser.sock".into());
+        assert!(c.validate().is_ok());
+        c.browser_socket = Some(format!("/{}", "x".repeat(120)).into());
         assert!(c.validate().is_err());
     }
     #[test]

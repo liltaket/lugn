@@ -23,6 +23,94 @@ const SequencedEnvelope = Envelope.extend({
   sequence: Counter.min(1),
   timestamp_ms: Counter,
 });
+const Ms = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .nullable();
+const Category = z.enum([
+  'video',
+  'music',
+  'assistant',
+  'mail',
+  'learning',
+  'docs',
+  'code',
+  'social',
+  'search',
+  'news',
+  'shopping',
+  'other',
+]);
+const Site = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,23}$/)
+  .nullable();
+const MediaState = z.enum([
+  'loading',
+  'playing',
+  'paused',
+  'buffering',
+  'ended',
+]);
+const BrowserWireSchema = z.object({
+  name: z.string().regex(/^[a-z0-9_-]{1,24}$/),
+  updated_ms: Counter,
+  focused: z.boolean(),
+  windows: z
+    .array(
+      z.object({
+        focused: z.boolean(),
+        focused_ms: Ms,
+        state: z.enum(['normal', 'maximized', 'fullscreen', 'minimized']),
+        tab: z
+          .object({
+            category: Category,
+            site: Site,
+            page: z
+              .enum([
+                'watch',
+                'shorts',
+                'home',
+                'results',
+                'channel',
+                'playlist',
+                'live',
+                'other',
+              ])
+              .nullable(),
+            page_ms: Ms,
+            activated_ms: Ms,
+            audible: z.boolean(),
+            visible: z.boolean(),
+            media: z
+              .object({
+                state: MediaState,
+                state_ms: Ms,
+                changed_ms: Ms,
+                fullscreen: z.boolean(),
+                ad: z.boolean(),
+                live: z.boolean(),
+                interaction_ms: Ms,
+              })
+              .nullable(),
+          })
+          .nullable(),
+      }),
+    )
+    .max(8),
+  background: z
+    .array(
+      z.object({
+        category: Category,
+        site: Site,
+        state: MediaState.nullable(),
+        audible: z.boolean(),
+      }),
+    )
+    .max(6),
+});
 const StateMessageSchema = SequencedEnvelope.extend({
   reason: z.enum(['startup', 'change', 'heartbeat', 'reconnect']),
   heartbeat_interval_ms: z.number().int().min(5_000).max(300_000),
@@ -74,6 +162,22 @@ const StateMessageSchema = SequencedEnvelope.extend({
       )
       .max(64)
       .nullable(),
+    // Optional additive blocks: a malformed one is unknown, never a bad state.
+    browser: BrowserWireSchema.nullable().optional().catch(undefined),
+    visible_applications: z
+      .array(
+        z.object({
+          app_id: Text,
+          resource_class: Text,
+          fullscreen: z.boolean(),
+          active: z.boolean(),
+          share_pct: z.number().int().min(0).max(100),
+        }),
+      )
+      .max(16)
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
   inference: z.object({
     activity: ComputerActivitySchema.shape.classification,
@@ -463,6 +567,54 @@ function normalize(message: StateMessage): ComputerReadings {
             }
           : {}),
       })) ?? null,
+    ...(observed.browser
+      ? { browser: normalizeBrowser(observed.browser) }
+      : {}),
+    ...(observed.visible_applications
+      ? {
+          visibleApplications: observed.visible_applications.map((app) => ({
+            id: app.app_id || null,
+            resourceClass: app.resource_class || null,
+            fullscreen: app.fullscreen,
+            active: app.active,
+            sharePercent: app.share_pct,
+          })),
+        }
+      : {}),
+  };
+}
+
+function normalizeBrowser(
+  browser: NonNullable<StateMessage['observations']['browser']>,
+): NonNullable<ComputerReadings['browser']> {
+  return {
+    name: browser.name,
+    updatedAt: browser.updated_ms,
+    focused: browser.focused,
+    windows: browser.windows.map((window) => ({
+      focused: window.focused,
+      focusedAt: window.focused_ms,
+      state: window.state,
+      tab: window.tab && {
+        category: window.tab.category,
+        site: window.tab.site,
+        page: window.tab.page,
+        pageAt: window.tab.page_ms,
+        activatedAt: window.tab.activated_ms,
+        audible: window.tab.audible,
+        visible: window.tab.visible,
+        media: window.tab.media && {
+          state: window.tab.media.state,
+          stateAt: window.tab.media.state_ms,
+          changedAt: window.tab.media.changed_ms,
+          fullscreen: window.tab.media.fullscreen,
+          ad: window.tab.media.ad,
+          live: window.tab.media.live,
+          interactionAt: window.tab.media.interaction_ms,
+        },
+      },
+    })),
+    background: browser.background,
   };
 }
 

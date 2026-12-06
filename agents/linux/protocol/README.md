@@ -107,7 +107,7 @@ Playback status is Playing/Paused/Stopped or null. `content_type` is explicit xe
 not inferred from URL, title or browser identity.
 
 `inference` is advisory, separate from observations. Precedence:
-locked/idle → idle; configured active game app ID or `steam_app_` resource class
+locked/idle → idle; configured active game app ID or a game resource class (`steam_app_*`, `*.x86_64`, `*.exe`, `gamescope`)
 → gaming; configured video/music app ID plus playback evidence → video/music;
 playing MPRIS explicit video/audio content type → video/music; focused app →
 desktop; otherwise unknown. Fullscreen alone does not establish video/gaming.
@@ -118,3 +118,12 @@ and inline JPEG base64 ≤32768 characters; media ≤64, artists per player ≤6
 audio applications/roles ≤128 each; aggregate serialized media and audio each
 ≤96 KiB. Full
 snapshots remain below 256 KiB. Truncation limits telemetry, not desktop behavior.
+
+## Browser and window context (optional, additive)
+
+Two optional observation fields, `browser` and `visible_applications`, carry the
+state of the browser's active tabs (from the Lugn browser extension, through a
+native messaging host and a private Unix socket) and which windows are visible on
+screen. They are off by default, never contain URLs or titles, and old consumers
+ignore them. See [BROWSER.md](BROWSER.md) for the wire format, bounds and privacy
+rules.

@@ -79,4 +79,42 @@ if bash "$fixture/scripts/install.sh" >/dev/null 2>&1; then
 fi
 [[ "$(stat -c %a "$test_root/preserved.toml")" = 640 ]] || fail 'linked config target modified'
 
+# --browser also installs the native messaging host and its manifest, atomically
+# and idempotently, and never changes the agent installation's other files.
+export HOME="$test_root/browser home %"
+export XDG_CONFIG_HOME="$HOME/.config"
+printf '#!/bin/sh\nexit 0\n' > "$fixture/target/release/lugn-browser-host"
+chmod 755 "$fixture/target/release/lugn-browser-host"
+bash "$fixture/scripts/install.sh" >/dev/null
+[[ ! -e "$HOME/.local/bin/lugn-browser-host" && ! -e "$HOME/.mozilla" ]] || fail 'host installed without --browser'
+bash "$fixture/scripts/install.sh" --browser >/dev/null
+manifest="$HOME/.mozilla/native-messaging-hosts/lugn_browser_host.json"
+cmp "$fixture/target/release/lugn-browser-host" "$HOME/.local/bin/lugn-browser-host" || fail 'host binary differs'
+[[ "$(stat -c %a "$HOME/.local/bin/lugn-browser-host")" = 755 ]] || fail 'host is not mode 755'
+python3 - "$manifest" "$HOME/.local/bin/lugn-browser-host" <<'PYTHON'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+assert manifest == {
+    "name": "lugn_browser_host",
+    "description": "Lugn browser context host",
+    "path": sys.argv[2],
+    "type": "stdio",
+    "allowed_extensions": ["lugn-browser@lugn.local"],
+}, manifest
+PYTHON
+[[ "$(stat -c %a "$manifest")" = 644 ]] || fail 'manifest is not mode 644'
+[[ "$(find "$HOME/.mozilla" "$HOME/.local/bin" -name '.*' -type f | wc -l)" = 0 ]] || fail 'temporary file left behind'
+# Idempotent, with the binary given explicitly after the flag.
+cp "$manifest" "$test_root/manifest.before"
+bash "$fixture/scripts/install.sh" --browser "$fixture/target/release/lugn-linux-agent" >/dev/null
+cmp "$manifest" "$test_root/manifest.before" || fail 'manifest changed on reinstall'
+# A missing host or an unknown option fails before anything is written.
+export HOME="$test_root/browser-fail"
+export XDG_CONFIG_HOME="$HOME/.config"
+cp -r "$fixture" "$test_root/no-host"
+rm "$test_root/no-host/target/release/lugn-browser-host"
+if bash "$test_root/no-host/scripts/install.sh" --browser >/dev/null 2>&1; then fail 'accepted a missing host'; fi
+if bash "$fixture/scripts/install.sh" --bogus >/dev/null 2>&1; then fail 'accepted an unknown option'; fi
+[[ ! -e "$HOME" ]] || fail 'failed browser install modified the target home'
+
 printf 'installer tests passed\n'

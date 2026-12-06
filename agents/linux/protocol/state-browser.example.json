@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "device_id": "desktop",
+  "session_id": "123e4567-e89b-42d3-a456-426614174000",
+  "sequence": 2,
+  "timestamp_ms": 1792152000200,
+  "reason": "change",
+  "heartbeat_interval_ms": 30000,
+  "observations": {
+    "network_online": true,
+    "locked": false,
+    "idle": false,
+    "active_application": {
+      "app_id": "zen",
+      "resource_class": "zen",
+      "fullscreen": true
+    },
+    "audio": {
+      "playing": true,
+      "applications": ["Zen"],
+      "roles": []
+    },
+    "media": [],
+    "browser": {
+      "name": "zen",
+      "updated_ms": 1792152000100,
+      "focused": true,
+      "windows": [
+        {
+          "focused": true,
+          "focused_ms": 1792151990000,
+          "state": "fullscreen",
+          "tab": {
+            "category": "video",
+            "site": "youtube",
+            "page": "watch",
+            "page_ms": 1792151900000,
+            "activated_ms": 1792151800000,
+            "audible": true,
+            "visible": true,
+            "media": {
+              "state": "playing",
+              "state_ms": 1792151950000,
+              "changed_ms": 1792151900000,
+              "fullscreen": true,
+              "ad": false,
+              "live": false,
+              "interaction_ms": 1792151999000
+            }
+          }
+        }
+      ],
+      "background": [
+        {
+          "category": "music",
+          "site": "youtube_music",
+          "state": "playing",
+          "audible": true
+        }
+      ]
+    },
+    "visible_applications": [
+      {
+        "app_id": "zen",
+        "resource_class": "zen",
+        "fullscreen": true,
+        "active": true,
+        "share_pct": 100
+      }
+    ]
+  },
+  "inference": {
+    "activity": "desktop",
+    "basis": "active_application"
+  }
+}
