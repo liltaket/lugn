@@ -759,6 +759,14 @@ export async function startRuntime(
           onError: (message) => console.warn(`[lugn] ${message}`),
         })
       : undefined;
+  // The Plex film look needs Plex and active fusion; without them it is inert.
+  if (
+    config.dynamicLighting?.plexFilm.enabled &&
+    (!config.plex || config.contextFusion?.mode !== 'active')
+  )
+    console.warn(
+      '[lugn] dynamicLighting.plexFilm is enabled but needs a plex section and contextFusion.mode "active"; it stays inert',
+    );
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
       ? new DynamicLightingController({

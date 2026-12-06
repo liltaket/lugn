@@ -9,6 +9,7 @@ import {
   type DynamicViewingConfig,
 } from './dynamic-context.js';
 import { stockholmClock } from './hub-rules.js';
+import { PlexFilmConfigSchema } from './plex-film.js';
 import { SemanticLightingIdSchema, type LightingValues } from './schemas.js';
 
 /**
@@ -159,6 +160,8 @@ export const DynamicLightingConfigSchema = z
     /** How long the room stays dark in each context; see docs/DYNAMIC-LIGHTING.md. */
     viewing: DynamicViewingConfigSchema.prefault({}),
     glide: DynamicGlideSchema.prefault({}),
+    /** Film look from Plex playback in the room; off unless enabled. */
+    plexFilm: PlexFilmConfigSchema.prefault({}),
     /** Deprecated: see `dayCurve`. */
     morning: LegacyMorningSchema.optional(),
   })
@@ -228,6 +231,12 @@ export function blockersShowVideo(
   );
 }
 
+/** Present only while Plex playback in the room says a film is on. */
+export type DynamicFilmInput = {
+  /** Why, without titles or names; shown to the operator. */
+  evidence: string;
+};
+
 export type DynamicInputs = {
   roomOccupied: boolean;
   /** Null when no trusted, fresh computer observation exists. */
@@ -239,6 +248,8 @@ export type DynamicInputs = {
   gameCover?: boolean;
   /** How far the time of day tones the lamps down, from 0 (not at all) to 1. */
   dayDepth?: number;
+  /** A film of yours plays in the room (Plex); counts as a cinema on its own. */
+  film?: DynamicFilmInput;
 };
 
 /** A lamp setting, or `release` to hand the lamp back to the scene's own look. */
@@ -322,6 +333,13 @@ export function classifySituation(
   },
 ): { situation: DynamicSituation; reason: string; evidence: string[] } {
   const computer = inputs.computer;
+  // A film on a player in the room needs no computer to be a cinema.
+  if (!computer && inputs.film)
+    return {
+      situation: 'cinema',
+      reason: 'plex_film',
+      evidence: [inputs.film.evidence],
+    };
   if (!computer)
     return {
       situation: 'unknown',
@@ -347,6 +365,12 @@ export function classifySituation(
       evidence: [
         `Game and video windows fill ${computer.coverage?.percent} % of the screen`,
       ],
+    };
+  if (inputs.film)
+    return {
+      situation: 'cinema',
+      reason: 'plex_film',
+      evidence: [inputs.film.evidence],
     };
   if (computer.locked === true)
     return {

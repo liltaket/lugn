@@ -28,6 +28,13 @@ import {
   type DynamicSituation,
 } from '../core/dynamic-lighting.js';
 import type { ContextSource } from '../core/context-fusion.js';
+import {
+  emptyPlexFilmMemory,
+  filmPresence,
+  stepPlexFilm,
+  type PlexFilmDecision,
+  type PlexFilmMemory,
+} from '../core/plex-film.js';
 import type { Actor, LightingValues, RoomState } from '../core/schemas.js';
 import type { LugnEngine } from './lugn-engine.js';
 
@@ -80,7 +87,8 @@ export type DynamicLightingOptions = {
    * Fused multi-device context. Give it only when context fusion is `active`:
    * the device it names as primary then supplies the computer input, and the
    * legacy choice (`computerDeviceId`, else the first computer) is the fallback.
-   * Without it the behaviour is exactly the earlier one.
+   * Without it the behaviour is exactly the earlier one. The Plex film look
+   * (`config.plexFilm`) also needs it, to know that you are in the room.
    */
   context?: ContextSource;
 };
@@ -119,6 +127,9 @@ export class DynamicLightingController {
     lostAt: number | null;
   } | null = null;
   private sceneRevision = -1;
+  /** What the Plex film decision remembers, and its latest answer. */
+  private filmMemory: PlexFilmMemory = emptyPlexFilmMemory();
+  private film: PlexFilmDecision | null = null;
   /** The active application and when it last changed, on the monotonic clock. */
   private appKey: string | null = null;
   private appSince: number | null = null;
@@ -209,6 +220,8 @@ export class DynamicLightingController {
       this.candidate = null;
       this.lastMusic = null;
       this.lastGame = null;
+      this.filmMemory = emptyPlexFilmMemory();
+      this.film = null;
       this.sceneRevision = state.lighting.sceneRevision;
     }
 
@@ -218,6 +231,10 @@ export class DynamicLightingController {
       clock.monotonicNow(),
     );
     const computer = this.computerInput(state);
+    // Only the adaptive mode follows a film from Plex, and only with Plex,
+    // fused context and the setting all present; otherwise this is absent.
+    const film =
+      kind === 'adaptive' ? this.filmInput(state, computer) : undefined;
     // Only the adaptive mode follows a game; Musik is about the music alone.
     const game =
       kind === 'adaptive'
@@ -237,6 +254,7 @@ export class DynamicLightingController {
       palette: game.length > 0 ? game : music.palette,
       musicPlaying: music.playing,
       ...(game.length > 0 ? { gameCover: true } : {}),
+      ...(film ? { film } : {}),
       dayDepth: dayCurveDepth(clock.now(), config.dayCurve),
     };
     // Nothing else may happen as the time of day changes the look.
@@ -265,7 +283,7 @@ export class DynamicLightingController {
         // Leaving the dark: what is in front of the person decides how long
         // the room waits. A paused video or the search for the next one keeps
         // it; another page or application releases it after a few seconds.
-        hold = this.holdFor(this.committed, raw, inputs.computer);
+        hold = this.holdFor(state, this.committed, raw, inputs.computer);
         const settleAt = this.candidate.since + config.settleMs;
         const commitAt = Math.max(
           settleAt,
@@ -321,21 +339,76 @@ export class DynamicLightingController {
    * never against a lock, a lost computer or an unknown state.
    */
   private holdFor(
+    state: RoomState,
     committed: DynamicPlan,
     raw: DynamicPlan,
     computer: DynamicComputerInput | null,
   ): ViewingHold | null {
     const { viewing } = this.options.config;
+    const filmHold = this.film?.hold ?? null;
     if (
       !viewing.enabled ||
       committed.situation !== 'cinema' ||
       raw.situation === 'cinema' ||
-      raw.situation === 'unknown' ||
+      // An unknown computer is no reason to stay; a Plex film that is paused
+      // or has just ended on its own player is.
+      (raw.situation === 'unknown' && !filmHold) ||
       raw.situation === 'inactive' ||
       raw.reason === 'screen_locked'
     )
       return null;
-    return viewingHold(computer?.front, viewing);
+    const front = viewingHold(computer?.front, viewing);
+    if (!filmHold) return front;
+    // A film paused on this very computer is left when something else plainly
+    // began there after the pause; a player elsewhere has nothing to do with it.
+    const film = this.film!;
+    if (
+      front?.reason === 'switched_away' &&
+      film.computerDeviceId !== null &&
+      film.computerDeviceId === this.chooseComputer(state) &&
+      film.stateAgeMs !== null &&
+      (computer?.front?.frontAgeMs ?? Infinity) < film.stateAgeMs
+    )
+      return front;
+    return filmHold;
+  }
+
+  /**
+   * The Plex film look, when it is switched on and everything it needs is
+   * there. Whether you are in the room comes from the fused context only: the
+   * presence sensor alone cannot say whose film it is. A film on a computer
+   * that is locked is not being watched.
+   */
+  private filmInput(
+    state: RoomState,
+    computer: DynamicComputerInput | null,
+  ): { evidence: string } | undefined {
+    const { config, clock, context } = this.options;
+    const film = config.plexFilm;
+    if (!film.enabled || !context) {
+      this.film = null;
+      return undefined;
+    }
+    const step = stepPlexFilm(
+      this.filmMemory,
+      {
+        now: clock.now(),
+        plex: state.plex,
+        presence: filmPresence(context.current()),
+      },
+      film,
+      config.viewing,
+    );
+    this.filmMemory = step.memory;
+    this.film = step.decision;
+    if (step.decision.mode !== 'watching') return undefined;
+    if (
+      computer?.locked === true &&
+      step.decision.computerDeviceId !== null &&
+      step.decision.computerDeviceId === this.chooseComputer(state)
+    )
+      return undefined;
+    return { evidence: step.decision.evidence };
   }
 
   /**
@@ -732,6 +805,8 @@ export class DynamicLightingController {
     this.candidate = null;
     this.lastMusic = null;
     this.lastGame = null;
+    this.filmMemory = emptyPlexFilmMemory();
+    this.film = null;
     this.idleSince = null;
     this.driver = undefined;
     this.sceneRevision = -1;

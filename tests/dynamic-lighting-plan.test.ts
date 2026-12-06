@@ -601,3 +601,69 @@ describe('time of day', () => {
     });
   });
 });
+
+describe('a Plex film', () => {
+  const film = { evidence: 'Plex movie plays on living-room-tv' };
+
+  it('is off by default in the configuration', () => {
+    expect(config.plexFilm).toMatchObject({ enabled: false });
+    expect(() =>
+      DynamicLightingConfigSchema.parse({
+        targets: { 'lighting.desk': 'desk' },
+        plexFilm: { enabled: true, surprise: 1 },
+      }),
+    ).toThrow();
+  });
+
+  it.each([
+    ['at the desk', working],
+    [
+      'with the computer idle for an hour',
+      computer({ idle: true, idleForMs: 3_600_000 }),
+    ],
+    ['with the computer locked', computer({ locked: true })],
+    ['with the computer in a window', computer({ activity: 'video' })],
+  ])('is a cinema %s, with its reason', (_name, desk) => {
+    expect(classifySituation(inputs({ computer: desk, film }), config)).toEqual(
+      {
+        situation: 'cinema',
+        reason: 'plex_film',
+        evidence: [film.evidence],
+      },
+    );
+  });
+
+  it('is a cinema without any computer, instead of unknown', () => {
+    expect(
+      classifySituation(inputs({ computer: null, film }), config),
+    ).toMatchObject({
+      situation: 'cinema',
+      reason: 'plex_film',
+    });
+    expect(
+      classifySituation(inputs({ computer: null }), config).situation,
+    ).toBe('unknown');
+  });
+
+  it('keeps a full-screen film on the computer reported as it is', () => {
+    expect(
+      classifySituation(
+        inputs({
+          computer: computer({ activity: 'video', fullscreen: true }),
+          film,
+        }),
+        config,
+      ).reason,
+    ).toBe('fullscreen_media');
+  });
+
+  it('never lights an empty room', () => {
+    expect(
+      planDynamicLighting(
+        'adaptive',
+        inputs({ roomOccupied: false, film }),
+        config,
+      ).situation,
+    ).toBe('inactive');
+  });
+});

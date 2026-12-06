@@ -2,10 +2,11 @@
 
 Lugn can watch a Plex Media Server and publish what is playing as the `plex`
 domain of the room state. It is **read-only context**: nothing in this document
-changes lighting, music or presence, and Dynamisk does not read it yet. A
-controller can consume it later through `PlexPlaybackSource`
-(`current()` and `subscribe(listener)`), the same shape as the artwork palette
-sources. With no `plex` section in the configuration nothing here runs and the
+changes lighting, music or presence. Dynamisk can read it, only when switched
+on: see [A film from Plex](DYNAMIC-LIGHTING.md#a-film-from-plex). Another
+controller can consume it through `PlexPlaybackSource` (`current()` and
+`subscribe(listener)`), the same shape as the artwork palette sources, or from
+`state.plex`. With no `plex` section in the configuration nothing here runs and the
 state only gains an inert `plex` entry with `reason: "not_configured"`.
 
 ## Whose and where
@@ -34,7 +35,8 @@ Rules:
 
 Both answers are independent: another household member watching on the device
 that is in the room is `attribution: "other"`, `location: "room"`. Deciding what
-that means is the consumer's job.
+that means is the consumer's job; Dynamisk's film look counts only `own` in the
+`room`.
 
 ## Setup
 
@@ -188,4 +190,4 @@ is playing.**
 - Plex reports positions in whole milliseconds as of its last timeline update; a
   paused or buffering session's position can be a few seconds old.
 - Websocket and polling intervals are fixed; only `maxAgeMs` is configurable.
-- Not wired into any lighting or music behaviour yet.
+- Lighting uses it only through Dynamisk's optional film look (off by default); nothing else acts on it, and music is not touched.
