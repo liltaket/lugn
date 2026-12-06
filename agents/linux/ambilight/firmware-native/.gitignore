@@ -1,0 +1,6 @@
+build/
+sdkconfig
+sdkconfig.old
+main/wifi_secrets.h
+main/local_config.h
+*.bin

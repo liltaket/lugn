@@ -6,7 +6,7 @@ Lugn is a local Node.js/TypeScript room-control service with a Linux desktop age
 
 - `src/core/` (pure domain logic, schemas), `src/application/` (engine and controllers), `src/adapters/` (device and service protocols), `src/runtime/` (wiring, `config.ts`, HTTP, stores).
 - `src/ui/` is the Nest Hub display; `web/` is the operator control panel at `/ui/`. Do not mix them up.
-- `agents/linux/` (desktop agent), `agents/linux/hub-pointer/`, `agents/linux/photo-brain/` are Rust crates with their own README; `agents/linux/protocol/` holds the MQTT wire contracts; `agents/browser-extension/` is the Firefox/Zen extension.
+- `agents/linux/` (desktop agent), `agents/linux/hub-pointer/`, `agents/linux/photo-brain/` are Rust crates with their own README, as is `agents/linux/ambilight/` (monitor light bar: ambilight client, web UI and firmware); `agents/linux/protocol/` holds the MQTT wire contracts; `agents/browser-extension/` is the Firefox/Zen extension.
 - `deploy/` installers, `scripts/` build and loopback `preview-*.mjs` fixtures, `bench/` benchmarks. [PRODUCT.md](PRODUCT.md) has design context for UI work.
 
 ## Commands
