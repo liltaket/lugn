@@ -1,0 +1,70 @@
+{
+  "MediaContainer": {
+    "size": 2,
+    "Metadata": [
+      {
+        "addedAt": 1700000000,
+        "art": "/library/metadata/101/art/1",
+        "contentRating": "TV-14",
+        "duration": 2640000,
+        "grandparentTitle": "Example Series",
+        "grandparentRatingKey": "100",
+        "guid": "plex://episode/aaaaaaaaaaaaaaaaaaaaaaaa",
+        "index": 3,
+        "key": "/library/metadata/101",
+        "librarySectionTitle": "Series",
+        "parentIndex": 1,
+        "parentTitle": "Season 1",
+        "ratingKey": "101",
+        "sessionKey": "31",
+        "summary": "An example episode.",
+        "title": "Example Episode",
+        "type": "episode",
+        "viewOffset": 600000,
+        "Media": [{ "id": 1, "duration": 2640000, "container": "mkv" }],
+        "Player": {
+          "address": "192.0.2.10",
+          "local": true,
+          "machineIdentifier": "device-living-room-tv",
+          "model": "example",
+          "platform": "tvOS",
+          "platformVersion": "18.0",
+          "product": "Plex for Apple TV",
+          "profile": "Plex Home Theater",
+          "relayed": false,
+          "remotePublicAddress": "203.0.113.5",
+          "secure": true,
+          "state": "playing",
+          "title": "Living room TV",
+          "userID": 2,
+          "version": "9.0"
+        },
+        "Session": { "id": "s-31", "bandwidth": 8000, "location": "lan" },
+        "User": {
+          "id": "2",
+          "thumb": "https://example.invalid/u2",
+          "title": "own-user"
+        }
+      },
+      {
+        "duration": 7200000,
+        "key": "/library/metadata/202",
+        "ratingKey": "202",
+        "sessionKey": "32",
+        "title": "Example Movie",
+        "type": "movie",
+        "viewOffset": 1200000,
+        "Player": {
+          "local": true,
+          "machineIdentifier": "device-office-pc",
+          "platform": "Linux",
+          "product": "Plex for Linux",
+          "state": "paused",
+          "title": "Office PC"
+        },
+        "Session": { "id": "s-32", "bandwidth": 20000, "location": "lan" },
+        "User": { "id": "3", "title": "guest-user" }
+      }
+    ]
+  }
+}

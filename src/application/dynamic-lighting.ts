@@ -28,6 +28,14 @@ import {
   type DynamicSituation,
 } from '../core/dynamic-lighting.js';
 import type { ContextSource } from '../core/context-fusion.js';
+import {
+  emptyPlexFilmMemory,
+  deskInputAgeMs,
+  filmPresence,
+  stepPlexFilm,
+  type PlexFilmDecision,
+  type PlexFilmMemory,
+} from '../core/plex-film.js';
 import type { Actor, LightingValues, RoomState } from '../core/schemas.js';
 import type { LugnEngine } from './lugn-engine.js';
 
@@ -84,6 +92,13 @@ export type DynamicLightingOptions = {
    */
   context?: ContextSource;
   /**
+   * The fused estimate the Plex film look (`config.plexFilm`) reads to know
+   * that you are in the room. Give it in both `shadow` and `active` fusion: it
+   * weighs your own devices together with the sensor, and it never chooses the
+   * computer. Defaults to `context`; without either the film look is inert.
+   */
+  filmContext?: ContextSource;
+  /**
    * With fused context: how long the previous primary computer stays the
    * driver after it stops being usable, before the legacy choice takes over.
    * Defaults to `primaryGraceMs`.
@@ -133,6 +148,9 @@ export class DynamicLightingController {
     lostAt: number | null;
   } | null = null;
   private sceneRevision = -1;
+  /** What the Plex film decision remembers, and its latest answer. */
+  private filmMemory: PlexFilmMemory = emptyPlexFilmMemory();
+  private film: PlexFilmDecision | null = null;
   /** The active application and when it last changed, on the monotonic clock. */
   private appKey: string | null = null;
   private appSince: number | null = null;
@@ -169,6 +187,10 @@ export class DynamicLightingController {
       this.unsubscribe.push(options.gameCover.subscribe(() => this.observe()));
     if (options.context)
       this.unsubscribe.push(options.context.subscribe(() => this.observe()));
+    if (options.filmContext && options.filmContext !== options.context)
+      this.unsubscribe.push(
+        options.filmContext.subscribe(() => this.observe()),
+      );
     this.observe();
   }
 
@@ -223,6 +245,8 @@ export class DynamicLightingController {
       this.candidate = null;
       this.lastMusic = null;
       this.lastGame = null;
+      this.filmMemory = emptyPlexFilmMemory();
+      this.film = null;
       this.sceneRevision = state.lighting.sceneRevision;
     }
 
@@ -232,6 +256,10 @@ export class DynamicLightingController {
       clock.monotonicNow(),
     );
     const computer = this.computerInput(state);
+    // Only the adaptive mode follows a film from Plex, and only with Plex,
+    // a fused estimate and the setting all present; otherwise this is absent.
+    const film =
+      kind === 'adaptive' ? this.filmInput(state, computer) : undefined;
     // Only the adaptive mode follows a game; Musik is about the music alone.
     const game =
       kind === 'adaptive'
@@ -251,6 +279,7 @@ export class DynamicLightingController {
       palette: game.length > 0 ? game : music.palette,
       musicPlaying: music.playing,
       ...(game.length > 0 ? { gameCover: true } : {}),
+      ...(film ? { film } : {}),
       dayDepth: dayCurveDepth(clock.now(), config.dayCurve),
     };
     // Nothing else may happen as the time of day changes the look.
@@ -279,7 +308,7 @@ export class DynamicLightingController {
         // Leaving the dark: what is in front of the person decides how long
         // the room waits. A paused video or the search for the next one keeps
         // it; another page or application releases it after a few seconds.
-        hold = this.holdFor(this.committed, raw, inputs.computer);
+        hold = this.holdFor(state, this.committed, raw, inputs.computer);
         const settleAt = this.candidate.since + config.settleMs;
         const commitAt = Math.max(
           settleAt,
@@ -335,21 +364,80 @@ export class DynamicLightingController {
    * never against a lock, a lost computer or an unknown state.
    */
   private holdFor(
+    state: RoomState,
     committed: DynamicPlan,
     raw: DynamicPlan,
     computer: DynamicComputerInput | null,
   ): ViewingHold | null {
     const { viewing } = this.options.config;
+    const filmHold = this.film?.hold ?? null;
     if (
       !viewing.enabled ||
       committed.situation !== 'cinema' ||
       raw.situation === 'cinema' ||
-      raw.situation === 'unknown' ||
+      // An unknown computer is no reason to stay; a Plex film that is paused
+      // or has just ended on its own player is.
+      (raw.situation === 'unknown' && !filmHold) ||
       raw.situation === 'inactive' ||
       raw.reason === 'screen_locked'
     )
       return null;
-    return viewingHold(computer?.front, viewing);
+    const front = viewingHold(computer?.front, viewing);
+    if (!filmHold) return front;
+    // A film paused on this very computer is left when something else plainly
+    // began there after the pause; a player elsewhere has nothing to do with it.
+    const film = this.film!;
+    if (
+      front?.reason === 'switched_away' &&
+      film.computerDeviceId !== null &&
+      film.computerDeviceId === this.chooseComputer(state) &&
+      film.stateAgeMs !== null &&
+      (computer?.front?.frontAgeMs ?? Infinity) < film.stateAgeMs
+    )
+      return front;
+    return filmHold;
+  }
+
+  /**
+   * The Plex film look, when it is switched on and everything it needs is
+   * there. Whether you are in the room comes from the fused estimate only: the
+   * presence sensor alone cannot say whose film it is. The desk wins while the
+   * driving computer is in use. A film on a computer that is locked is not
+   * being watched.
+   */
+  private filmInput(
+    state: RoomState,
+    computer: DynamicComputerInput | null,
+  ): { evidence: string } | undefined {
+    const { config, clock } = this.options;
+    const estimates = this.options.filmContext ?? this.options.context;
+    const film = config.plexFilm;
+    if (!film.enabled || !estimates) {
+      this.film = null;
+      return undefined;
+    }
+    const step = stepPlexFilm(
+      this.filmMemory,
+      {
+        now: clock.now(),
+        plex: state.plex,
+        presence: filmPresence(estimates.current()),
+        deskInputAgeMs: deskInputAgeMs(computer),
+      },
+      film,
+      config.viewing,
+    );
+    this.filmMemory = step.memory;
+    this.film = step.decision;
+    if (step.recheckInMs !== null) this.armWake(step.recheckInMs + 50);
+    if (step.decision.mode !== 'watching') return undefined;
+    if (
+      computer?.locked === true &&
+      step.decision.computerDeviceId !== null &&
+      step.decision.computerDeviceId === this.chooseComputer(state)
+    )
+      return undefined;
+    return { evidence: step.decision.evidence };
   }
 
   /**
@@ -657,9 +745,21 @@ export class DynamicLightingController {
       )
         activity = 'video';
     }
+    // The agent's own input age, when it reports one, ignores idle inhibitors.
+    const reportedInputAge = observation.observed.device?.inputIdleMs;
+    const inputAgeMs =
+      reportedInputAge === null || reportedInputAge === undefined
+        ? null
+        : reportedInputAge +
+          Math.max(
+            0,
+            clock.now() -
+              (observation.receivedAt ?? observation.observedAt ?? clock.now()),
+          );
     return {
       locked: observation.observed.locked,
       idle,
+      ...(inputAgeMs !== null ? { inputAgeMs } : {}),
       fullscreen: observation.observed.fullscreen,
       activity,
       steamAppId:
@@ -773,6 +873,8 @@ export class DynamicLightingController {
     this.candidate = null;
     this.lastMusic = null;
     this.lastGame = null;
+    this.filmMemory = emptyPlexFilmMemory();
+    this.film = null;
     this.idleSince = null;
     this.driver = undefined;
     this.driverIsPrimary = false;

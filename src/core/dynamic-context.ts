@@ -248,7 +248,13 @@ export function isTiledCinema(
 export type ViewingHold = {
   /** Machine-readable cause, also shown to the operator. */
   reason:
-    'paused' | 'ended' | 'loading_next' | 'browsing_next' | 'switched_away';
+    | 'paused'
+    | 'ended'
+    | 'loading_next'
+    | 'browsing_next'
+    | 'switched_away'
+    /** The source that said the film plays (or that you are here) went unknown. */
+    | 'source_unsure';
   /** How much longer the room should stay as it is, from now. */
   remainingMs: number;
   evidence: string;

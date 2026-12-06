@@ -1,0 +1,20 @@
+{
+  "NotificationContainer": {
+    "type": "playing",
+    "size": 1,
+    "PlaySessionStateNotification": [
+      {
+        "sessionKey": "31",
+        "clientIdentifier": "device-living-room-tv",
+        "guid": "plex://episode/aaaaaaaaaaaaaaaaaaaaaaaa",
+        "ratingKey": "101",
+        "url": "",
+        "key": "/library/metadata/101",
+        "viewOffset": 600000,
+        "playQueueItemID": 5,
+        "playQueueID": 4,
+        "state": "paused"
+      }
+    ]
+  }
+}

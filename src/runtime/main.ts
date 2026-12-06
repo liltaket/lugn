@@ -69,6 +69,8 @@ import {
   type ComputerPlaybackMqttPort,
 } from '../adapters/computer-playback-mqtt.js';
 import { ComputerMqttAdapter } from '../adapters/computer-mqtt.js';
+import { PlexAdapter, type PlexSocketFactory } from '../adapters/plex.js';
+import { plexBaseUrlWarning, unknownPlexObservation } from '../core/plex.js';
 import { ComputerDisplayMqttAdapter } from '../adapters/computer-display-mqtt.js';
 import { HomeAssistantPowerSensorAdapter } from '../adapters/home-assistant-power-sensor.js';
 import {
@@ -145,6 +147,8 @@ export type LugnRuntimeDependencies = {
   createSensorSocket?: SensorSocketFactory;
   wiimTransport?: WiimTransport;
   wiimUpnpSubscriber?: WiimUpnpSubscriber;
+  plexFetch?: typeof fetch;
+  createPlexSocket?: PlexSocketFactory;
 };
 
 /** Upper bound on the post-connect state query, beyond its own fetch timeout. */
@@ -743,8 +747,9 @@ export async function startRuntime(
     ? new SteamCoverPaletteService()
     : undefined;
   // Fused multi-device context (docs/CONTEXT-FUSION.md). Absent or `off`
-  // creates nothing. `shadow` only publishes `state.context`; `active` also
-  // lets Dynamisk take its computer from the fused primary device.
+  // creates nothing. `shadow` publishes `state.context` (read for `inRoom` by the
+  // optional Plex film look only); `active` also lets Dynamisk take its computer
+  // from the fused primary device.
   const contextFusion =
     config.contextFusion && config.contextFusion.mode !== 'off'
       ? new ContextFusionService({
@@ -755,6 +760,15 @@ export async function startRuntime(
           onError: (message) => console.warn(`[lugn] ${message}`),
         })
       : undefined;
+  // The Plex film look needs Plex and the fused estimate (`shadow` or
+  // `active`); without them it is inert.
+  if (
+    config.dynamicLighting?.plexFilm.enabled &&
+    (!config.plex || !contextFusion)
+  )
+    console.warn(
+      '[lugn] dynamicLighting.plexFilm is enabled but needs a plex section and contextFusion.mode "shadow" or "active"; it stays inert',
+    );
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
       ? new DynamicLightingController({
@@ -763,9 +777,12 @@ export async function startRuntime(
           config: config.dynamicLighting,
           palette: artworkPalette,
           ...(gameCoverPalette ? { gameCover: gameCoverPalette } : {}),
+          // Only `active` fusion lets the primary device choose the computer;
+          // the film look reads the estimate in `shadow` too and steers nothing else.
           ...(contextFusion && config.contextFusion?.mode === 'active'
             ? { context: contextFusion }
             : {}),
+          ...(contextFusion ? { filmContext: contextFusion } : {}),
           idleBlockers: (id) => {
             const snapshot = displayAdapters.get(id)?.getSnapshot();
             if (!snapshot?.fresh) return null;
@@ -996,6 +1013,33 @@ export async function startRuntime(
   let sensorAdapter: Stl27lMqttPresenceAdapter | undefined;
   const computerAdapters: ComputerMqttAdapter[] = [];
   const computerStatsAdapters: ComputerStatsMqttAdapter[] = [];
+  let plexAdapter: PlexAdapter | undefined;
+  if (config.plex) {
+    const { token, tokenEnv } = config.plex;
+    if (token === undefined) {
+      // Optional context must never keep the room controller from starting.
+      console.warn(
+        `[lugn] Plex observation is off: environment variable ${tokenEnv} is not set`,
+      );
+      engine.acceptPlexObservation(unknownPlexObservation('disabled'));
+    } else {
+      const warning = plexBaseUrlWarning(config.plex.baseUrl);
+      if (warning !== null) console.warn(`[lugn] Plex: ${warning}`);
+      plexAdapter = new PlexAdapter({
+        config: config.plex,
+        token,
+        ...(dependencies.plexFetch === undefined
+          ? {}
+          : { transport: dependencies.plexFetch }),
+        ...(dependencies.createPlexSocket === undefined
+          ? {}
+          : { createSocket: dependencies.createPlexSocket }),
+        onObservation: (observation) =>
+          engine.acceptPlexObservation(observation),
+        log: (message) => console.info(`[lugn] ${message}`),
+      });
+    }
+  }
   let unsubscribeMqttStatus: (() => void) | undefined;
   let assistantEntities: AssistantEntitiesMqttAdapter | undefined;
   let unsubscribeAssistantEntities: (() => void) | undefined;
@@ -1413,6 +1457,7 @@ export async function startRuntime(
   try {
     sensorAdapter?.start();
     for (const adapter of computerAdapters) adapter.start();
+    plexAdapter?.start();
     for (const adapter of computerStatsAdapters) adapter.start();
     if (homeAssistantWeather && config.homeAssistant.weather) {
       const weatherConfig = config.homeAssistant.weather;
@@ -1494,6 +1539,7 @@ export async function startRuntime(
     for (const sensor of powerSensors.values()) sensor.dispose();
     for (const adapter of computerAdapters) adapter.stop();
     for (const adapter of computerStatsAdapters) adapter.stop();
+    plexAdapter?.stop();
     if (weatherTimer) clearInterval(weatherTimer);
     unsubscribeAssistantEntities?.();
     await assistantEntities?.stop();
@@ -1548,6 +1594,7 @@ export async function startRuntime(
       for (const sensor of powerSensors.values()) sensor.dispose();
       for (const adapter of computerAdapters) adapter.stop();
       for (const adapter of computerStatsAdapters) adapter.stop();
+      plexAdapter?.stop();
       if (weatherTimer) clearInterval(weatherTimer);
       unsubscribeAssistantEntities?.();
       await assistantEntities?.stop();
