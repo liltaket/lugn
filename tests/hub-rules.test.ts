@@ -932,6 +932,7 @@ describe('film, air and the switches', () => {
       airPpm,
       film: true,
       away: true,
+      musicLight: true,
     }));
     const tags = (time: string, observedAt: string) =>
       engine.evaluate(bed, roomState({}), at(time), {
@@ -959,7 +960,7 @@ describe('film, air and the switches', () => {
         },
       ]),
       undefined,
-      () => ({ airPpm: 1000, film: on, away: true }),
+      () => ({ airPpm: 1000, film: on, away: true, musicLight: true }),
     );
     expect(engine.evaluate(bed, computer(film), at('20:00')).dim).toBe(0.55);
     on = false;

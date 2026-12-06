@@ -46,6 +46,8 @@ import {
   type GoveeControlClient,
 } from '../adapters/govee-preset-lighting.js';
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
+import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
 import { HomeAssistantSwitchAdapter } from '../adapters/home-assistant-switch.js';
 import {
@@ -773,6 +775,36 @@ export async function startRuntime(
           onDecision: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
+  // The monitor bar's rear: artwork light while music plays, and a gentle
+  // gradient around an automatic accent colour (native firmware only).
+  const lamp15 = homeAssistantLighting.lamp15;
+  const rearArtwork =
+    config.lamp15?.music.enabled && artwork
+      ? new ArtworkLightService(
+          artwork,
+          (target) => isMusicObservationTrusted(target),
+          (_key, light) =>
+            console.info(
+              `[lugn] rear light artwork: ${light ? light.evidence : 'no usable colours'}`,
+            ),
+        )
+      : undefined;
+  const rearLight =
+    config.lamp15 && lamp15
+      ? new Lamp15RearLightController({
+          clock: systemClock,
+          engine,
+          output: lamp15,
+          ...(rearArtwork ? { music: rearArtwork } : {}),
+          config: {
+            rearTarget: config.lamp15.rear.target,
+            rearTransitionMs: config.lamp15.rear.transitionMs,
+            multiColour: config.lamp15.rear.multiColour,
+            music: config.lamp15.music,
+          },
+          onDecision: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
   const cameraStore = config.cameraDashboard
     ? new CameraSettingsStore(
         `${lightingIntentPath}.cameras.json`,
@@ -1260,9 +1292,12 @@ export async function startRuntime(
     saved: await hubSettingsStore.load(),
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
+    musicLight: rearArtwork !== undefined,
+    onOwnChange: (settings) => rearLight?.setMusicEnabled(settings.musicLight),
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
   });
+  rearLight?.setMusicEnabled(hubSettings.own().musicLight);
   const covers = new SpotifyCovers();
   const displayServer = config.display
     ? new LugnDisplayServer({
@@ -1467,6 +1502,8 @@ export async function startRuntime(
     computerIntelligence.dispose();
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
+    rearLight?.dispose();
+    rearArtwork?.dispose();
     artworkPalette?.dispose();
     gameCoverPalette?.dispose();
     cameraMedia?.dispose();
@@ -1519,6 +1556,8 @@ export async function startRuntime(
       computerIntelligence.dispose();
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
+      rearLight?.dispose();
+      rearArtwork?.dispose();
       artworkPalette?.dispose();
       gameCoverPalette?.dispose();
       cameraMedia?.dispose();

@@ -26,6 +26,10 @@ export type HubSettingsDependencies = {
   saved?: HubSettings | undefined;
   save: (settings: HubSettings) => Promise<HubSettings>;
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
+  /** Offered only when the monitor bar's rear light has a music mode. */
+  musicLight?: boolean;
+  /** Told after every change to Lugn's own settings. */
+  onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
   camera?: {
     snapshot(): CameraSettingsDocument;
@@ -107,6 +111,7 @@ export class HubSettingsService {
     this.settings = await this.options.save(
       HubSettingsSchema.parse({ ...this.settings, ...change }),
     );
+    this.options.onOwnChange?.({ ...this.settings });
   }
 
   private entries(): Entry[] {
@@ -205,6 +210,16 @@ export class HubSettingsService {
             now.generation,
           );
         },
+      });
+    if (this.options.musicLight)
+      entries.push({
+        item: {
+          id: 'musicLight',
+          label: 'Bakljuset följer musiken',
+          kind: 'toggle',
+          value: this.settings.musicLight,
+        },
+        apply: (value) => this.saveOwn({ musicLight: value as boolean }),
       });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],

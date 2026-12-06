@@ -200,10 +200,48 @@ Optional settings and defaults:
   `profile` (`name`, `dither`, `dither_floor`, `dither_max`, `rise_ms`,
   `fall_ms`, `tick_hz`), `calib`, `front` and `back` parameters. The lamp keeps
   them in RAM only.
+- `music`: see below.
 
 State comes from the status reply (target values, so a fade reads as its end
 point). Values Lugn sent read back exactly; a clamped colour temperature reads
 back as the one requested. A change made by another client on the LAN shows up within one poll as an external change.
+
+#### Rear light: music and accent gradients
+
+While music plays in the room, the rear shows the artwork of the current
+track as a calm, moving light, streamed as DRGB16 (linear 16-bit) frames at
+`music.fps` (25) with a 2 s timeout, so a stopped Lugn leaves the lamp on its
+solid colour within 2 s. The artwork is read in OKLab: near-black, near-white
+and grey pixels do not vote; up to five distinct colours keep their
+left-to-right place in the cover and a share of the bar by the square root of
+their area. The cover's character picks the motion:
+
+| Cover                                 | Look                                                                  |
+| ------------------------------------- | --------------------------------------------------------------------- |
+| Monochrome or grey                    | warm (or slightly tinted) glow, breathing 7 % over 14 s               |
+| One colour                            | three nearby hues, slowly drifting                                    |
+| Duotone                               | two poles breathing against each other, soft moving boundary          |
+| Vivid or high contrast (neon on dark) | gradient with two soft glints crossing in 26-34 s and a faint shimmer |
+| Soft, pastel or many colours          | slowly drifting gradient (23 s and 37 s periods)                      |
+
+Nothing follows the beat; the largest change between frames is under 2 % of
+full light. Tracks cross-fade over 2.5 s; a pause settles to a still gradient
+at `music.pausedLevel` (0.45) of the light; a gap shorter than 8 s keeps the
+look; when the music stops the rear fades back to its solid colour and the
+stream ends. The light follows the rear's own Lugn brightness
+(`music.brightness`, 1), so scenes and night dimming apply.
+
+Music mode only runs while Lugn has the rear on, the native firmware answers
+and no other sender streams (a screen ambilight that already streams keeps
+the lamp). It steps aside while the room is
+confirmed empty, during `music.excludeScenes`, when the rear's colour was set
+by hand, and when switched off: `music.enabled` (true) in the configuration,
+or the Hub setting "Bakljuset följer musiken". Turning the rear off ends
+Lugn's stream with the fade at once. `music.speed` (1) and `music.intensity`
+(0.7) scale the motion.
+
+The accent gradient (`rear.multiColour`) uses the same stream as a still look,
+refreshed twice a second.
 
 The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
