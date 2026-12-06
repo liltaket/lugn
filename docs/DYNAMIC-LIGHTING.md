@@ -55,18 +55,19 @@ lamp you never want these modes to touch.
 
 Optional tuning (defaults shown):
 
-| Key                   | Default  | Meaning                                                                                                       |
-| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.                                                          |
-| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).                                                         |
-| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                                       |
-| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                          |
-| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                                |
-| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                            |
-| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                             |
-| `dayCurve`            | on       | Dimmer and slightly warmer towards night and in the early morning; see [Time of day](#time-of-day).           |
-| `viewing`             | on       | How long the room stays dark in each context; see [Staying dark](#staying-dark-context-dependent-hysteresis). |
-| `glide`               | on       | Lamps fade between looks instead of jumping; see [Smooth transitions](#smooth-transitions).                   |
+| Key                   | Default  | Meaning                                                                                                         |
+| --------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.                                                            |
+| `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).                                                           |
+| `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                                         |
+| `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                            |
+| `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                                  |
+| `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                              |
+| `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                               |
+| `gameColors`          | `{}`     | Fixed accent colour per window class for games without a Steam cover, e.g. `{"velocidrone.x86_64": "#ffa600"}`. |
+| `dayCurve`            | on       | Dimmer and slightly warmer towards night and in the early morning; see [Time of day](#time-of-day).             |
+| `viewing`             | on       | How long the room stays dark in each context; see [Staying dark](#staying-dark-context-dependent-hysteresis).   |
+| `glide`               | on       | Lamps fade between looks instead of jumping; see [Smooth transitions](#smooth-transitions).                     |
 
 Every target must also be a mapped light in `homeAssistant.entities`, and
 `computerDeviceId` must be listed in `mqtt.computers`.
@@ -278,6 +279,8 @@ protocols changed.
 
 ## Game covers in Dynamisk
 
+Each decision is logged once, with the inputs behind it, for example `cinema — fullscreen_media (...) [stays: paused — ...] {video, full screen, front watch paused}`: the activity, whether the front window is full screen, what is in front and, for tiled media windows, how much of the screen they fill.
+
 While a Steam game is the focused window, the accent lamps take the colours of
 its cover, the same way they follow album art, and the room keeps the
 situation's own dimming. A full-screen game is `cinema`: main, desk and front
@@ -290,7 +293,7 @@ the cover colours at the desk level.
   GTA V Enhanced, which carry the Steam id), `*.x86_64` (native Unity and Unreal
   builds such as Velocidrone), `*.exe` (Wine and Proton) and `gamescope`. Every
   such game gets the same situations: `cinema` full screen, `desk` in a window.
-  A cover needs a Steam id, so games without one (Velocidrone) have no cover: the accent lamps follow the music if any plays,
+  A cover needs a Steam id, so games without one (Velocidrone) take the fixed colour from `gameColors` for their window class if there is one, and otherwise have no cover: the accent lamps follow the music if any plays,
   otherwise they keep the plain dim warm white (also while a cover is loading
   or unavailable).
 - Lugn fetches the cover once per game from Steam's public CDN

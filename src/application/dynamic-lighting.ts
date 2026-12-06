@@ -212,7 +212,11 @@ export class DynamicLightingController {
       kind === 'adaptive'
         ? this.gameWithGrace(
             computer?.activity === 'gaming'
-              ? (computer.steamAppId ?? null)
+              ? (computer.steamAppId ??
+                  (computer.gameClass &&
+                  this.fixedGameColour(computer.gameClass)
+                    ? `class:${computer.gameClass}`
+                    : null))
               : null,
             clock.monotonicNow(),
           )
@@ -299,7 +303,7 @@ export class DynamicLightingController {
           }
         : {}),
     };
-    this.log(kind, plan, hold);
+    this.log(kind, plan, hold, inputs.computer);
     await this.apply(plan, sceneId!, state.lighting.sceneRevision);
     this.urgent = false;
   }
@@ -355,9 +359,13 @@ export class DynamicLightingController {
    */
   private gameWithGrace(appId: string | null, now: number): readonly Rgb[] {
     const source = this.options.gameCover;
-    if (!source || !this.options.config.gameCovers) return [];
+    if (!this.options.config.gameCovers) return [];
     if (appId) {
-      const palette = source.current(appId);
+      // `class:<window class>` is a game without a Steam cover that has a fixed colour.
+      const fixed = appId.startsWith('class:')
+        ? this.fixedGameColour(appId.slice(6))
+        : null;
+      const palette = fixed ? [fixed] : (source?.current(appId) ?? []);
       if (palette.length > 0) {
         this.lastGame = { appId, palette, lostAt: null };
         return palette;
@@ -375,6 +383,18 @@ export class DynamicLightingController {
     }
     this.lastGame = null;
     return [];
+  }
+
+  private fixedGameColour(gameClass: string): Rgb | null {
+    const hex = Object.entries(this.options.config.gameColors).find(
+      ([name]) => name.toLowerCase() === gameClass,
+    )?.[1];
+    if (!hex) return null;
+    return [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ];
   }
 
   private async apply(
@@ -647,6 +667,11 @@ export class DynamicLightingController {
               observation.observed.activeApplication?.resourceClass,
             )
           : null,
+      gameClass:
+        activity === 'gaming'
+          ? (observation.observed.activeApplication?.resourceClass?.toLowerCase() ??
+            null)
+          : null,
       idleForMs:
         this.idleSince === null ? null : clock.monotonicNow() - this.idleSince,
       ...(context ? { front: context.front, coverage: context.coverage } : {}),
@@ -708,16 +733,38 @@ export class DynamicLightingController {
     };
   }
 
-  private log(kind: string, plan: DynamicPlan, hold: ViewingHold | null): void {
+  private log(
+    kind: string,
+    plan: DynamicPlan,
+    hold: ViewingHold | null,
+    computer: DynamicComputerInput | null = null,
+  ): void {
     const staying =
       hold && hold.remainingMs > 0
         ? ` [stays: ${hold.reason} — ${hold.evidence}]`
         : '';
-    const line = `dynamic lighting (${kind}): ${plan.situation} — ${plan.reason} (${plan.evidence.join('; ')})${staying}`;
+    const line = `dynamic lighting (${kind}): ${plan.situation} — ${plan.reason} (${plan.evidence.join('; ')})${staying}${describeInputs(computer)}`;
     if (line === this.lastLogged) return;
     this.lastLogged = line;
     this.options.onDecision?.(line);
   }
+}
+
+/** The inputs behind a decision, without timers, so a line changes only when they do. */
+function describeInputs(computer: DynamicComputerInput | null): string {
+  if (!computer) return '';
+  const front = computer.front;
+  const where = !front
+    ? 'front unknown'
+    : front.kind === 'video_page'
+      ? `front ${front.page ?? 'video site'}${front.media ? ` ${front.media.state}` : ''}`
+      : front.kind === 'other_page'
+        ? `front ${front.category} page`
+        : 'front other app';
+  const tiled = computer.coverage?.evidence.length
+    ? `, ${computer.coverage.windows} media windows ${computer.coverage.percent} %`
+    : '';
+  return ` {${computer.activity}, ${computer.fullscreen === true ? 'full screen' : 'windowed'}, ${where}${tiled}}`;
 }
 
 function exactlySame(

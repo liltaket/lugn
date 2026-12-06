@@ -85,6 +85,7 @@ async function fixture(
     /** The earlier tests check immediate application; fades are tested apart. */
     glide?: Record<string, unknown> | false;
     viewing?: Record<string, unknown>;
+    gameColors?: Record<string, string>;
   } = {},
 ) {
   const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T11:00:00Z'));
@@ -127,6 +128,7 @@ async function fixture(
       minChangeIntervalMs: 1000,
       glide: over.glide ? over.glide : { enabled: false },
       ...(over.viewing ? { viewing: over.viewing } : {}),
+      ...(over.gameColors ? { gameColors: over.gameColors } : {}),
     }),
     idleBlockers: () => ({ blockers: listed.blockers, ignored: [] }),
     onDecision: (message) => decisions.push(message),
@@ -675,6 +677,36 @@ describe('dynamic lighting controller', () => {
         expect(f.controller.snapshot().evidence).toContain(
           'Accent lamps carry the colours of the game cover',
         );
+      });
+
+      it('uses the fixed colour of a game without a Steam cover', async () => {
+        const f = await fixture({
+          gameColors: { 'Velocidrone.x86_64': '#ffa600' },
+        });
+        f.computer('gaming', {
+          activeApplication: { id: '', resourceClass: 'velocidrone.x86_64' },
+          fullscreen: true,
+        });
+        await f.engine.activateScene('scene.adaptive', user);
+        await f.advance(5000);
+        expect(f.desired('lighting.strip')).toMatchObject({
+          power: true,
+          brightness: 6,
+          rgb: [255, 166, 0],
+        });
+        expect(f.controller.snapshot().evidence).toContain(
+          'Accent lamps carry the colours of the game cover',
+        );
+        expect(f.decisions.at(-1)).toContain(
+          '{gaming, full screen, front unknown}',
+        );
+        // A game that has no colour keeps the plain dim light.
+        f.computer('gaming', {
+          activeApplication: { id: '', resourceClass: 'other.x86_64' },
+          fullscreen: true,
+        });
+        await f.advance(70_000);
+        expect(f.desired('lighting.strip').rgb).toBeUndefined();
       });
 
       it('lets the game cover win over background music', async () => {

@@ -155,6 +155,17 @@ export const DynamicLightingConfigSchema = z
      * Lugn fetches the public cover image from Steam's CDN, once per game.
      */
     gameCovers: z.boolean().default(true),
+    /**
+     * A fixed accent colour for games that have no Steam cover, by window class
+     * (case-insensitive), for example `{ "velocidrone.x86_64": "#ffa600" }`.
+     * Used only when `gameCovers` is on and the game has no Steam id.
+     */
+    gameColors: z
+      .record(
+        z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+        z.string().regex(/^#[0-9a-fA-F]{6}$/),
+      )
+      .default({}),
     dayCurve: DynamicDayCurveSchema.prefault({}),
     /** How long the room stays dark in each context; see docs/DYNAMIC-LIGHTING.md. */
     viewing: DynamicViewingConfigSchema.prefault({}),
@@ -196,6 +207,8 @@ export type DynamicComputerInput = {
   idleForMs: number | null;
   /** Steam app id of the focused game window, when the agent reports one. */
   steamAppId?: string | null;
+  /** Window class of the focused game (lower case), for games without a Steam id. */
+  gameClass?: string | null;
   /** What is in front of the person, when the browser feed or window list says. */
   front?: DynamicFront | null;
   /** Game and video windows sharing the screen, when the window list is known. */
