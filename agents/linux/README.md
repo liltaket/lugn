@@ -168,9 +168,10 @@ Disabled by default. `device_enabled = true` adds `observations.device` to the s
 It comes from the compositor's input-only idle notification (`ext-idle-notify` v2, so on
 Wayland compositors that support it, such as KWin), which ignores idle inhibitors like a
 video player. The age is `null` until there has been no input for
-`display_input_idle_secs` (default 120 s) and exact after that; the idle flag
-(`idle_secs`) still works as before. Lugn uses it to know sooner that you are sitting
-still, for example before starting a film look. Every other device field stays `null`.
+`device_input_idle_secs` (default 5 s) and exact after that; the idle flag
+(`idle_secs`) and display control's `display_input_idle_secs` keep their own timers.
+Lugn uses it to know quickly that you are sitting still, for example before
+starting a film look. Every other device field stays `null`.
 
 ## Optional display sleep and wake
 

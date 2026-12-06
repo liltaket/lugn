@@ -141,5 +141,5 @@ required inside the object and nullable; `null` is unknown, never false. A
 publisher that does not know any of this omits the whole object. Old consumers
 ignore it. The macOS agent publishes all of it. The Linux agent publishes only
 `platform: "linux"` and `input_idle_ms`, and only when `device_enabled = true`: the age is
-known once the input-only idle notification (`display_input_idle_secs`) has fired and
+known once the input-only idle notification (`device_input_idle_secs`) has fired and
 is `null` before that, so a consumer falls back to the ordinary idle flag.

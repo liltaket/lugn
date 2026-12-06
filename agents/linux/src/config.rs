@@ -35,10 +35,13 @@ pub struct Config {
     pub display_input_idle_secs: u32,
     /// Describe the machine in the state (`observations.device`): for now the
     /// age of the last keyboard or pointer input, once there has been none for
-    /// `display_input_idle_secs`. Uses the same input-only idle notification as
-    /// display control. Off by default.
+    /// `device_input_idle_secs`. Off by default.
     #[serde(default)]
     pub device_enabled: bool,
+    /// Quiet time after which the device block reports the input age. Separate
+    /// from `display_input_idle_secs`, which guards the screen and waits longer.
+    #[serde(default = "device_input_idle")]
+    pub device_input_idle_secs: u32,
     #[serde(default = "yes")]
     pub optical_switch_enabled: bool,
     /// Unset: the agent looks for a WiiM on the LAN.
@@ -84,6 +87,9 @@ fn idle() -> u32 {
 }
 fn display_input_idle() -> u32 {
     120
+}
+fn device_input_idle() -> u32 {
+    5
 }
 fn yes() -> bool {
     true
@@ -144,6 +150,10 @@ impl Config {
         ensure!(
             (10..=3600).contains(&self.display_input_idle_secs),
             "display_input_idle_secs must be 10–3600"
+        );
+        ensure!(
+            (2..=3600).contains(&self.device_input_idle_secs),
+            "device_input_idle_secs must be 2–3600"
         );
         ensure!(
             crate::optical::MIN_AUDIBLE_MS.contains(&self.optical_min_audible_ms),
@@ -216,6 +226,10 @@ mod tests {
         assert!(!c.device_enabled);
         c.device_enabled = true;
         assert!(c.validate().is_ok());
+        assert_eq!(c.device_input_idle_secs, 5);
+        assert_eq!(c.display_input_idle_secs, 120);
+        c.device_input_idle_secs = 1;
+        assert!(c.validate().is_err());
     }
     #[test]
     fn display_control_is_opt_in_and_requires_credentials() {

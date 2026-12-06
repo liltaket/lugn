@@ -31,13 +31,15 @@ async fn main() -> Result<()> {
     if config.display_control_enabled {
         blockers::spawn(blockers_tx);
     }
-    let mut input_events = input_idle.clone();
-    idle::spawn(
-        tx.clone(),
-        config.idle_secs,
-        (config.display_control_enabled || config.device_enabled)
-            .then_some((input_idle_tx, config.display_input_idle_secs)),
-    );
+    let (device_idle_tx, mut input_events) = watch::channel(idle::InputIdle::default());
+    let mut input_channels = Vec::new();
+    if config.display_control_enabled {
+        input_channels.push((input_idle_tx, config.display_input_idle_secs));
+    }
+    if config.device_enabled {
+        input_channels.push((device_idle_tx, config.device_input_idle_secs));
+    }
+    idle::spawn(tx.clone(), config.idle_secs, input_channels);
     if config.device_enabled {
         // A change of the input-only idle verdict is itself a state change.
         let events = tx.clone();

@@ -85,6 +85,7 @@ async function fixture(
     /** The earlier tests check immediate application; fades are tested apart. */
     glide?: Record<string, unknown> | false;
     viewing?: Record<string, unknown>;
+    fullscreenStill?: Record<string, unknown>;
   } = {},
 ) {
   const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T11:00:00Z'));
@@ -127,6 +128,9 @@ async function fixture(
       minChangeIntervalMs: 1000,
       glide: over.glide ? over.glide : { enabled: false },
       ...(over.viewing ? { viewing: over.viewing } : {}),
+      ...(over.fullscreenStill
+        ? { fullscreenStill: over.fullscreenStill }
+        : {}),
     }),
     idleBlockers: () => ({ blockers: listed.blockers, ignored: [] }),
     onDecision: (message) => decisions.push(message),
@@ -1207,5 +1211,116 @@ describe('dynamic lighting controller glides', () => {
     );
     // A fade of 4 s in steps of at least 0.4 s: about a dozen commands, not dozens.
     expect(sent.length).toBeLessThanOrEqual(14);
+  });
+});
+
+describe('full screen left alone', () => {
+  const SEC = 1000;
+  const user = { type: 'user', id: 'test' } as const;
+  const device = (inputIdleMs: number | null) => ({
+    platform: 'linux' as const,
+    form: null,
+    displayAwake: null,
+    lidClosed: null,
+    externalDisplays: null,
+    powerSource: null,
+    batteryPercent: null,
+    batteryCharging: null,
+    inputIdleMs,
+    cameraInUse: null,
+    microphoneInUse: null,
+    atHome: null,
+  });
+  const player = { id: 'tv.plex.PlexHTPC', resourceClass: 'tv.plex.PlexHTPC' };
+  const watch = (
+    inputIdleMs: number | null,
+    over: Record<string, unknown> = {},
+  ) => ({
+    fullscreen: true,
+    activeApplication: player,
+    device: device(inputIdleMs),
+    ...over,
+  });
+
+  async function atDesk(over: Parameters<typeof fixture>[0] = {}) {
+    const f = await fixture(over);
+    f.computer('desktop', watch(null, { fullscreen: false }));
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(10 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    return f;
+  }
+
+  it('is a cinema as soon as the quiet is long enough, with no settling on top', async () => {
+    const f = await atDesk();
+    f.computer('desktop', watch(null));
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    f.computer('desktop', watch(5 * SEC));
+    await flush();
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      reason: 'fullscreen_still',
+    });
+  });
+
+  it('waits out the rest of the quiet without another message', async () => {
+    const f = await atDesk({ fullscreenStill: { afterMs: 8 * SEC } });
+    f.computer('desktop', watch(5 * SEC));
+    await f.advance(2 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    await f.advance(2 * SEC);
+    expect(f.controller.snapshot().reason).toBe('fullscreen_still');
+  });
+
+  it('survives a touch of the mouse but not use without a pause', async () => {
+    const f = await atDesk();
+    f.computer('desktop', watch(5 * SEC));
+    await flush();
+    f.computer('desktop', watch(null));
+    await f.advance(20 * SEC);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    f.computer('desktop', watch(5 * SEC));
+    await f.advance(60 * SEC);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    f.computer('desktop', watch(null));
+    await f.advance(29 * SEC);
+    f.computer('desktop', watch(null));
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    // The release comes first, and then the ordinary settling.
+    await f.advance(2 * SEC);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('ends when the window leaves full screen', async () => {
+    const f = await atDesk();
+    f.computer('desktop', watch(5 * SEC));
+    await flush();
+    f.computer('desktop', watch(null, { fullscreen: false }));
+    await f.advance(10 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it.each([
+    ['a terminal', { id: 'org.kde.konsole', resourceClass: 'konsole' }],
+    ['an editor', { id: 'code', resourceClass: 'Code' }],
+  ])('leaves %s in full screen at the desk look', async (_name, app) => {
+    const f = await atDesk();
+    f.computer('desktop', watch(60 * SEC, { activeApplication: app }));
+    await f.advance(10 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('does nothing for an agent that does not report input, or when switched off', async () => {
+    const quiet = await atDesk();
+    quiet.computer('desktop', { fullscreen: true, activeApplication: player });
+    await quiet.advance(60 * SEC);
+    expect(quiet.controller.snapshot().situation).toBe('desk');
+
+    const off = await atDesk({ fullscreenStill: { enabled: false } });
+    off.computer('desktop', watch(60 * SEC));
+    await off.advance(10 * SEC);
+    expect(off.controller.snapshot().situation).toBe('desk');
   });
 });
