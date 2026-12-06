@@ -79,6 +79,10 @@ pub async fn run(
     let mut running: Option<Running> = None;
     let mut start_at: Option<tokio::time::Instant> = None;
     let mut form: Option<String> = None;
+    // The last home verdict survives passive periods: the network collector only
+    // reports a change, so a wake on an unchanged network would otherwise leave it
+    // unknown for good.
+    let mut home: Option<bool> = None;
 
     // Begin in Active: collectors first, then (after they settled) the publisher.
     platform.set_collecting(true);
@@ -115,6 +119,7 @@ pub async fn run(
             Work::Signal(Some(signal)) => match signal {
                 Signal::Network(network) => {
                     let at_home = rule.as_ref().map(|r| r.at_home(&network));
+                    home = at_home;
                     states_tx.send_modify(|o| {
                         o.apply(Event::AtHome(at_home));
                     });
@@ -155,6 +160,11 @@ pub async fn run(
         match change {
             Some(Mode::Active) => {
                 states_tx.send_replace(fresh(form.clone()));
+                if home.is_some() {
+                    states_tx.send_modify(|o| {
+                        o.apply(Event::AtHome(home));
+                    });
+                }
                 watching_tx.send_replace(true);
                 platform.set_collecting(true);
                 start_at = Some(tokio::time::Instant::now() + SETTLE);
@@ -239,6 +249,7 @@ mod tests {
         events: tokio::sync::mpsc::UnboundedSender<Event>,
         starts: Arc<AtomicUsize>,
         stops: Arc<AtomicUsize>,
+        homes: Arc<Mutex<Vec<Option<bool>>>>,
         done: oneshot::Sender<()>,
         task: JoinHandle<()>,
     }
@@ -249,8 +260,12 @@ mod tests {
         let idle_events = events.clone();
         let starts = Arc::new(AtomicUsize::new(0));
         let stops = Arc::new(AtomicUsize::new(0));
-        let (s, st) = (starts.clone(), stops.clone());
-        let spawn: Spawn = Box::new(move |_c, _states, _sampler, _session, stop| {
+        let homes = Arc::new(Mutex::new(Vec::new()));
+        let (s, st, hm) = (starts.clone(), stops.clone(), homes.clone());
+        let spawn: Spawn = Box::new(move |_c, states, _sampler, _session, stop| {
+            hm.lock()
+                .unwrap()
+                .push(states.borrow().device.as_ref().and_then(|d| d.at_home));
             s.fetch_add(1, Ordering::SeqCst);
             let st = st.clone();
             tokio::spawn(async move {
@@ -279,6 +294,7 @@ mod tests {
             events,
             starts,
             stops,
+            homes,
             done,
             task,
         }
@@ -315,6 +331,22 @@ mod tests {
         let _ = h.done.send(());
         h.task.await.unwrap();
         assert_eq!(h.stops.load(Ordering::SeqCst), 2);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn the_home_verdict_survives_a_passive_period() {
+        let h = harness(true);
+        h.signals.send(net("192.168.10.5")).unwrap();
+        settle().await;
+        // Sleep and wake on an unchanged network: no new network signal arrives.
+        h.signals
+            .send(Signal::WillSleep(crate::platform::SleepAck::new(|| {})))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.signals.send(Signal::Woke { user: true }).unwrap();
+        settle().await;
+        assert_eq!(*h.homes.lock().unwrap(), vec![Some(true), Some(true)]);
+        let _ = h.done.send(());
+        h.task.await.unwrap();
     }
     #[tokio::test(start_paused = true)]
     async fn offline_is_published_before_the_system_is_allowed_to_sleep() {
