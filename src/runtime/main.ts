@@ -69,7 +69,7 @@ import {
 } from '../adapters/computer-playback-mqtt.js';
 import { ComputerMqttAdapter } from '../adapters/computer-mqtt.js';
 import { PlexAdapter, type PlexSocketFactory } from '../adapters/plex.js';
-import { unknownPlexObservation } from '../core/plex.js';
+import { plexBaseUrlWarning, unknownPlexObservation } from '../core/plex.js';
 import { ComputerDisplayMqttAdapter } from '../adapters/computer-display-mqtt.js';
 import { HomeAssistantPowerSensorAdapter } from '../adapters/home-assistant-power-sensor.js';
 import {
@@ -993,6 +993,8 @@ export async function startRuntime(
       );
       engine.acceptPlexObservation(unknownPlexObservation('disabled'));
     } else {
+      const warning = plexBaseUrlWarning(config.plex.baseUrl);
+      if (warning !== null) console.warn(`[lugn] Plex: ${warning}`);
       plexAdapter = new PlexAdapter({
         config: config.plex,
         token,

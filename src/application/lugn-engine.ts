@@ -1737,7 +1737,11 @@ export class LugnEngine {
 
   /** Plex playback is read-only context: nothing else reacts to it here. */
   acceptPlexObservation(observation: PlexObservation): void {
-    this.state.plex = structuredClone(PlexObservationSchema.parse(observation));
+    // A reading that cannot be validated is unknown, not the previous state.
+    const parsed = PlexObservationSchema.safeParse(observation);
+    this.state.plex = parsed.success
+      ? structuredClone(parsed.data)
+      : unknownPlexObservation('malformed');
     this.publish(['plex']);
   }
 

@@ -1,6 +1,7 @@
 import {
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -8,7 +9,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import * as fsPromises from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PlexLinkError,
   parseEnvFile,
@@ -18,6 +20,11 @@ import {
   writeTokenEnvFile,
 } from '../src/runtime/plex-link.js';
 import { TOKEN } from './plex-fixtures.js';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof fsPromises>();
+  return { ...actual, rename: vi.fn(actual.rename) };
+});
 
 const directories: string[] = [];
 afterEach(() => {
@@ -174,6 +181,18 @@ describe('token env file', () => {
       'symbolic link',
     );
     expect(readFileSync(target, 'utf8')).toBe('SAFE=1\n');
+  });
+
+  it('removes its temporary file when the final rename fails', async () => {
+    const directory = tmp();
+    const path = join(directory, 'plex.env');
+    writeFileSync(path, 'SAFE=1\n');
+    vi.mocked(fsPromises.rename).mockRejectedValueOnce(new Error('EXDEV'));
+    await expect(writeTokenEnvFile(path, 'PLEX_TOKEN', TOKEN)).rejects.toThrow(
+      'Could not write the env file',
+    );
+    expect(readdirSync(directory)).toEqual(['plex.env']);
+    expect(readFileSync(path, 'utf8')).toBe('SAFE=1\n');
   });
 
   it('refuses a bad name or token', async () => {

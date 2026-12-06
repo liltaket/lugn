@@ -85,14 +85,29 @@ describe('Plex room state', () => {
     engine.acceptPlexObservation(input);
     input.sessions[0]!.title = 'mutated';
     expect(engine.state.plex.sessions[0]!.title).toBe('Example Title');
-    const revision = engine.state.revision;
-    expect(() =>
-      engine.acceptPlexObservation({
-        ...observation,
-        availability: 'maybe',
-      } as unknown as PlexObservation),
-    ).toThrow();
-    expect(engine.state.revision).toBe(revision);
+    engine.dispose();
+  });
+
+  it('publishes a malformed reading instead of keeping the old one', () => {
+    const engine = new LugnEngine(new FakeClock(1_000), { scenes: [] });
+    engine.acceptPlexObservation(observation);
+    expect(engine.state.plex.reason).toBe('live');
+    const received: StateUpdate[] = [];
+    engine.stream.subscribe((update) => received.push(update));
+    const bad = structuredClone(observation);
+    bad.sessions[0]!.viewOffsetMs = 1e20;
+    expect(() => engine.acceptPlexObservation(bad)).not.toThrow();
+    expect(engine.state.plex).toEqual(unknownPlexObservation('malformed'));
+    expect(received).toHaveLength(1);
+    expect(received[0]!.patch).toEqual({
+      plex: unknownPlexObservation('malformed'),
+    });
+    engine.acceptPlexObservation({
+      ...observation,
+      availability: 'maybe',
+    } as unknown as PlexObservation);
+    expect(engine.state.plex.reason).toBe('malformed');
+    expect(engine.state.plex.sessions).toEqual([]);
     engine.dispose();
   });
 

@@ -1,6 +1,7 @@
 import { WebSocket as WsWebSocket, type RawData } from 'ws';
 import { systemClock, type Clock, type TimerHandle } from '../core/clock.js';
 import {
+  PLEX_MAX_SESSIONS,
   parsePlexNotifications,
   parsePlexSessions,
   resolveAttribution,
@@ -24,6 +25,8 @@ const POLL_QUIET_MS = 60_000;
 const QUIET_AFTER_MS = 10 * 60_000;
 const BACKOFF_START_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
+/** A socket that lived this long was healthy: its next loss starts over at 1 s. */
+const STABLE_CONNECTION_MS = 30_000;
 const PING_INTERVAL_MS = 30_000;
 const PONG_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -93,7 +96,11 @@ export type PlexAdapterOptions = {
   config: Pick<
     PlexConfig,
     'baseUrl' | 'maxAgeMs' | 'users' | 'devices' | 'ignoreMediaTypes'
-  > & { clientIdentifier: string };
+  > & {
+    clientIdentifier: string;
+    /** Keep titles and names of sessions that are not Lugn's own; default off. */
+    publishOtherDetails?: boolean;
+  };
   /** The credential itself, from the environment; never logged or put in a URL. */
   token: string;
   transport?: typeof fetch;
@@ -113,6 +120,8 @@ type Connection = {
   id: number;
   socket: PlexSocket | undefined;
   open: boolean;
+  /** Monotonic time the socket opened. */
+  openedMono: number | null;
   /** The list was read on this connection: notifications keep it current. */
   reconciled: boolean;
 };
@@ -384,21 +393,25 @@ export class PlexAdapter implements PlexPlaybackSource {
             : 0);
     const steady =
       unchanged && Math.abs(raw.viewOffsetMs - expected) <= SEEK_TOLERANCE_MS;
+    const attribution = resolveAttribution(raw.user, this.config.users);
+    const detailed =
+      attribution === 'own' || this.config.publishOtherDetails === true;
     return {
       sessionKey: raw.sessionKey,
       state: raw.state,
       mediaType: raw.mediaType,
-      title: raw.title,
-      grandparentTitle: raw.grandparentTitle,
+      title: detailed ? raw.title : null,
+      grandparentTitle: detailed ? raw.grandparentTitle : null,
       viewOffsetMs: steady ? previous.viewOffsetMs : raw.viewOffsetMs,
       positionObservedAt: steady ? previous.positionObservedAt : now,
       durationMs: raw.durationMs,
       startedAt: previous?.startedAt ?? now,
       stateChangedAt: unchanged ? previous.stateChangedAt : now,
       stopReason: null,
-      player: raw.player,
-      user: raw.user,
-      attribution: resolveAttribution(raw.user, this.config.users),
+      // Who and where is kept for attribution and placement; names are not.
+      player: detailed ? raw.player : { ...raw.player, name: '' },
+      user: detailed ? raw.user : { ...raw.user, name: '' },
+      attribution,
       placement: resolvePlacement(raw.player, this.config.devices),
     };
   }
@@ -428,16 +441,18 @@ export class PlexAdapter implements PlexPlaybackSource {
 
   private afterRead(connection: Connection | undefined, ok: boolean): void {
     if (!this.running) return;
+    const current =
+      connection !== undefined &&
+      connection === this.connection &&
+      connection.open;
     if (ok) {
       this.armFreshness();
-      if (
-        connection !== undefined &&
-        connection === this.connection &&
-        connection.open
-      ) {
-        connection.reconciled = true;
-        this.backoffMs = BACKOFF_START_MS;
-      }
+      // A good read does not prove the socket stable: backoff resets on a pong
+      // or after the connection has stayed up (see `socketDown`).
+      if (current) connection.reconciled = true;
+    } else if (current) {
+      // Notifications cannot keep a list current that cannot be read: poll.
+      connection.reconciled = false;
     }
     this.reschedule();
   }
@@ -504,6 +519,7 @@ export class PlexAdapter implements PlexPlaybackSource {
       id: ++this.connectionSeq,
       socket: undefined,
       open: false,
+      openedMono: null,
       reconciled: false,
     };
     this.connection = connection;
@@ -520,6 +536,7 @@ export class PlexAdapter implements PlexPlaybackSource {
           onOpen: () => {
             if (!live()) return;
             connection.open = true;
+            connection.openedMono = this.clock.monotonicNow();
             this.firstSocketPending = false;
             this.log('websocket connected');
             this.armPing();
@@ -530,6 +547,7 @@ export class PlexAdapter implements PlexPlaybackSource {
           },
           onPong: () => {
             if (!live()) return;
+            this.backoffMs = BACKOFF_START_MS;
             this.heard(connection);
           },
           onClose: (code) => {
@@ -550,6 +568,12 @@ export class PlexAdapter implements PlexPlaybackSource {
     const wasOpen = connection.open;
     this.firstSocketPending = false;
     if (wasOpen) this.interrupted = true;
+    if (
+      wasOpen &&
+      connection.openedMono !== null &&
+      this.clock.monotonicNow() - connection.openedMono >= STABLE_CONNECTION_MS
+    )
+      this.backoffMs = BACKOFF_START_MS;
     this.dropConnection();
     if (!this.running) return;
     this.log(
@@ -597,11 +621,15 @@ export class PlexAdapter implements PlexPlaybackSource {
     });
   }
 
-  /** Any frame proves the connection; once reconciled it confirms the reading. */
+  /**
+   * Any frame proves the connection; once reconciled it confirms the reading,
+   * unless the last read failed: a live socket must not vouch for a list that
+   * cannot be read.
+   */
   private heard(connection: Connection): void {
     this.awaitingPong = false;
     this.disarm('pong');
-    if (connection.reconciled) {
+    if (connection.reconciled && this.failure === null) {
       this.confirmedMono = this.clock.monotonicNow();
       this.armFreshness();
     }
@@ -653,18 +681,25 @@ export class PlexAdapter implements PlexPlaybackSource {
       this.clock.monotonicNow() - this.confirmedMono < this.maxAgeMs;
     if (this.failure === 'unauthorized')
       return unknownPlexObservation('unauthorized');
-    if (fresh)
+    if (fresh) {
+      // Live sessions first; just-ended ones only fill what is left.
+      const live = [...this.sessions.values()].slice(0, PLEX_MAX_SESSIONS);
+      const ended = [...this.stopEvents.values()].slice(
+        0,
+        PLEX_MAX_SESSIONS - live.length,
+      );
       return {
         availability: 'online',
         freshness: 'fresh',
         reason: 'live',
         observedAt: this.observedAt,
-        sessions: [...this.sessions.values(), ...this.stopEvents.values()].sort(
+        sessions: [...live, ...ended].sort(
           (a, b) =>
             a.startedAt - b.startedAt ||
             a.sessionKey.localeCompare(b.sessionKey),
         ),
       };
+    }
     const stale = this.confirmedMono !== null;
     if (this.failure === 'unreachable')
       return {
