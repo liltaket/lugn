@@ -33,6 +33,10 @@ collect_artwork = false
 # display_backend: "auto" (default, WAYLAND_DISPLAY -> kscreen, DISPLAY -> xset),
 # "kscreen" or "xset". Requires MQTT username/password and broker ACLs.
 display_control_enabled = false
+# Describe the machine in the state: the age of the last keyboard/pointer input
+# once it exceeds display_input_idle_secs (below). Needs no credentials and uses
+# the same input-only idle notification as display control.
+device_enabled = false
 display_backend = "auto"
 # Idle time (seconds, 10-3600) after which `input_idle` becomes true. It follows
 # keyboard/pointer input only and ignores idle inhibitors such as video players.

@@ -49,6 +49,49 @@ pub struct VisibleApplication {
     pub active: bool,
     pub share_pct: u8,
 }
+/// `observations.device` (protocol/README.md, "Device facts"). The Linux agent
+/// knows only the input age; everything else is unknown (`null`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    pub platform: String,
+    pub form: Option<String>,
+    pub display_awake: Option<bool>,
+    pub lid_closed: Option<bool>,
+    pub external_displays: Option<u8>,
+    pub power_source: Option<String>,
+    pub battery_percent: Option<u8>,
+    pub battery_charging: Option<bool>,
+    pub input_idle_ms: Option<u64>,
+    pub camera_in_use: Option<bool>,
+    pub microphone_in_use: Option<bool>,
+    pub at_home: Option<bool>,
+}
+impl Device {
+    /// The block for a snapshot taken at `now_ms`. While the input-only idle
+    /// has not fired the age is unknown, so it is `null` and the consumer
+    /// falls back to the ordinary idle flag. Unknown idle leaves the block out.
+    pub fn from_input(input: &crate::idle::InputIdle, now_ms: u64) -> Option<Self> {
+        let idle = input.idle?;
+        Some(Self {
+            platform: "linux".into(),
+            form: None,
+            display_awake: None,
+            lid_closed: None,
+            external_displays: None,
+            power_source: None,
+            battery_percent: None,
+            battery_charging: None,
+            input_idle_ms: if idle {
+                input.since_ms.map(|since| now_ms.saturating_sub(since))
+            } else {
+                None
+            },
+            camera_in_use: None,
+            microphone_in_use: None,
+            at_home: None,
+        })
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Observations {
     pub network_online: Option<bool>,
@@ -62,6 +105,13 @@ pub struct Observations {
     pub browser: Option<crate::browser::BrowserObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_applications: Option<Vec<VisibleApplication>>,
+    /// Assembled with each snapshot from `input`; never part of change detection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
+    /// The input-only idle verdict, kept so a change of it is published. Not
+    /// serialized: the age is derived from it when a snapshot is assembled.
+    #[serde(skip)]
+    pub input: Option<crate::idle::InputIdle>,
 }
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -73,6 +123,7 @@ pub enum Event {
     Media(Option<Vec<Media>>),
     Browser(Option<crate::browser::BrowserObservation>),
     VisibleApplications(Option<Vec<VisibleApplication>>),
+    InputIdle(crate::idle::InputIdle),
 }
 impl Observations {
     pub fn apply(&mut self, event: Event) -> bool {
@@ -86,6 +137,7 @@ impl Observations {
             Event::Media(v) => self.media = v,
             Event::Browser(v) => self.browser = v,
             Event::VisibleApplications(v) => self.visible_applications = v,
+            Event::InputIdle(v) => self.input = Some(v),
         }
         *self != previous
     }
@@ -259,5 +311,42 @@ mod tests {
         assert!(s.apply(Event::Lock(Some(false))));
         assert!(!s.apply(Event::Lock(Some(false))));
         assert!(s.apply(Event::Lock(None)));
+    }
+    #[test]
+    fn the_input_age_is_known_only_once_the_input_idle_has_fired() {
+        use crate::idle::InputIdle;
+        let idle = InputIdle {
+            idle: Some(true),
+            since_ms: Some(1_000),
+        };
+        let device = Device::from_input(&idle, 181_000).unwrap();
+        assert_eq!(device.platform, "linux");
+        assert_eq!(device.input_idle_ms, Some(180_000));
+        // Not idle yet: the age is unknown (null), not zero.
+        let active = InputIdle {
+            idle: Some(false),
+            since_ms: None,
+        };
+        assert_eq!(Device::from_input(&active, 5).unwrap().input_idle_ms, None);
+        // Nothing known: no block at all.
+        assert!(Device::from_input(&InputIdle::default(), 5).is_none());
+        // A clock step back never yields a negative age.
+        assert_eq!(
+            Device::from_input(&idle, 500).unwrap().input_idle_ms,
+            Some(0)
+        );
+    }
+    #[test]
+    fn a_change_of_the_input_idle_is_a_state_change_but_is_not_serialized() {
+        use crate::idle::InputIdle;
+        let mut s = Observations::default();
+        let idle = InputIdle {
+            idle: Some(true),
+            since_ms: Some(1),
+        };
+        assert!(s.apply(Event::InputIdle(idle)));
+        assert!(!s.apply(Event::InputIdle(idle)));
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("input").is_none() && json.get("device").is_none());
     }
 }
