@@ -27,6 +27,11 @@ import {
   type DynamicPlan,
   type DynamicSituation,
 } from '../core/dynamic-lighting.js';
+import {
+  emptyFullscreenStillMemory,
+  isWorkInFront,
+  stepFullscreenStill,
+} from '../core/fullscreen-still.js';
 import type { Actor, LightingValues, RoomState } from '../core/schemas.js';
 import type { LugnEngine } from './lugn-engine.js';
 
@@ -97,6 +102,7 @@ export class DynamicLightingController {
     since: number;
   } | null = null;
   private idleSince: number | null = null;
+  private stillMemory = emptyFullscreenStillMemory();
   private lastMusic: {
     playing: boolean;
     palette: readonly Rgb[];
@@ -197,6 +203,7 @@ export class DynamicLightingController {
       this.candidate = null;
       this.lastMusic = null;
       this.lastGame = null;
+      this.stillMemory = emptyFullscreenStillMemory();
       this.sceneRevision = state.lighting.sceneRevision;
     }
 
@@ -206,6 +213,14 @@ export class DynamicLightingController {
       clock.monotonicNow(),
     );
     const computer = this.computerInput(state);
+    const still = stepFullscreenStill(
+      this.stillMemory,
+      clock.monotonicNow(),
+      kind === 'adaptive' ? computer : null,
+      config.fullscreenStill,
+    );
+    this.stillMemory = still.memory;
+    if (still.recheckInMs !== null) this.armWake(still.recheckInMs + 50);
     // Only the adaptive mode follows a game; Musik is about the music alone.
     const game =
       kind === 'adaptive'
@@ -225,6 +240,7 @@ export class DynamicLightingController {
       palette: game.length > 0 ? game : music.palette,
       musicPlaying: music.playing,
       ...(game.length > 0 ? { gameCover: true } : {}),
+      ...(still.memory.watching ? { fullscreenStill: true } : {}),
       dayDepth: dayCurveDepth(clock.now(), config.dayCurve),
     };
     // Nothing else may happen as the time of day changes the look.
@@ -254,7 +270,11 @@ export class DynamicLightingController {
         // the room waits. A paused video or the search for the next one keeps
         // it; another page or application releases it after a few seconds.
         hold = this.holdFor(this.committed, raw, inputs.computer);
-        const settleAt = this.candidate.since + config.settleMs;
+        // Waiting out the quiet already was the settling.
+        const settleAt =
+          raw.reason === 'fullscreen_still'
+            ? now
+            : this.candidate.since + config.settleMs;
         const commitAt = Math.max(
           settleAt,
           hold ? now + hold.remainingMs : settleAt,
@@ -630,9 +650,33 @@ export class DynamicLightingController {
       )
         activity = 'video';
     }
+    const device = observation.observed.device;
+    const quietMs =
+      device === undefined
+        ? undefined
+        : device.inputIdleMs === null
+          ? 0
+          : device.inputIdleMs +
+            Math.max(
+              0,
+              clock.now() -
+                (observation.receivedAt ??
+                  observation.observedAt ??
+                  clock.now()),
+            );
     return {
       locked: observation.observed.locked,
       idle,
+      ...(quietMs === undefined
+        ? {}
+        : {
+            quietMs,
+            workInFront: isWorkInFront(
+              observation.observed.activeApplication,
+              context?.front,
+              config.fullscreenStill,
+            ),
+          }),
       fullscreen: observation.observed.fullscreen,
       activity,
       steamAppId:
@@ -691,6 +735,7 @@ export class DynamicLightingController {
     this.lastMusic = null;
     this.lastGame = null;
     this.idleSince = null;
+    this.stillMemory = emptyFullscreenStillMemory();
     this.sceneRevision = -1;
     this.lastLogged = '';
     this.status = {

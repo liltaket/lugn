@@ -10,6 +10,7 @@ import {
 } from './dynamic-context.js';
 import { stockholmClock } from './hub-rules.js';
 import { SemanticLightingIdSchema, type LightingValues } from './schemas.js';
+import { FullscreenStillConfigSchema } from './fullscreen-still.js';
 
 /**
  * What a lamp is for. Roles are the only thing the dynamic modes need to know
@@ -158,6 +159,8 @@ export const DynamicLightingConfigSchema = z
     dayCurve: DynamicDayCurveSchema.prefault({}),
     /** How long the room stays dark in each context; see docs/DYNAMIC-LIGHTING.md. */
     viewing: DynamicViewingConfigSchema.prefault({}),
+    /** Full screen and no input counts as a film; see docs/DYNAMIC-LIGHTING.md. */
+    fullscreenStill: FullscreenStillConfigSchema.prefault({}),
     glide: DynamicGlideSchema.prefault({}),
     /** Deprecated: see `dayCurve`. */
     morning: LegacyMorningSchema.optional(),
@@ -194,6 +197,10 @@ export type DynamicComputerInput = {
   activity: ComputerActivityClass;
   /** How long the computer has reported idle, or null if it is not idle. */
   idleForMs: number | null;
+  /** How long without keyboard or pointer input: 0 while there is some, absent when unknown. */
+  quietMs?: number;
+  /** A terminal, editor, mail page or the like is in front. */
+  workInFront?: boolean;
   /** Steam app id of the focused game window, when the agent reports one. */
   steamAppId?: string | null;
   /** What is in front of the person, when the browser feed or window list says. */
@@ -239,6 +246,8 @@ export type DynamicInputs = {
   gameCover?: boolean;
   /** How far the time of day tones the lamps down, from 0 (not at all) to 1. */
   dayDepth?: number;
+  /** A full-screen window has been left alone (see `fullscreen-still.ts`). */
+  fullscreenStill?: boolean;
 };
 
 /** A lamp setting, or `release` to hand the lamp back to the scene's own look. */
@@ -347,6 +356,12 @@ export function classifySituation(
       evidence: [
         `Game and video windows fill ${computer.coverage?.percent} % of the screen`,
       ],
+    };
+  if (inputs.fullscreenStill)
+    return {
+      situation: 'cinema',
+      reason: 'fullscreen_still',
+      evidence: ['Full screen and no keyboard or pointer input'],
     };
   if (computer.locked === true)
     return {

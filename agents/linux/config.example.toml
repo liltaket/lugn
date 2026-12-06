@@ -34,9 +34,10 @@ collect_artwork = false
 # "kscreen" or "xset". Requires MQTT username/password and broker ACLs.
 display_control_enabled = false
 # Describe the machine in the state: the age of the last keyboard/pointer input
-# once it exceeds display_input_idle_secs (below). Needs no credentials and uses
-# the same input-only idle notification as display control.
+# once there has been none for device_input_idle_secs (2-3600). Needs no
+# credentials. It has its own timer, so display control below can wait longer.
 device_enabled = false
+device_input_idle_secs = 5
 display_backend = "auto"
 # Idle time (seconds, 10-3600) after which `input_idle` becomes true. It follows
 # keyboard/pointer input only and ignores idle inhibitors such as video players.

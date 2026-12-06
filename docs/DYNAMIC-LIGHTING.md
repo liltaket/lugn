@@ -100,7 +100,7 @@ selects one situation:
 
 | Situation | When                                                                                                                   | `main`, `desk` | `front`     | `accent`                                          | `decor`     | `backlight` |
 | --------- | ---------------------------------------------------------------------------------------------------------------------- | -------------- | ----------- | ------------------------------------------------- | ----------- | ----------- |
-| `cinema`  | Full screen **and** video or game activity, not locked.                                                                | off            | off         | `cinemaBrightness`, warm, or dimmed music colours | 6%, warm    | low, 6500 K |
+| `cinema`  | Full screen **and** video or game activity, or full screen left alone (below); not locked.                             | off            | off         | `cinemaBrightness`, warm, or dimmed music colours | 6%, warm    | low, 6500 K |
 | `desk`    | The computer is in use; video or a game is playing in a window (even with no input); idle for less than `idleAfterMs`. | on, 4000 K     | 65%, 4000 K | 30% warm, or music colours at up to 35%           | 20%, warm   | 35%, 6500 K |
 | `lounge`  | Locked, or idle for `idleAfterMs` or more, while the room is occupied.                                                 | off            | 35%, 2700 K | 35% warm, or music colours at up to 55%           | 30%, warm   | off         |
 | `unknown` | No fresh computer observation, or it reports neither idle nor lock state.                                              | scene's own    | scene's own | scene's own                                       | scene's own | scene's own |
@@ -110,6 +110,16 @@ selects one situation:
 Video and games count as someone at the desk however long the keyboard has been
 quiet. Time since last input comes from the agent's idle flag: Lugn counts from
 when it first saw the computer idle, so a Lugn restart restarts that clock.
+
+**Full screen left alone.** A full-screen window with no keyboard or pointer
+input for `fullscreenStill.afterMs` (5 s) is a cinema even when nothing says it
+plays video, and the lamps start at once, without `settleMs` on top. A touch of
+the mouse does not end it: leaving full screen does, and so does use without a
+pause for `releaseMs` (30 s). Terminals, editors, office and mail programs
+(`workApps`) and browser pages in the `code`, `assistant`, `docs` and `mail`
+categories (`workPages`) never count. It needs the desktop agent's input age
+(`device_enabled` in the [Linux agent](../agents/linux/README.md)); without it
+the rule never applies. `fullscreenStill.enabled: false` switches it off.
 
 A new situation must hold for `settleMs` before lamps follow it, so a quick
 alt-tab or a one-second full-screen flash does not change the room. Leaving
