@@ -219,6 +219,38 @@ describe('Plex in the runtime', () => {
     }
   });
 
+  it.each([
+    ['plain http to a public host', 'http://plex.example.com:32400', 1],
+    ['plain http on the local network', 'http://192.168.1.20:32400', 0],
+    ['https to a public host', 'https://plex.example.com:32400', 0],
+  ])(
+    'warns once about the token over %s only when it is exposed',
+    async (_name, baseUrl, expected) => {
+      vi.stubEnv('LUGN_TEST_PLEX_TOKEN', TOKEN);
+      const warn = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      const { path } = await writeConfig({ ...plexConfig, baseUrl });
+      const plex = plexDependencies();
+      const runtime = await startRuntime(path, {
+        ...plex.dependencies,
+        lightingIntentPath: join(directory!, 'state.json'),
+      });
+      try {
+        const warnings = warn.mock.calls
+          .map((call) => String(call[0]))
+          .filter((line) => line.includes('Plex'));
+        expect(warnings).toHaveLength(expected);
+        for (const line of warnings) {
+          expect(line).toContain('https');
+          expect(line).not.toContain(TOKEN);
+        }
+      } finally {
+        await runtime.stop();
+      }
+    },
+  );
+
   it('changes nothing when Plex is not configured', async () => {
     const { path } = await writeConfig(undefined);
     const plex = plexDependencies();

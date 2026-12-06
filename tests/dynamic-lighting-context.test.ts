@@ -46,7 +46,7 @@ type Mode = 'none' | 'shadow' | 'active';
  * dynamic lighting config always names the laptop, so the legacy choice and the
  * fused choice differ and can be told apart.
  */
-async function fixture(mode: Mode) {
+async function fixture(mode: Mode, dynamic: Record<string, unknown> = {}) {
   const clock = new FakeClock(Date.parse('2026-12-06T12:00:00Z'));
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
@@ -84,6 +84,7 @@ async function fixture(mode: Mode) {
       settleMs: 4000,
       minChangeIntervalMs: 1000,
       glide: { enabled: false },
+      ...dynamic,
     }),
     ...(service && mode === 'active' ? { context: service } : {}),
   });
@@ -216,7 +217,7 @@ describe('Dynamisk with fused context', () => {
     expect(f.controller.snapshot().situation).toBe('lounge');
   });
 
-  it('falls back at once when the primary computer goes offline', async () => {
+  it('keeps the primary for a grace period when it goes offline, then falls back', async () => {
     const f = await fixture('active');
     f.computer('desktop', filmOnDesktop);
     f.computer('laptop', workOnLaptop);
@@ -225,10 +226,61 @@ describe('Dynamisk with fused context', () => {
     expect(f.controller.snapshot().situation).toBe('cinema');
     f.computer('desktop', { availability: 'offline', freshness: 'stale' });
     await f.advance(6 * SECOND);
-    // The fused context still names the desktop for a while (release dwell)...
+    // The fused context still names the desktop for a while...
     expect(f.engine.state.context.estimate?.primaryDeviceId).toBe('desktop');
-    // ...but the controller does not follow an unavailable computer.
+    // ...and the controller keeps it as the driver instead of handing the
+    // lamps to the laptop: there is no fresh reading, so nothing is claimed.
+    expect(f.controller.snapshot().situation).toBe('unknown');
+    await f.advance(30 * SECOND);
+    f.computer('laptop', workOnLaptop);
+    await f.advance(6 * SECOND);
     expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('never hands the lamps to the fallback computer while the primary flaps', async () => {
+    const f = await fixture('active');
+    f.computer('desktop', filmOnDesktop);
+    f.computer('laptop', workOnLaptop);
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(15 * SECOND);
+    const seen = new Set<string | null>();
+    for (let round = 0; round < 4; round += 1) {
+      f.computer('desktop', { availability: 'offline', freshness: 'stale' });
+      await f.advance(8 * SECOND);
+      seen.add(f.controller.snapshot().situation);
+      f.computer('desktop', filmOnDesktop);
+      f.computer('laptop', workOnLaptop);
+      await f.advance(8 * SECOND);
+      seen.add(f.controller.snapshot().situation);
+    }
+    expect(seen).not.toContain('desk');
+    expect(f.controller.snapshot().situation).toBe('cinema');
+  });
+
+  it('keeps the idle clock of the primary across a short drop-out', async () => {
+    // A television-like desktop: music keeps it the primary while it is idle.
+    const idleMusic: DeviceSpec = {
+      activity: 'music',
+      media: 'music',
+      idle: true,
+    };
+    const f = await fixture('active', { idleAfterMs: 30_000 });
+    const refresh = () => f.computer('desktop', idleMusic);
+    refresh();
+    await f.engine.activateScene('scene.adaptive', user);
+    for (let i = 0; i < 20; i += 1) {
+      refresh();
+      await f.advance(SECOND);
+    }
+    expect(f.engine.state.context.estimate?.primaryDeviceId).toBe('desktop');
+    f.computer('desktop', { availability: 'offline', freshness: 'stale' });
+    await f.advance(10 * SECOND);
+    // The desktop has now been idle for 30 s in all, one way or the other.
+    for (let i = 0; i < 15; i += 1) {
+      refresh();
+      await f.advance(SECOND);
+    }
+    expect(f.controller.snapshot().reason).toBe('computer_idle');
   });
 
   it('follows the primary device when it changes, after the fusion dwell', async () => {

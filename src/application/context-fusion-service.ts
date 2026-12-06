@@ -120,7 +120,6 @@ export class ContextFusionService implements ContextSource {
       ),
     };
     const estimate = this.fusion.update(inputs);
-    this.estimate = estimate;
     this.arm(this.fusion.nextWakeAt(), now);
 
     const published = this.published;
@@ -129,10 +128,17 @@ export class ContextFusionService implements ContextSource {
       !sameContextStructure(published, estimate) ||
       Math.abs(published.inRoom.score - estimate.inRoom.score) >=
         SCORE_REPUBLISH;
-    if (!changed) return;
+    if (!changed) {
+      this.estimate = estimate;
+      return;
+    }
+    // `current()` and `state.context` must agree: only a published estimate
+    // is adopted, so a rejected one leaves the previous pair in place and the
+    // next step tries again.
+    engine.acceptContext({ mode: config.mode, estimate });
+    this.estimate = estimate;
     this.published = estimate;
     this.log(estimate);
-    engine.acceptContext({ mode: config.mode, estimate });
     for (const listener of [...this.listeners]) listener();
   }
 

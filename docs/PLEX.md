@@ -29,7 +29,9 @@ Rules:
 - `devices` are matched in order and the **first** whose fields all match wins.
   `match` may use `machineIdentifier` (exact), `name`, `product` and `platform`
   (case-insensitive); at least one is required. A player no entry matches has
-  `location: "unknown"`, never `elsewhere`.
+  `location: "unknown"`, never `elsewhere`. A device with `location: "room"`
+  must match a `machineIdentifier` or a `name`: a product or platform alone
+  names a kind of app, not one player, and is rejected for a room.
 - `computerDeviceId` links a player to a computer in `mqtt.computers`, for a
   later consumer that wants to join Plex with that computer's own report.
 
@@ -81,14 +83,15 @@ that means is the consumer's job; Dynamisk's film look counts only `own` in the
 4. Restart Lugn. The log shows `plex: websocket connected` and
    `plex: observation live (N sessions)`.
 
-| Key                | Meaning                                                                                             |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| `baseUrl`          | The server root (`http(s)://host:port`, no path, credentials or query).                             |
-| `tokenEnv`         | Name of the environment variable that holds the token. The token itself is never in the config.     |
-| `clientIdentifier` | Lugn's id as a Plex client (8–64 of `A-Za-z0-9._-`). Default: derived from the host name.           |
-| `maxAgeMs`         | 90 000–900 000, default 180 000. How long the last confirmation may be before the reading is stale. |
-| `users`, `devices` | As above. Ids must be unique; `computerDeviceId` must exist in `mqtt.computers`.                    |
-| `ignoreMediaTypes` | `movie`, `episode`, `track`, `clip`, `other`; matching sessions are left out entirely.              |
+| Key                   | Meaning                                                                                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`             | The server root (`http(s)://host:port`, no path, credentials or query).                                                 |
+| `tokenEnv`            | Name of the environment variable that holds the token. The token itself is never in the config.                         |
+| `clientIdentifier`    | Lugn's id as a Plex client (8–64 of `A-Za-z0-9._-`). Default: derived from the host name.                               |
+| `maxAgeMs`            | 90 000–900 000, default 180 000. How long the last confirmation may be before the reading is stale.                     |
+| `users`, `devices`    | As above. Ids must be unique; `computerDeviceId` must exist in `mqtt.computers`.                                        |
+| `ignoreMediaTypes`    | `movie`, `episode`, `track`, `clip`, `other`; matching sessions are left out entirely.                                  |
+| `publishOtherDetails` | Default `false`. When `true`, titles and Plex user and player names are also published for sessions that are not `own`. |
 
 If the variable named by `tokenEnv` is not set, Lugn still starts: it logs one
 line naming the variable, leaves the adapter off and reports
@@ -124,10 +127,14 @@ reads the session list.
   relevant notifications, and every 5 minutes as a safety net while the socket
   is healthy. Nothing else polls.
 - **Liveness.** A websocket ping goes out every 30 s; no answer within 10 s
-  drops the socket (half-open detection).
-- **Websocket down.** Reconnects use exponential backoff from 1 s to 60 s. Until
-  it returns, `/status/sessions` is polled every 15 s (every 60 s when no session
-  has been seen for 10 minutes).
+  drops the socket (half-open detection). A live socket only vouches for a list
+  that was read successfully: while reads fail, pings and frames do not count as
+  confirmation and `/status/sessions` is polled as if the socket were down.
+- **Websocket down.** Reconnects use exponential backoff from 1 s to 60 s. The
+  backoff starts over only after a connection answered a ping or stayed up for
+  30 s, so a peer that accepts the upgrade and closes at once is not retried
+  every second. Until the socket returns, `/status/sessions` is polled every 15 s
+  (every 60 s when no session has been seen for 10 minutes).
 - **Per-session history.** Lugn keeps `startedAt` (first seen by Lugn) and
   `stateChangedAt` for each session.
 
@@ -155,7 +162,7 @@ is playing.**
 
 - `availability: "online"`, `freshness: "fresh"`, `reason: "live"`: the list was
   confirmed within `maxAgeMs` (a healthy websocket's ping answers count as
-  confirmation). Only then are `sessions` filled, and an empty list means
+  confirmation, but only while the last read succeeded). Only then are `sessions` filled, and an empty list means
   nothing is playing.
 - Otherwise `sessions` is **always empty** and the reason says why:
   `awaiting_state` (not read yet), `stale` (no confirmation for `maxAgeMs`),
@@ -166,6 +173,11 @@ is playing.**
 - A list containing a session Lugn cannot interpret (for example a state it does
   not know) is rejected whole: an unreadable session must not look like an ended
   one.
+- A position or duration outside a believable range (more than ten years) is
+  treated as not reported. An observation is never more than 64 sessions,
+  live ones first and just-ended ones filling what is left. If an observation
+  still fails validation it is published as `reason: "malformed"` with no
+  sessions, never silently dropped in favour of an older one.
 - A field Plex does not report stays unknown (`local: null`, `durationMs: null`,
   `attribution: "unknown"`) and is never defaulted to a reassuring value.
 
@@ -173,11 +185,19 @@ is playing.**
 
 - Titles, user names and player names are state, like the computer's media
   titles: they appear in the state API and the state stream, and nowhere else.
-  They are never written to the log. Log lines carry only counts and reason
+  They are published only for sessions whose attribution is `own`. For any other
+  session (`other` or `unknown`) `title` and `grandparentTitle` are `null` and
+  `user.name` and `player.name` are empty; the Plex user id and the player id,
+  product and platform stay, because attribution and placement need them. Set
+  `publishOtherDetails: true` to publish them for every session. They are never
+  written to the log. Log lines carry only counts and reason
   codes (for example `read failed (ECONNREFUSED)`).
 - Titles are shortened to 120 characters. Poster, summary, address and
   other fields Plex returns are not kept.
 - Plex readings are ephemeral: never persisted and never restored at start.
+- A plain `http` `baseUrl` to a host that is not on a private network (not
+  loopback, RFC 1918, link-local, CGNAT/Tailscale, `.local`, `.lan` or a bare
+  host name) logs a startup warning, because the token is sent unencrypted.
 - The token is read from the environment at start, sent only as a request
   header, and removed from every log line and error. `plex:sessions` prints no
   titles or user names unless asked.

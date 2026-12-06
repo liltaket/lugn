@@ -91,12 +91,20 @@ export type DynamicLightingOptions = {
    * (`config.plexFilm`) also needs it, to know that you are in the room.
    */
   context?: ContextSource;
+  /**
+   * With fused context: how long the previous primary computer stays the
+   * driver after it stops being usable, before the legacy choice takes over.
+   * Defaults to `primaryGraceMs`.
+   */
+  primaryGraceMs?: number;
 };
 
 const actor: Actor = { type: 'automation', id: 'lugn.dynamic' };
 const releaseRetryMs = 10_000;
 /** Artwork or playback that vanishes for less than this keeps the colours. */
 const paletteGraceMs = 8_000;
+/** A primary computer that drops out for less than this keeps driving the lamps. */
+export const primaryGraceMs = 30_000;
 
 /**
  * Drives lamps for scenes marked `dynamic`. The engine stays authoritative:
@@ -115,6 +123,12 @@ export class DynamicLightingController {
   private idleSince: number | null = null;
   /** The computer last used, tracked only with fused context. */
   private driver: string | undefined;
+  /** The driver was chosen as the fused primary, not as the legacy fallback. */
+  private driverIsPrimary = false;
+  /** When the primary was first not usable while still held as the driver. */
+  private lostPrimaryAt: number | null = null;
+  /** The held driver is unusable right now but inside its grace period. */
+  private holding = false;
   private lastMusic: {
     playing: boolean;
     palette: readonly Rgb[];
@@ -661,7 +675,8 @@ export class DynamicLightingController {
       observation.freshness !== 'fresh' ||
       observation.reason !== 'live'
     ) {
-      this.idleSince = null;
+      // A held primary keeps its idle clock across a short drop-out.
+      if (!this.holding) this.idleSince = null;
       return null;
     }
     const idle = observation.observed.idle;
@@ -735,31 +750,57 @@ export class DynamicLightingController {
   /**
    * The computer whose activity drives the lamps. With fused context, the
    * device it names primary, when that device is online and live; otherwise
-   * (and without fusion) the configured computer, else the first one.
+   * (and without fusion) the configured computer, else the first one. A
+   * primary that drops out stays the driver for a short grace period, so a
+   * flapping connection does not hand the lamps to another machine and reset
+   * what was learned about the first one.
    */
   private chooseComputer(state: RoomState): string | undefined {
     const devices = state.computer.devices;
     const legacy =
       this.options.config.computerDeviceId ?? Object.keys(devices)[0];
-    const { context } = this.options;
+    const { context, clock } = this.options;
     if (!context) return legacy;
     const primary = context.current()?.primaryDeviceId ?? null;
     const observation = primary ? devices[primary] : undefined;
-    const chosen =
-      primary &&
+    const primaryUsable =
+      primary !== null &&
       observation?.availability === 'online' &&
       observation.freshness === 'fresh' &&
-      observation.reason === 'live'
-        ? primary
-        : legacy;
-    if (chosen !== this.driver) {
+      observation.reason === 'live';
+    const wanted = primaryUsable ? primary : legacy;
+    this.holding = false;
+    if (wanted === this.driver && primaryUsable === this.driverIsPrimary) {
+      this.lostPrimaryAt = null;
+      return wanted;
+    }
+    if (
+      !primaryUsable &&
+      this.driverIsPrimary &&
+      this.driver !== undefined &&
+      this.driver !== legacy
+    ) {
+      const now = clock.monotonicNow();
+      this.lostPrimaryAt ??= now;
+      const remaining =
+        (this.options.primaryGraceMs ?? primaryGraceMs) -
+        (now - this.lostPrimaryAt);
+      if (remaining > 0) {
+        this.holding = true;
+        this.armWake(remaining);
+        return this.driver;
+      }
+    }
+    this.lostPrimaryAt = null;
+    this.driverIsPrimary = primaryUsable;
+    if (wanted !== this.driver) {
       // Another computer's idle time and active application are not this one's.
-      this.driver = chosen;
+      this.driver = wanted;
       this.idleSince = null;
       this.appKey = null;
       this.appSince = null;
     }
-    return chosen;
+    return wanted;
   }
 
   private armIdleWake(computer: DynamicComputerInput | null): void {
@@ -809,6 +850,9 @@ export class DynamicLightingController {
     this.film = null;
     this.idleSince = null;
     this.driver = undefined;
+    this.driverIsPrimary = false;
+    this.lostPrimaryAt = null;
+    this.holding = false;
     this.sceneRevision = -1;
     this.lastLogged = '';
     this.status = {

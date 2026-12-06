@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, lstat, readFile, rename, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { defaultPlexClientIdentifier } from '../core/plex.js';
@@ -169,6 +176,7 @@ export async function writeTokenEnvFile(
     await chmod(temporary, 0o600);
     await rename(temporary, target);
   } catch {
+    await rm(temporary, { force: true }).catch(() => undefined);
     throw new PlexLinkError('Could not write the env file');
   }
 }

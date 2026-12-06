@@ -792,6 +792,27 @@ const FileConfigSchema = z
         message: `Context fusion device ${deviceId} must be configured in mqtt.computers`,
       });
     }
+    if (config.contextFusion?.mode === 'active') {
+      // Active fusion lets a computer steer the lamps, so every computer must
+      // have been placed by its owner: an unprofiled one is only weak evidence
+      // and never becomes the primary device.
+      for (const deviceId of configuredComputers) {
+        const placement = config.contextFusion.devices[deviceId]?.placement;
+        if (placement !== undefined && placement !== 'unknown') continue;
+        context.addIssue({
+          code: 'custom',
+          path: ['contextFusion', 'devices', deviceId],
+          message: `Context fusion mode active needs a profile with a placement (room or elsewhere) for computer ${deviceId}`,
+        });
+      }
+      if (config.dynamicLighting === undefined)
+        context.addIssue({
+          code: 'custom',
+          path: ['contextFusion', 'mode'],
+          message:
+            'Context fusion mode active needs dynamicLighting to be configured; use shadow to only publish the context',
+        });
+    }
     if (
       config.windowLighting &&
       !configuredLights.has(config.windowLighting.target)

@@ -329,6 +329,85 @@ describe('what one device says', () => {
     expect(away.eligible).toBe(false);
   });
 
+  it('never lets a computer without a stated placement become primary', () => {
+    const unprofiled = ContextFusionConfigSchema.parse({
+      mode: 'active',
+      devices: {},
+    });
+    const unknown = config({
+      devices: { desktop: { kind: 'desktop', mobility: 'fixed' } },
+    });
+    for (const cfg of [unprofiled, unknown]) {
+      const fusion = new ContextFusion(cfg);
+      const out = hold(
+        fusion,
+        {
+          sensor: 'occupied',
+          desktop: { inputAgeMs: 500, device: { form: 'desktop' } },
+        },
+        0,
+        2 * MINUTE,
+      );
+      const last = out.at(-1)!;
+      // Weak evidence: the room still reads present (the sensor says so) and
+      // the desktop is in use, but it is never offered as the driver.
+      expect(last.inRoom.level).toBe('present');
+      expect(last.devices['desktop']).toMatchObject({
+        state: 'active',
+        eligible: false,
+      });
+      expect(last.primaryDeviceId).toBeNull();
+      expect(out.every((e) => e.primaryDeviceId === null)).toBe(true);
+    }
+    // Declared in the room, the same desktop does become primary.
+    const placed = hold(
+      new ContextFusion(config()),
+      { sensor: 'occupied', desktop: { inputAgeMs: 500 } },
+      0,
+      2 * MINUTE,
+    ).at(-1)!;
+    expect(placed.primaryDeviceId).toBe('desktop');
+  });
+
+  it('lets a portable computer that is not placed in the room never drive, docked or not', () => {
+    const portable = config({
+      devices: { laptop: { kind: 'laptop', mobility: 'portable' } },
+    });
+    const a = device(
+      { sensor: 'occupied', laptop: { inputAgeMs: 500 } },
+      'laptop',
+      0,
+      portable,
+    );
+    expect(a.use).toBeGreaterThan(0.6);
+    expect(a.eligible).toBe(false);
+    // A laptop its owner says is docked at the desk is placed there by that
+    // statement, whatever `placement` says.
+    const dockable = config({
+      devices: {
+        laptop: { kind: 'laptop', mobility: 'portable', dockedMeans: true },
+      },
+    });
+    const docked = device(
+      {
+        sensor: 'occupied',
+        laptop: {
+          inputAgeMs: 500,
+          device: {
+            externalDisplays: 1,
+            powerSource: 'ac' as const,
+            atHome: true,
+          },
+        },
+      },
+      'laptop',
+      0,
+      dockable,
+    );
+    expect(docked.docked).toBe(true);
+    expect(docked.eligible).toBe(true);
+  });
+
   it('falls back to what the agent says about the form when a device has no profile', () => {
     const none = ContextFusionConfigSchema.parse({ mode: 'shadow' });
     const desk = analyze(
@@ -402,6 +481,21 @@ describe('conflicts between the sensor, home and the computers', () => {
     expect(e.inRoom.level).toBe('likely');
     expect(e.inRoom.conflicts).toEqual(['sensor_empty_desk_input']);
     expect(e.reasons.join(' ')).toMatch(/sensor miss/);
+  });
+
+  it('does not read fresh input as a sensor miss from a computer with no stated placement', () => {
+    const fusion = new ContextFusion(
+      config({ devices: { desktop: { kind: 'desktop', mobility: 'fixed' } } }),
+    );
+    const e = hold(
+      fusion,
+      { sensor: 'empty', desktop: { inputAgeMs: 4000 } },
+      0,
+      3 * MINUTE,
+    ).at(-1)!;
+    expect(e.inRoom.conflicts).not.toContain('sensor_empty_desk_input');
+    expect(e.inRoom.conflicts).toEqual(['sensor_empty_computer_active']);
+    expect(e.inRoom.level).toBe('unknown');
   });
 
   it('lets that exception expire as the input ages', () => {
@@ -821,6 +915,43 @@ describe('external evidence', () => {
       context,
     );
     expect(later.score).toBeLessThan(0.1);
+  });
+
+  it('bounds hostile evidence: odd half-lives, activities and numbers', () => {
+    const hostile = (over: Record<string, unknown>) =>
+      playback(over as Partial<Evidence>);
+    const score = (item: Evidence, now: number) =>
+      analyze(
+        { ...inputsFor({ sensor: 'unknown' }, now), external: [item] },
+        config(),
+        context,
+      ).score;
+    const day = 24 * 60 * MINUTE;
+    // Evidence that claims never to fade, or whose half-life is not a number,
+    // is still forgotten like any other.
+    for (const halfLifeMs of [Infinity, NaN, 1e300, 0, -5])
+      expect(score(hostile({ halfLifeMs }), day)).toBe(0);
+    // A sane request is honoured.
+    expect(
+      score(hostile({ halfLifeMs: 20_000, activity: undefined }), 20_000),
+    ).toBeCloseTo(score(hostile({ activity: undefined }), 0) / 2, 1);
+    // An activity that is not one of the known kinds never reaches the estimate.
+    const e = new ContextFusion(config()).update({
+      ...inputsFor({ sensor: 'unknown' }, 1000),
+      external: [
+        hostile({ activity: 'self_destruct' }),
+        hostile({ id: 'plex:tv:b', activity: 'video' }),
+      ],
+    });
+    expect(ContextEstimateSchema.safeParse(e).success).toBe(true);
+    expect(e.activities.map((a) => a.kind)).toEqual(['video']);
+    // Non-finite strengths and times are dropped.
+    for (const bad of [
+      { strength: NaN },
+      { strength: Infinity },
+      { observedAt: NaN },
+    ])
+      expect(score(hostile(bad), 1000)).toBe(0);
   });
 
   it('ignores kinds that would impersonate the sensor or home state', () => {

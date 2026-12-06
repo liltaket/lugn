@@ -75,6 +75,8 @@ Every target must also be a mapped light in `homeAssistant.entities`, and
 With several computers, [context fusion](CONTEXT-FUSION.md) can choose the
 computer instead (`contextFusion.mode: "active"`); `computerDeviceId` stays the
 choice when fusion is off and the fallback when it has no primary device.
+`active` requires `dynamicLighting` and a placed profile for every computer; see
+[Configuration](CONTEXT-FUSION.md#configuration).
 
 ## Musik
 

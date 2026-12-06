@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PlexConfig } from '../src/core/plex.js';
+import { PlexObservationSchema, type PlexConfig } from '../src/core/plex.js';
 import {
   TOKEN,
   connected,
@@ -376,7 +376,7 @@ describe('Plex adapter: playback changes', () => {
   });
 
   it('shortens titles and maps unknown media types', async () => {
-    const h = setup();
+    const h = setup({ users });
     await connected(
       h,
       item({ type: 'photo', title: 'x'.repeat(500), duration: 0 }),
@@ -738,5 +738,200 @@ describe('Plex adapter: lifecycle', () => {
     h.server.serve(container());
     await notify(h, '1', 'stopped');
     expect(calls).toBe(first);
+  });
+});
+
+describe('Plex adapter: a socket that cannot vouch for the list', () => {
+  it('stops reporting sessions as live when reads fail but the socket answers pings', async () => {
+    const h = setup();
+    await connected(h, item());
+    expect(h.adapter.current()).toMatchObject({
+      freshness: 'fresh',
+      reason: 'live',
+    });
+    // The session ends on the server, and from now on every read fails while
+    // the websocket keeps answering its pings.
+    h.server.fail();
+    await elapse(h, 20 * 60_000);
+    expect(h.sockets.sockets).toHaveLength(1);
+    expect(h.sockets.last.pings).toBeGreaterThan(30);
+    const observation = h.adapter.current();
+    expect(observation.freshness).not.toBe('fresh');
+    expect(observation.reason).not.toBe('live');
+    expect(observation).toMatchObject({
+      availability: 'offline',
+      reason: 'unreachable',
+      sessions: [],
+    });
+    // Polling took over from the healthy-socket safety read.
+    expect(h.server.requests.length).toBeGreaterThan(10);
+    // And a read that works again is believed again.
+    h.server.serve(container());
+    await elapse(h, 60_000);
+    expect(h.adapter.current()).toMatchObject({
+      freshness: 'fresh',
+      reason: 'live',
+      sessions: [],
+    });
+  });
+
+  it('keeps a notification-triggered failure from being re-confirmed by frames', async () => {
+    const h = setup();
+    await connected(h, item());
+    h.server.fail();
+    await notify(h, '1', 'paused');
+    const requests = h.server.requests.length;
+    await elapse(h, 15_000);
+    expect(h.server.requests.length).toBeGreaterThan(requests);
+    await elapse(h, 200_000);
+    expect(h.adapter.current().freshness).not.toBe('fresh');
+  });
+});
+
+describe('Plex adapter: values the schema would refuse', () => {
+  it('reads an absurd position or duration as unknown, not as a dropped observation', async () => {
+    const h = setup();
+    await connected(h, item({ offset: 1e20, duration: 1e20 }));
+    const observation = h.adapter.current();
+    expect(PlexObservationSchema.safeParse(observation).success).toBe(true);
+    expect(observation).toMatchObject({
+      reason: 'live',
+      sessions: [{ viewOffsetMs: 0, durationMs: null }],
+    });
+  });
+
+  it('never publishes more than the schema allows, live and ended together', async () => {
+    const h = setup();
+    const batch = (from: number): Record<string, unknown>[] =>
+      Array.from({ length: 64 }, (_, index) =>
+        item({ key: String(from + index) }),
+      );
+    await connected(h, ...batch(1));
+    expect(h.adapter.current().sessions).toHaveLength(64);
+    // Every one ends and 64 others start: 64 stopped entries plus 64 live.
+    h.server.serve(container(...batch(1_000)));
+    h.sockets.last.handlers.onClose(1006);
+    await elapse(h, 15_000);
+    const observation = h.adapter.current();
+    expect(observation.sessions).toHaveLength(64);
+    expect(PlexObservationSchema.safeParse(observation).success).toBe(true);
+    expect(
+      observation.sessions.every((session) => session.stopReason === null),
+    ).toBe(true);
+    for (const published of h.observations)
+      expect(PlexObservationSchema.safeParse(published).success).toBe(true);
+  });
+});
+
+describe('Plex adapter: reconnect backoff', () => {
+  it('keeps backing off while a peer accepts the upgrade and closes at once', async () => {
+    const h = setup();
+    h.server.serve(container());
+    h.adapter.start();
+    const openedAt: number[] = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      openedAt.push(h.clock.now());
+      h.sockets.last.handlers.onOpen();
+      await flush();
+      h.sockets.last.handlers.onClose(1006);
+      const count = h.sockets.sockets.length;
+      for (let waited = 0; h.sockets.sockets.length === count; waited++) {
+        expect(waited).toBeLessThan(120_000);
+        h.clock.advanceBy(100);
+        await flush();
+      }
+    }
+    openedAt.push(h.clock.now());
+    const gaps = openedAt.slice(1).map((time, i) => time - openedAt[i]!);
+    expect(gaps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000]);
+  });
+
+  it('starts over once a connection has stayed up and answered a ping', async () => {
+    const h = setup();
+    await connected(h, item());
+    h.sockets.last.handlers.onClose(1006);
+    h.clock.advanceBy(1_000);
+    expect(h.sockets.sockets).toHaveLength(2);
+    h.sockets.last.handlers.onOpen();
+    await flush();
+    await elapse(h, 31_000);
+    expect(h.sockets.last.pings).toBeGreaterThan(0);
+    const count = h.sockets.sockets.length;
+    h.sockets.last.handlers.onClose(1006);
+    h.clock.advanceBy(1_000);
+    expect(h.sockets.sockets).toHaveLength(count + 1);
+  });
+});
+
+describe('Plex adapter: other people’s details', () => {
+  const guestItem = (): Record<string, unknown> =>
+    item({
+      key: '2',
+      user: '3',
+      userName: 'guest-user',
+      title: 'Private Guest Film',
+      playerName: 'Guest bedroom TV',
+      player: 'device-guest',
+    });
+
+  it('publishes titles and names only for sessions that are provably own', async () => {
+    const h = setup({ users });
+    await connected(h, item({ title: 'Own Film' }), guestItem());
+    const [own, guest] = h.adapter.current().sessions;
+    expect(own).toMatchObject({
+      attribution: 'own',
+      title: 'Own Film',
+      user: { id: '2', name: 'own-user' },
+      player: { name: 'Living room TV' },
+    });
+    expect(guest).toMatchObject({
+      attribution: 'other',
+      title: null,
+      grandparentTitle: null,
+      user: { id: '3', name: '' },
+      player: { id: 'device-guest', name: '', product: 'Plex for Apple TV' },
+      state: 'playing',
+    });
+    const published = JSON.stringify([h.adapter.current(), h.observations]);
+    for (const secret of [
+      'Private Guest Film',
+      'guest-user',
+      'Guest bedroom TV',
+    ])
+      expect(published).not.toContain(secret);
+  });
+
+  it('keeps the details out when attribution is unknown, and out of the stopped entry', async () => {
+    const h = setup();
+    await connected(h, guestItem());
+    expect(h.adapter.current().sessions[0]).toMatchObject({
+      attribution: 'unknown',
+      title: null,
+    });
+    h.server.serve(container());
+    await notify(h, '2', 'stopped');
+    const ended = h.adapter.current().sessions[0]!;
+    expect(ended.stopReason).toBe('ended');
+    expect(JSON.stringify(ended)).not.toContain('Private Guest Film');
+  });
+
+  it('still decides placement from the player of a hidden session', async () => {
+    const h = setup({ users, devices });
+    await connected(h, item({ key: '3', user: '3', player: 'device-tv' }));
+    expect(h.adapter.current().sessions[0]).toMatchObject({
+      attribution: 'other',
+      placement: { deviceKey: 'living-room-tv', location: 'room' },
+    });
+  });
+
+  it('keeps them when the operator allows it', async () => {
+    const h = setup({ users, publishOtherDetails: true });
+    await connected(h, guestItem());
+    expect(h.adapter.current().sessions[0]).toMatchObject({
+      attribution: 'other',
+      title: 'Private Guest Film',
+      user: { name: 'guest-user' },
+      player: { name: 'Guest bedroom TV' },
+    });
   });
 });

@@ -8,6 +8,7 @@ import {
   defaultPlexClientIdentifier,
   parsePlexNotifications,
   parsePlexSessions,
+  plexBaseUrlWarning,
   resolveAttribution,
   resolvePlacement,
   unknownPlexObservation,
@@ -25,6 +26,7 @@ describe('Plex configuration', () => {
       users: [],
       devices: [],
       ignoreMediaTypes: [],
+      publishOtherDetails: false,
     });
     expect(PlexConfigSchema.safeParse({ ...base, extra: 1 }).success).toBe(
       false,
@@ -66,6 +68,32 @@ describe('Plex configuration', () => {
     [
       'a device with nothing to match',
       { devices: [{ id: 'tv', label: 'TV', match: {}, location: 'room' }] },
+    ],
+    [
+      'a room device matched only by product',
+      {
+        devices: [
+          {
+            id: 'tv',
+            label: 'TV',
+            match: { product: 'Plex for Apple TV' },
+            location: 'room',
+          },
+        ],
+      },
+    ],
+    [
+      'a room device matched only by platform',
+      {
+        devices: [
+          {
+            id: 'tv',
+            label: 'TV',
+            match: { platform: 'tvOS' },
+            location: 'room',
+          },
+        ],
+      },
     ],
     [
       'duplicate device ids',
@@ -225,6 +253,24 @@ describe('Plex parsing', () => {
     expect(parsed.sessions[0]!.sessionKey).toBe('7');
   });
 
+  it('treats a position or duration outside the believable range as unknown', () => {
+    const [session] = parsePlexSessions(
+      container(item({ offset: 1e20, duration: 1e20 })),
+    )!.sessions;
+    expect(session).toMatchObject({ viewOffsetMs: 0, durationMs: null });
+    const [negative] = parsePlexSessions(
+      container(item({ offset: -1e20, duration: Number.MAX_VALUE })),
+    )!.sessions;
+    expect(negative).toMatchObject({ viewOffsetMs: 0, durationMs: null });
+    expect(parsePlexNotifications(notification('1', 'playing', 1e20))).toEqual([
+      { sessionKey: '1', state: 'playing', viewOffsetMs: null },
+    ]);
+    for (const parsed of parsePlexSessions(
+      container(item({ offset: 1e20, duration: 1e20 })),
+    )!.sessions)
+      expect(Number.isSafeInteger(parsed.viewOffsetMs)).toBe(true);
+  });
+
   it('reads only playback notifications', () => {
     expect(
       parsePlexNotifications(fixture('notification-playing.json')),
@@ -295,6 +341,33 @@ describe('Plex attribution and placement', () => {
       location: 'unknown',
       computerDeviceId: null,
     });
+  });
+});
+
+describe('Plex base URL warning', () => {
+  it.each([
+    'https://plex.example.com:32400',
+    'http://localhost:32400',
+    'http://127.0.0.1:32400',
+    'http://192.168.1.10:32400',
+    'http://10.0.0.5:32400',
+    'http://172.20.0.2:32400',
+    'http://100.101.102.103:32400',
+    'http://plex:32400',
+    'http://plex.local:32400',
+    'http://[::1]:32400',
+    'http://[fd12:3456::1]:32400',
+  ])('accepts %s silently', (baseUrl) => {
+    expect(plexBaseUrlWarning(baseUrl)).toBeNull();
+  });
+
+  it.each([
+    'http://plex.example.com:32400',
+    'http://203.0.113.7:32400',
+    'http://172.32.0.1:32400',
+    'http://[2001:db8::1]:32400',
+  ])('warns about plain http to %s', (baseUrl) => {
+    expect(plexBaseUrlWarning(baseUrl)).toContain('https');
   });
 });
 

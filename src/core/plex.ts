@@ -16,6 +16,11 @@ const Text = (max: number) => z.string().max(max);
 const EnvironmentNameSchema = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
 const TitleLimit = 120;
 const MaxSessions = 64;
+/** Longest position or duration Lugn believes: ten years, in milliseconds. */
+const MaxMilliseconds = 315_360_000_000;
+
+/** Most sessions one observation carries, live and just-ended together. */
+export const PLEX_MAX_SESSIONS = MaxSessions;
 
 export const PlexSessionStateSchema = z.enum([
   'playing',
@@ -197,6 +202,11 @@ export const PlexConfigSchema = z
     devices: z.array(PlexDeviceConfigSchema).max(32).default([]),
     /** Media types left out entirely, for example trailers (`clip`). */
     ignoreMediaTypes: z.array(PlexMediaTypeSchema).max(5).default([]),
+    /**
+     * Titles and Plex user and player names of sessions that are not provably
+     * Lugn's own stay out of room state unless this is set.
+     */
+    publishOtherDetails: z.boolean().default(false),
   })
   .strict()
   .superRefine((config, context) => {
@@ -232,9 +242,59 @@ export const PlexConfigSchema = z
           message: 'Plex device ids must be unique',
         });
       deviceIds.add(device.id);
+      const { machineIdentifier, name } = device.match;
+      if (
+        device.location === 'room' &&
+        machineIdentifier === undefined &&
+        name === undefined
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['devices', index, 'match'],
+          message:
+            'a device in the room must match a machineIdentifier or a name, not only a product or platform',
+        });
     }
   });
 export type PlexConfig = z.output<typeof PlexConfigSchema>;
+
+/**
+ * A warning when the token would travel in clear text over a network that is
+ * not obviously private; null when the address is HTTPS or private.
+ */
+export function plexBaseUrlWarning(baseUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:') return null;
+  const host = url.hostname.toLowerCase();
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  let privateHost: boolean;
+  if (v4 !== null) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    privateHost =
+      a === 10 ||
+      a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
+  } else if (host.startsWith('[')) {
+    privateHost = host === '[::1]' || /^\[(f[cd]|fe[89ab])/.test(host);
+  } else {
+    privateHost =
+      host === 'localhost' ||
+      !host.includes('.') ||
+      /\.(local|lan|home|internal|ts\.net)$/.test(host);
+  }
+  return privateHost
+    ? null
+    : 'baseUrl uses plain http to a host that is not on a private network; the token would be sent unencrypted. Use https.';
+}
 
 /** Lugn's Plex client id when none is configured: stable for one host. */
 export function defaultPlexClientIdentifier(hostName: string): string {
@@ -247,7 +307,14 @@ const Identifier = z
   .union([z.string(), z.number()])
   .transform((value) => String(value));
 const OptionalText = z.string().optional().catch(undefined);
-const OptionalNumber = z.number().finite().optional().catch(undefined);
+// A number outside the believable range is unknown, never a huge position.
+const OptionalNumber = z
+  .number()
+  .finite()
+  .min(-MaxMilliseconds)
+  .max(MaxMilliseconds)
+  .optional()
+  .catch(undefined);
 
 const RawSessionSchema = z.object({
   sessionKey: Identifier.pipe(z.string().min(1).max(64)),

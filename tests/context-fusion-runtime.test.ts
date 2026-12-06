@@ -48,7 +48,10 @@ afterEach(async () => {
   directory = undefined;
 });
 
-async function start(contextFusion: Record<string, unknown> | undefined) {
+async function start(
+  contextFusion: Record<string, unknown> | undefined,
+  extra: Record<string, unknown> = {},
+) {
   directory = await mkdtemp(join(tmpdir(), 'lugn-context-fusion-runtime-'));
   vi.stubEnv('LUGN_TEST_HA_TOKEN', 'test-ha-token');
   const path = join(directory, 'runtime.json');
@@ -67,6 +70,7 @@ async function start(contextFusion: Record<string, unknown> | undefined) {
       },
       scenes: [],
       ...(contextFusion ? { contextFusion } : {}),
+      ...extra,
     }),
   );
   return startRuntime(path, {
@@ -134,7 +138,10 @@ describe('context fusion in the composed runtime', () => {
 
   it('leaves no timer behind after stop', async () => {
     vi.useFakeTimers();
-    const runtime = await start({ mode: 'active', devices: profiles });
+    const runtime = await start(
+      { mode: 'active', devices: profiles },
+      { dynamicLighting: { targets: { 'lighting.entry': 'main' } } },
+    );
     runtime.engine.acceptComputerObservation(
       observation('desktop', { inputAgeMs: 100 }, Date.now()),
     );

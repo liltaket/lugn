@@ -89,6 +89,8 @@ export async function runPlexSessionsCli(
       ...config,
       clientIdentifier:
         config.clientIdentifier ?? defaultPlexClientIdentifier(hostname()),
+      // An operator tool: nothing here reaches room state.
+      publishOtherDetails: true,
     },
     token,
     ...(dependencies.transport === undefined
