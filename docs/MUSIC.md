@@ -1,5 +1,18 @@
 # Music
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Dashboard controls](#dashboard-controls) — dashboard buttons, and manual and automatic volume fades
+- [Lyrics](#lyrics) — timed lyrics from LRCLIB and following playback position
+- [Verification after missing feedback](#verification-after-missing-feedback) — what Lugn does when an accepted command gets no feedback
+- [Automatic playback rules](#automatic-playback-rules) — pause on empty, resume on entry, the 23:00 rule
+- [Volume policy](#volume-policy) — daily offset curve, per-player manual/auto authority selector
+- [Restart and durability](#restart-and-durability) — what music intent survives a restart
+- [State and command confirmation](#state-and-command-confirmation) — observed versus accepted state, command ledger matching
+- [Current limitations](#current-limitations) — known gaps; verification evidence lives in [MUSIC-VERIFICATION](MUSIC-VERIFICATION.md)
+
 Lugn controls music targets through explicit semantic IDs such as `music.room`.
 Each target may use either a direct LAN WiiM transport (`wiim.music`, using
 the WiiM HTTPS HTTP API with HTTP/1.1 keep-alive and UPnP GENA push events —

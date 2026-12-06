@@ -1,5 +1,19 @@
 # Computer observations and targeted playback
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Configuration](#configuration) — `computers` under `mqtt`, shared broker and device ID
+- [Liveness and recovery](#liveness-and-recovery) — payload validation, session changes, expiry
+- [State and dashboard](#state-and-dashboard) — `state.computer` shape and where it surfaces
+- [Validation](#validation) — which tests cover the MQTT adapter
+- [Browser and window context](#browser-and-window-context) — browser extension and KWin visible-window blocks
+- [Optical now playing on Nest dashboards](#optical-now-playing-on-nest-dashboards) — artwork options, mapping the receiver input to a computer, choosing the playing player
+- [Optional Optical playback control](#optional-optical-playback-control) — pause, resume, previous, next, seek on the computer input
+- [Fast WiiM Optical switching](#fast-wiim-optical-switching) — the agent switching the WiiM to Optical itself
+- [Optional display sleep and wake](#optional-display-sleep-and-wake) — policy with `power` feedback, away handling, Släck from the bed, inactivity sleep, open-loop fallback, panel settings, state
+
 Lugn optionally consumes the Linux Desktop Agent MQTT v1 protocol. Configure
 both services with the same broker, topic prefix and unique device ID. The
 canonical wire schemas and fixtures are maintained with the Linux agent under
