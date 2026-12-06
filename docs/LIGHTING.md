@@ -156,6 +156,55 @@ physical light output. CCT follows HA's nominal 2000–6535 K mapping; WLED's
 8-bit quantization is matched back to the last requested Kelvin value when
 the reported code agrees.
 
+### Monitor light bar on native firmware (lamp15)
+
+The Yeelight monitor light bar (`lamp15`) can run its own native firmware
+(UDP control with a status reply, and realtime rear frames). Lugn then
+drives its front white and rear RGB directly over UDP, with the same logical
+targets as before. Both targets stay mapped in `homeAssistant.entities`: those
+stock-firmware entities are the fallback while the native firmware does not
+answer (a power cut boots stock firmware until the native one is confirmed).
+
+```json
+"lamp15": {
+  "host": "192.0.2.108",
+  "front": { "target": "lighting.yeelight_monitor_front" },
+  "rear": { "target": "lighting.yeelight_monitor_back" }
+}
+```
+
+Optional settings and defaults:
+
+- `pollMs` (5000): status poll. Two missed polls, or an unanswered command
+  (300 ms, one retry), switch both targets to the Home Assistant entities;
+  they first report `unavailable`, so the change is a recovery and never a
+  manual override. A later reply switches back the same way and the engine
+  re-applies the scene.
+- `front.transitionMs`, `rear.transitionMs` (500): the lamp's own fade for
+  ordinary commands; `immediate` commands (entry prelight) use 0.
+- `front.minPermille` (1), `front.maxPermille` (1000), `front.gamma` (2.2):
+  Lugn's brightness is linear light, as for other lights; the firmware's
+  permille already applies gamma 2.2, so 1 % is the dimmest stable glow and
+  12 % is about 12 % of full light (369 permille). Below 100 permille the
+  firmware lights only the warm bank by design. `gamma: 1` sends the
+  percentage straight through instead.
+- `rear.maxBrightness` (100): light at Lugn's 100 %, for the solid colour and
+  for streamed frames. A colour temperature on the rear is shown as that white
+  tint.
+- `rear.flip` (true): the wire starts at the right end as mounted.
+- `rear.multiColour` (`automatic`): spread one accent colour as a gentle,
+  still three-tone gradient. `automatic` does it for colours Lugn picks itself
+  (Dynamisk), `always` also for scene and hand-set colours, `off` never.
+- `boot`: firmware runtime settings pushed when Lugn first reaches the lamp
+  and after every reboot (uptime going backwards), by the firmware's parameter names:
+  `profile` (`name`, `dither`, `dither_floor`, `dither_max`, `rise_ms`,
+  `fall_ms`, `tick_hz`), `calib`, `front` and `back` parameters. The lamp keeps
+  them in RAM only.
+
+State comes from the status reply (target values, so a fade reads as its end
+point). Values Lugn sent read back exactly; a clamped colour temperature reads
+back as the one requested. A change made by another client on the LAN shows up within one poll as an external change.
+
 The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
 have these built-in room-wide definitions.

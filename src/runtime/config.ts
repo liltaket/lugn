@@ -18,6 +18,7 @@ import {
   type ResolvedAssistantEntitiesConfig,
 } from '../adapters/assistant-entities-mqtt.js';
 import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
+import { Lamp15ConfigSchema } from '../adapters/lamp15.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
@@ -530,6 +531,11 @@ const FileConfigSchema = z
     wiim: WiimConfigSchema.optional(),
     lyrics: LyricsConfigSchema.optional(),
     homeAssistant: HomeAssistantConfigSchema,
+    /**
+     * The lamp15 monitor light bar's native firmware; its two targets keep
+     * their homeAssistant.entities mappings as the stock-firmware fallback.
+     */
+    lamp15: Lamp15ConfigSchema.optional(),
     lightingControlModes: LightingControlModesSchema.default({}),
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
@@ -691,6 +697,22 @@ const FileConfigSchema = z
         message: 'At least one Home Assistant light mapping is required',
       });
     }
+    if (config.lamp15)
+      for (const side of ['front', 'rear'] as const) {
+        const target = config.lamp15[side].target;
+        if (!configuredLights.has(target))
+          context.addIssue({
+            code: 'custom',
+            path: ['lamp15', side, 'target'],
+            message: `lamp15 target ${target} must stay mapped in homeAssistant.entities (the stock-firmware fallback)`,
+          });
+        if (target in config.homeAssistant.wledCct)
+          context.addIssue({
+            code: 'custom',
+            path: ['lamp15', side, 'target'],
+            message: `lamp15 target ${target} is already a WLED CCT target`,
+          });
+      }
 
     const scenes = config.scenes ?? defaultScenes;
     if (
@@ -713,6 +735,15 @@ const FileConfigSchema = z
             code: 'custom',
             path: ['scenes', sceneIndex, 'lighting', target, 'rgb'],
             message: 'Dedicated WLED CCT targets cannot use RGB',
+          });
+        if (
+          scene.lighting[target]?.rgb !== undefined &&
+          target === config.lamp15?.front.target
+        )
+          context.addIssue({
+            code: 'custom',
+            path: ['scenes', sceneIndex, 'lighting', target, 'rgb'],
+            message: 'The lamp15 front light is white only',
           });
         if (configuredLights.has(target)) continue;
         context.addIssue({
@@ -807,6 +838,7 @@ export type RuntimeConfig = {
     music: z.output<typeof WiimMusicMappingsSchema>;
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
+  lamp15?: z.output<typeof Lamp15ConfigSchema>;
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
@@ -1055,6 +1087,7 @@ export function loadRuntimeConfig(
     },
     ...(mqtt === undefined ? {} : { mqtt }),
     ...(fileConfig.lyrics === undefined ? {} : { lyrics: fileConfig.lyrics }),
+    ...(fileConfig.lamp15 === undefined ? {} : { lamp15: fileConfig.lamp15 }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),

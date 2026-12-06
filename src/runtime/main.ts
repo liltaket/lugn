@@ -46,6 +46,7 @@ import {
   type GoveeControlClient,
 } from '../adapters/govee-preset-lighting.js';
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
+import { createLamp15Transport } from './lamp15-transport.js';
 import { HomeAssistantSwitchAdapter } from '../adapters/home-assistant-switch.js';
 import {
   HomeAssistantWebSocketTransport,
@@ -174,6 +175,15 @@ export async function startRuntime(
     },
     homeAssistantFetch,
     systemClock,
+    config.lamp15
+      ? {
+          lamp15: {
+            config: config.lamp15,
+            transport: createLamp15Transport(config.lamp15.host),
+            log: (message) => console.info(`[lugn] ${message}`),
+          },
+        }
+      : {},
   );
   const goveeLighting = config.govee
     ? new GoveePresetLightingAdapter(
@@ -1483,6 +1493,7 @@ export async function startRuntime(
     if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
     await wiimMusic?.stop();
     homeAssistantSocket.stop();
+    homeAssistantLighting.close();
     await lightingIntentStore.stop().catch(() => undefined);
     engine.dispose();
     await mqttSubscriber?.stop();
@@ -1536,6 +1547,7 @@ export async function startRuntime(
       if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
       await wiimMusic?.stop();
       homeAssistantSocket.stop();
+      homeAssistantLighting.close();
       try {
         await mqttSubscriber?.stop();
       } finally {

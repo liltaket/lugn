@@ -426,6 +426,96 @@ describe('runtime configuration cross references', () => {
         'Invalid configuration',
       );
   });
+  it('accepts the lamp15 native firmware with defaults and keeps its fallback mapped', () => {
+    const lampConfig = (lamp15: unknown, scenes: unknown[] = []) => ({
+      ...minimal,
+      homeAssistant: {
+        ...minimal.homeAssistant,
+        entities: {
+          ...minimal.homeAssistant.entities,
+          'lighting.monitor_front': 'light.yeelight_lamp15',
+          'lighting.monitor_back': 'light.yeelight_lamp15_ambilight',
+        },
+      },
+      scenes,
+      lamp15,
+    });
+    const lamp15 = {
+      host: '192.0.2.108',
+      front: { target: 'lighting.monitor_front' },
+      rear: { target: 'lighting.monitor_back' },
+    };
+    expect(loadConfig(lampConfig(lamp15)).lamp15).toEqual({
+      ...lamp15,
+      pollMs: 5_000,
+      front: {
+        target: 'lighting.monitor_front',
+        transitionMs: 500,
+        minPermille: 1,
+        maxPermille: 1000,
+        gamma: 2.2,
+      },
+      rear: {
+        target: 'lighting.monitor_back',
+        transitionMs: 500,
+        maxBrightness: 100,
+        flip: true,
+        multiColour: 'automatic',
+      },
+      boot: {},
+      music: {
+        enabled: true,
+        speed: 1,
+        intensity: 0.7,
+        brightness: 1,
+        pausedLevel: 0.45,
+        fps: 25,
+        excludeScenes: [],
+      },
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          boot: { profile: { name: 'quality' }, calib: { ww_gain: 1250 } },
+        }),
+      ).lamp15?.boot,
+    ).toEqual({ profile: { name: 'quality' }, calib: { ww_gain: 1250 } });
+    for (const invalid of [
+      { ...lamp15, host: 'lamp15.local' },
+      { ...lamp15, rear: { target: 'lighting.monitor_front' } },
+      { ...lamp15, front: { target: 'lighting.missing' } },
+      {
+        ...lamp15,
+        front: {
+          target: 'lighting.monitor_front',
+          minPermille: 900,
+          maxPermille: 800,
+        },
+      },
+      { ...lamp15, boot: { calib: { unknown_gain: 1 } } },
+      { ...lamp15, music: { fps: 120 } },
+      { ...lamp15, unknown: true },
+    ])
+      expect(() => loadConfig(lampConfig(invalid))).toThrow(
+        'Invalid configuration',
+      );
+    expect(
+      captureConfigError(() =>
+        loadConfig(
+          lampConfig(lamp15, [
+            {
+              id: 'scene.red',
+              name: 'Red',
+              lighting: {
+                'lighting.monitor_front': { power: true, rgb: [255, 0, 0] },
+              },
+            },
+          ]),
+        ),
+      ).message,
+    ).toContain('white only');
+  });
   it('validates per-light control modes and requires mapped targets', () => {
     expect(loadConfig(minimal).lightingControlModes).toEqual({});
     expect(
