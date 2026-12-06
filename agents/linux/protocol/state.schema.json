@@ -146,6 +146,50 @@
             }
           ]
         },
+        "device": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "form",
+            "display_awake",
+            "lid_closed",
+            "external_displays",
+            "power_source",
+            "battery_percent",
+            "battery_charging",
+            "input_idle_ms",
+            "camera_in_use",
+            "microphone_in_use",
+            "at_home"
+          ],
+          "properties": {
+            "platform": { "type": "string", "pattern": "^[a-z0-9_-]{1,16}$" },
+            "form": { "enum": ["laptop", "desktop", null] },
+            "display_awake": { "type": ["boolean", "null"] },
+            "lid_closed": { "type": ["boolean", "null"] },
+            "external_displays": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 16
+            },
+            "power_source": { "enum": ["ac", "battery", null] },
+            "battery_percent": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 100
+            },
+            "battery_charging": { "type": ["boolean", "null"] },
+            "input_idle_ms": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 604800000
+            },
+            "camera_in_use": { "type": ["boolean", "null"] },
+            "microphone_in_use": { "type": ["boolean", "null"] },
+            "at_home": { "type": ["boolean", "null"] }
+          }
+        },
         "browser": {
           "type": "object",
           "additionalProperties": false,
