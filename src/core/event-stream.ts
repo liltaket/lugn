@@ -85,6 +85,7 @@ export function applyStateUpdate(
     switches,
     music,
     computer,
+    context,
     intent,
     commands,
     diagnostics,
@@ -101,6 +102,7 @@ export function applyStateUpdate(
   if (switches !== undefined) newState.switches = cloneDeep(switches);
   if (music !== undefined) newState.music = cloneDeep(music);
   if (computer !== undefined) newState.computer = cloneDeep(computer);
+  if (context !== undefined) newState.context = cloneDeep(context);
   if (intent !== undefined) newState.intent = cloneDeep(intent);
   if (commands !== undefined) newState.commands = cloneDeep(commands);
   if (diagnostics !== undefined)

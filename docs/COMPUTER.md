@@ -151,6 +151,13 @@ advisory context for lighting: it changes nothing by itself, and the room's
 is the only consumer. Observation-only configuration still does not change
 lighting, music or room sessions.
 
+## Several computers
+
+With more than one computer, [context fusion](CONTEXT-FUSION.md) can weigh them
+against each other and the presence sensors: a fixed desktop in use is strong
+evidence that someone is in the room, a laptop is not. It is off by default,
+read-only context, and never changes presence or sends a command.
+
 ## Optical now playing on Nest dashboards
 
 ### Optional album art and Firefox thumbnails

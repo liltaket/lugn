@@ -106,6 +106,76 @@
       : '';
   }
 
+  // Fused context (docs/CONTEXT-FUSION.md): read-only, shown only when
+  // `contextFusion.mode` is not off. One line under the heading.
+  const LEVEL = {
+    present: 'Närvarande',
+    likely: 'Troligen här',
+    unknown: 'Oklart',
+    unlikely: 'Troligen inte här',
+    absent: 'Ingen i rummet',
+  };
+  const SIGNAL = {
+    input: 'tangentbord/mus',
+    session_active: 'aktiv',
+    app_active: 'program i fokus',
+    media_playing: 'spelar media',
+    audio: 'ljud',
+    playback: 'uppspelning',
+    call: 'samtal',
+    locked: 'låst',
+    idle: 'vilar',
+    lid_closed: 'stängt lock',
+    display_off: 'skärmen av',
+    device_away: 'inte hemma',
+  };
+  const STATE = {
+    active: 'aktiv',
+    idle: 'vilar',
+    locked: 'låst',
+    lid_closed: 'stängt lock',
+    display_off: 'skärmen av',
+  };
+  const CONFLICT = {
+    sensor_empty_desk_input: 'sensorn ser ingen men skrivbordet används',
+    sensor_empty_computer_active: 'sensorn och datorn är oense',
+    home_away_but_active: 'borta enligt Home Assistant men datorn används',
+    home_away_sensor_occupied:
+      'borta enligt Home Assistant men sensorn ser någon',
+    elsewhere_device_active: 'en dator i ett annat rum används',
+  };
+
+  /** The one line, or '' when fusion is off or has not produced anything yet. */
+  function contextLine(context, names) {
+    const estimate = context?.estimate;
+    if (!context || context.mode === 'off' || !estimate) return '';
+    const nameOf = (id) =>
+      names?.[id] || `${id.charAt(0).toUpperCase()}${id.slice(1)}`;
+    const parts = [
+      `Närvaro: ${LEVEL[estimate.inRoom.level] ?? estimate.inRoom.level}`,
+    ];
+    const conflict = estimate.inRoom.conflicts
+      .map((id) => CONFLICT[id])
+      .filter(Boolean)[0];
+    if (conflict) parts[0] += ` (${conflict})`;
+    if (estimate.primaryDeviceId)
+      parts.push(
+        `${context.mode === 'active' ? 'Styr' : 'Skulle styra'}: ${nameOf(estimate.primaryDeviceId)}`,
+      );
+    for (const [id, device] of Object.entries(estimate.devices ?? {})) {
+      if (device.state === 'unavailable') continue;
+      const signals = (device.signals ?? [])
+        .map((kind) => SIGNAL[kind])
+        .filter(Boolean)
+        .slice(0, 3);
+      parts.push(
+        `${nameOf(id)}: ${signals.length ? signals.join(', ') : (STATE[device.state] ?? device.state)}`,
+      );
+    }
+    return parts.join(' · ');
+  }
+  globalThis.lugnComputerContext = { contextLine };
+
   function reading(label) {
     const card = el('article', 'cp-card cp-reading');
     const value = el('strong', 'cp-value');
@@ -154,6 +224,8 @@
     const status = el('span', 'cp-status');
     const clock = el('time', 'cp-clock');
     head.append(name, status, clock);
+    const context = el('p', 'cp-context');
+    context.hidden = true;
 
     const readings = el('section', 'cp-readings');
     const cpu = reading('Processor');
@@ -195,9 +267,10 @@
       'cp-empty',
       'Datorn skickar ingen statistik just nu.',
     );
-    root.replaceChildren(head, readings, lower, empty);
+    root.replaceChildren(head, context, readings, lower, empty);
     dom = {
       name,
+      context,
       status,
       clock,
       readings,
@@ -240,6 +313,9 @@
     );
     setText(dom.status, statusText(chosen?.device));
     setText(dom.clock, timeFmt.format(serverNow()));
+    const line = contextLine(data?.state?.context, data?.computerNames);
+    dom.context.hidden = !line;
+    setText(dom.context, line);
 
     dom.empty.hidden = Boolean(stats);
     dom.readings.hidden = !stats;
