@@ -3,6 +3,7 @@ import type { Clock, TimerHandle } from '../core/clock.js';
 import { isHumanActor } from '../core/automation-holds.js';
 import {
   browserContext,
+  frontFullscreen,
   viewingHold,
   type ViewingHold,
 } from '../core/dynamic-context.js';
@@ -633,7 +634,12 @@ export class DynamicLightingController {
     return {
       locked: observation.observed.locked,
       idle,
-      fullscreen: observation.observed.fullscreen,
+      fullscreen:
+        observation.observed.fullscreen === true ||
+        (config.viewing.enabled &&
+          frontFullscreen(observation.observed, desktopNow))
+          ? true
+          : observation.observed.fullscreen,
       activity,
       steamAppId:
         activity === 'gaming'

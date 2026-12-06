@@ -107,7 +107,7 @@ Playback status is Playing/Paused/Stopped or null. `content_type` is explicit xe
 not inferred from URL, title or browser identity.
 
 `inference` is advisory, separate from observations. Precedence:
-locked/idle → idle; configured active game app ID or `steam_app_` resource class
+locked/idle → idle; configured active game app ID or a game resource class (`steam_app_*`, `*.x86_64`, `*.exe`, `gamescope`)
 → gaming; configured video/music app ID plus playback evidence → video/music;
 playing MPRIS explicit video/audio content type → video/music; focused app →
 desktop; otherwise unknown. Fullscreen alone does not establish video/gaming.

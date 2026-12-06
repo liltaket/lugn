@@ -105,7 +105,7 @@ pub fn classify(
     let result = if s.locked == Some(true) || s.idle == Some(true) {
         ("idle", "locked_or_idle")
     } else if let Some(app) = &s.active_application {
-        if games.contains(&app.app_id) || app.resource_class.starts_with("steam_app_") {
+        if games.contains(&app.app_id) || is_game_class(&app.resource_class) {
             ("gaming", "application_rule")
         } else if video.contains(&app.app_id) && playing(s) {
             ("video", "application_rule_and_playback")
@@ -121,6 +121,32 @@ pub fn classify(
         activity: result.0.into(),
         basis: result.1.into(),
     }
+}
+/// Window classes that belong to games: Steam (`steam_app_<id>`, also set by
+/// Heroic and umu), native Unity/Unreal builds (`velocidrone.x86_64`), Wine and
+/// Proton executables (`gta5_enhanced.exe`) and gamescope. Lugn applies the same
+/// rules to the visible window list.
+pub fn is_game_class(resource_class: &str) -> bool {
+    let name = resource_class.trim().to_ascii_lowercase();
+    if name == "gamescope" {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("steam_app_") {
+        return !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    }
+    let stem = name
+        .strip_suffix(".x86_64")
+        .or_else(|| name.strip_suffix(".exe"));
+    stem.is_some_and(|stem| {
+        !stem.is_empty()
+            && stem.as_bytes()[0].is_ascii_alphanumeric()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
 }
 fn playing(s: &Observations) -> bool {
     s.audio.as_ref().is_some_and(|a| a.playing)
@@ -211,6 +237,37 @@ mod tests {
             serde_json::to_value(a).unwrap(),
             serde_json::from_str::<serde_json::Value>(bytes).unwrap()
         );
+    }
+    #[test]
+    fn game_window_classes_are_recognised_beyond_steam_ids() {
+        for class in [
+            "steam_app_123",
+            "steam_app_umu-3240220",
+            "velocidrone.x86_64",
+            "GTA5_Enhanced.exe",
+            "gamescope",
+        ] {
+            assert!(is_game_class(class), "{class}");
+            let s = Observations {
+                active_application: Some(Application {
+                    resource_class: class.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert_eq!(classify(&s, &[], &[], &[]).activity, "gaming", "{class}");
+        }
+        for class in [
+            "zen",
+            "heroic",
+            "com.t3tools.T3Code",
+            ".exe",
+            "steam_app_",
+            "x86_64",
+            "",
+        ] {
+            assert!(!is_game_class(class), "{class}");
+        }
     }
     #[test]
     fn explicit_media_types_and_app_rules_require_playback() {

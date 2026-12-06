@@ -107,7 +107,9 @@ MQTT retains only the latest state during outages or slow acknowledgements.
 
 Classification is conservative and advisory. Configure exact KWin app IDs using
 `gaming_app_ids`, `video_app_ids`, `music_app_ids` after observing local values.
-Steam game resource classes are recognized. Fullscreen and generic browser/audio
+Game window classes are recognized without configuration: Steam and Heroic/umu
+(`steam_app_<id>`), native Unity and Unreal builds (`*.x86_64`), Wine and Proton
+executables (`*.exe`) and `gamescope`. Fullscreen and generic browser/audio
 activity alone do not identify gaming/video/music. See the canonical
 [MQTT v1 contract](protocol/README.md), schemas and fixtures for fields, precedence,
 freshness rules, session/sequence handling and retained-message semantics.

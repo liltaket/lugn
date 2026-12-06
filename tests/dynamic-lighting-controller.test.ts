@@ -754,6 +754,8 @@ type View = {
   /** The agent's own classification; it sees a paused video as plain desktop. */
   activity?: ComputerActivityClass;
   fullscreen?: boolean;
+  /** What KWin's active-window flag says, when it differs from the browser's. */
+  kwinFullscreen?: boolean;
   app?: { id: string; resourceClass: string };
   category?: 'video' | 'mail' | 'assistant';
   page?: 'watch' | 'home' | 'results' | null;
@@ -776,7 +778,7 @@ function show(f: Fixture, view: View): void {
   const now = f.clock.now();
   const category = view.category ?? 'video';
   f.computer(view.activity ?? 'desktop', {
-    fullscreen: view.fullscreen ?? false,
+    fullscreen: view.kwinFullscreen ?? view.fullscreen ?? false,
     activeApplication: view.app ?? zen,
     browser: {
       name: 'zen',
@@ -843,6 +845,34 @@ async function stay(f: Fixture, ms: number, view: () => View): Promise<void> {
 }
 
 describe('dynamic lighting controller with browser context', () => {
+  it('sees a full-screen video the active-window flag missed as a cinema', async () => {
+    const f = await fixture({});
+    show(f, {
+      activity: 'video',
+      fullscreen: true,
+      kwinFullscreen: false,
+      media: 'playing',
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      reason: 'fullscreen_media',
+    });
+  });
+
+  it('does not make a windowed video a cinema just because the browser is in front', async () => {
+    const f = await fixture({});
+    show(f, {
+      activity: 'video',
+      fullscreen: false,
+      media: 'playing',
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
   it('keeps a full-screen room dark through a pause, and lets go only after the hold', async () => {
     const f = await fixture({ viewing: { pausedHoldMs: 10 * MIN } });
     show(f, { activity: 'video', fullscreen: true, media: 'playing' });

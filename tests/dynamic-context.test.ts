@@ -3,6 +3,8 @@ import type { ComputerBrowser } from '../src/core/computer.js';
 import {
   browserContext,
   DynamicViewingConfigSchema,
+  frontFullscreen,
+  isGameWindowClass,
   isTiledCinema,
   viewingHold,
   type DynamicFront,
@@ -344,5 +346,109 @@ describe('browser context', () => {
     );
     expect(context.videoPlaying).toBeNull();
     expect(context.front).toBeNull();
+  });
+});
+
+describe('game windows', () => {
+  it('recognises Steam, native Unity, Wine and gamescope window classes', () => {
+    for (const name of [
+      'steam_app_620',
+      'steam_app_umu-3240220',
+      'velocidrone.x86_64',
+      'GTA5_Enhanced.exe',
+      'gamescope',
+    ])
+      expect(isGameWindowClass(name), name).toBe(true);
+    for (const name of ['zen', 'heroic', 'steam', '.exe', 'steam_app_', null])
+      expect(isGameWindowClass(name), String(name)).toBe(false);
+  });
+});
+
+describe('full screen in front', () => {
+  const zenApp = { id: 'zen', resourceClass: 'zen' };
+  const feed = (
+    window: Partial<ComputerBrowser['windows'][number]>,
+    mediaFullscreen = false,
+  ): ComputerBrowser => ({
+    name: 'zen',
+    updatedAt: NOW,
+    focused: true,
+    windows: [
+      {
+        focused: true,
+        focusedAt: null,
+        state: 'normal',
+        tab: {
+          category: 'video',
+          site: 'youtube',
+          page: 'watch',
+          pageAt: null,
+          activatedAt: null,
+          audible: true,
+          visible: true,
+          media: {
+            state: 'playing',
+            stateAt: null,
+            changedAt: null,
+            fullscreen: mediaFullscreen,
+            ad: false,
+            live: false,
+            interactionAt: null,
+          },
+        },
+        ...window,
+      },
+    ],
+    background: [],
+  });
+
+  it('takes the window list as evidence for any application', () => {
+    expect(
+      frontFullscreen(
+        {
+          browser: null,
+          activeApplication: { id: null, resourceClass: 'velocidrone.x86_64' },
+          visibleApplications: [
+            {
+              id: null,
+              resourceClass: 'velocidrone.x86_64',
+              fullscreen: true,
+              active: true,
+              sharePercent: 100,
+            },
+          ],
+        },
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it('takes the browser in front being full screen as evidence', () => {
+    const readings = (browser: ComputerBrowser, app = zenApp) => ({
+      browser,
+      activeApplication: app,
+      visibleApplications: null,
+    });
+    expect(frontFullscreen(readings(feed({ state: 'fullscreen' })), NOW)).toBe(
+      true,
+    );
+    expect(frontFullscreen(readings(feed({}, true)), NOW)).toBe(true);
+    expect(frontFullscreen(readings(feed({})), NOW)).toBe(false);
+    // Another application in front, or a feed that has gone quiet, says nothing.
+    expect(
+      frontFullscreen(
+        readings(feed({ state: 'fullscreen' }), {
+          id: 'konsole',
+          resourceClass: 'konsole',
+        }),
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      frontFullscreen(
+        readings({ ...feed({ state: 'fullscreen' }), updatedAt: NOW - 5 * M }),
+        NOW,
+      ),
+    ).toBe(false);
   });
 });

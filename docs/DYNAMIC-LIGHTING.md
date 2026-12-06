@@ -285,9 +285,12 @@ lights off, decoration dim and warm, the bias light low, and the accent lamps
 in the cover's colours at `cinemaBrightness`. A game in a window is `desk`, with
 the cover colours at the desk level.
 
-- The game is recognised by the window class `steam_app_<id>` that the desktop
-  agent already reports, together with the `gaming` activity. Games started
-  outside Steam have no cover: the accent lamps follow the music if any plays,
+- The `gaming` activity comes from the desktop agent, which recognises a game
+  by its window class: `steam_app_<id>` (Steam, and Heroic or umu games such as
+  GTA V Enhanced, which carry the Steam id), `*.x86_64` (native Unity and Unreal
+  builds such as Velocidrone), `*.exe` (Wine and Proton) and `gamescope`. Every
+  such game gets the same situations: `cinema` full screen, `desk` in a window.
+  A cover needs a Steam id, so games without one (Velocidrone) have no cover: the accent lamps follow the music if any plays,
   otherwise they keep the plain dim warm white (also while a cover is loading
   or unavailable).
 - Lugn fetches the cover once per game from Steam's public CDN
@@ -358,7 +361,10 @@ the display power policy would: PowerDevil lists an application (Firefox, Zen,
 full-screen window has a playing player and sound on that computer. Blockers in
 the display policy's `ignoreIdleBlockers` list are skipped, and "Playing audio"
 never counts. Full screen plus video gives `cinema`; the Musik scene keeps its
-artwork colours but dims them to `cinemaBrightness` while that is true.
+artwork colours but dims them to `cinemaBrightness` while that is true. Full
+screen is also taken from the window list and from the browser itself, because
+KWin's flag for the active window can lag behind or miss a browser's full
+screen; any of the three is enough.
 
 Without music, Dynamisk shows accent lamps as plain white on their white
 channel: 4000 K at 45 % at the desk, warm 2700 K at 30 % in the lounge and

@@ -95,8 +95,51 @@ function matchesBrowser(
     .includes(name);
 }
 
-const isGameClass = (resourceClass: string | null | undefined) =>
-  /^steam_app_\d+$/.test(resourceClass ?? '');
+/**
+ * Window classes that belong to games: Steam (`steam_app_<id>`, also from
+ * Heroic and umu), native Unity and Unreal builds (`velocidrone.x86_64`),
+ * Wine and Proton executables (`gta5_enhanced.exe`) and gamescope. The Linux
+ * agent applies the same rules when it classifies the activity.
+ */
+export function isGameWindowClass(
+  resourceClass: string | null | undefined,
+): boolean {
+  const name = (resourceClass ?? '').trim().toLowerCase();
+  return (
+    /^steam_app_[a-z0-9_-]+$/.test(name) ||
+    /^[a-z0-9][a-z0-9._-]*\.(x86_64|exe)$/.test(name) ||
+    name === 'gamescope'
+  );
+}
+const isGameClass = isGameWindowClass;
+
+/**
+ * True when something says the window in front fills the screen: the window
+ * list marks the active window full screen, or the browser in front is in full
+ * screen. KWin's own flag for the active window can lag behind or miss a
+ * browser's full screen, so this only ever adds evidence, never removes it.
+ */
+export function frontFullscreen(
+  readings: Pick<
+    ComputerReadings,
+    'browser' | 'visibleApplications' | 'activeApplication'
+  >,
+  now: number,
+): boolean {
+  if (readings.visibleApplications?.some((app) => app.active && app.fullscreen))
+    return true;
+  const browser = readings.browser;
+  if (!browser || now - browser.updatedAt > BROWSER_MAX_AGE_MS) return false;
+  const active = readings.activeApplication;
+  if (active ? !matchesBrowser(active, browser.name) : !browser.focused)
+    return false;
+  const focused = browser.windows.find((window) => window.focused);
+  return (
+    focused !== undefined &&
+    focused.state !== 'minimized' &&
+    (focused.state === 'fullscreen' || focused.tab?.media?.fullscreen === true)
+  );
+}
 
 /**
  * Reads the browser feed and the visible window list into the context the
