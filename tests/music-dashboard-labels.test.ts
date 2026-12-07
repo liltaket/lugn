@@ -436,6 +436,43 @@ describe('web music observation labels', () => {
     expect(runInContext('overview.state.revision', ui.context)).toBe(1);
   });
 
+  it.each([
+    ['open', 1, false, 0],
+    ['open but stale', 1, true, 1],
+    ['reconnecting', 0, false, 1],
+  ])(
+    'reads the overview after an action only without a delivering live stream: %s',
+    async (_, readyState, stale, reads) => {
+      const ui = webPanel();
+      const fetch = vi.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/overview')
+            ? overviewPayload(2, 2)
+            : { sceneRevision: 2 },
+      }));
+      Object.assign(ui.context, { fetch, EventSource: { OPEN: 1 } });
+      runInContext(
+        `let csrfToken = 'csrf'; eventSource = { readyState: ${readyState} };
+        overviewStale = ${stale}; render = () => {}; setActionMessage = () => {};`,
+        ui.context,
+      );
+      await runInContext(
+        "invokeCapability('lighting.activateScene', { sceneId: 'scene.cozy' }, 'scene')",
+        ui.context,
+      );
+      const urls = fetch.mock.calls.map(([url]) => url);
+      expect(urls).toContain('/ui/api/capabilities/lighting.activateScene');
+      expect(urls.filter((url) => url.endsWith('/overview'))).toHaveLength(
+        reads,
+      );
+      expect(runInContext("pendingActions.has('scene')", ui.context)).toBe(
+        false,
+      );
+    },
+  );
+
   it('remembers only a few retired instances however often Lugn restarts', () => {
     const ui = liveWebPanel();
     for (let restart = 1; restart <= 40; restart += 1)

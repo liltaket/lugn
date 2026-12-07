@@ -1221,7 +1221,13 @@ async function invokeCapability(capability, input, actionKey) {
           ? 'Önskat läge sparat. Lamporna hålls släckta tills rummet blir upptaget.'
           : 'Begäran skickad. Lampornas rapporterade läge visar om ändringen har nått fram.',
     );
-    await refreshOverview();
+    // The change is published to the live stream; read it only without one.
+    if (
+      !eventSource ||
+      eventSource.readyState !== EventSource.OPEN ||
+      overviewStale
+    )
+      await refreshOverview();
   } catch (error) {
     if (error instanceof SessionExpiredError) {
       if (authProvider === 'clerk' && clerkClient?.session) {

@@ -700,6 +700,107 @@ describe('local capability HTTP API', () => {
     });
     expect(unauthenticatedApi.status).toBe(401);
   });
+
+  it('answers panel scene requests once every lamp has been sent, and still records lamp failures', async () => {
+    const dispatched: string[] = [];
+    let fail = false;
+    const adapter = {
+      dispatch: (command: { target: string }) => {
+        dispatched.push(command.target);
+        // A lamp that never answers, or one that fails.
+        return fail
+          ? Promise.reject(new Error('lamp unreachable'))
+          : new Promise<void>(() => undefined);
+      },
+      subscribe: () => () => undefined,
+    };
+    engine = new LugnEngine(new FakeClock(1_000_000), { adapter });
+    await engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'occupied',
+      personCount: 1,
+    });
+    const port = await findAvailablePort();
+    server = new LugnHttpServer({
+      host: '127.0.0.1',
+      port,
+      bearerToken: 'panel-scene-token',
+      engine,
+      capabilities: new CapabilityRegistry(engine),
+      integrations: () => ({}),
+    });
+    await server.start();
+    const base = `http://127.0.0.1:${port}`;
+    const login = await fetch(`${base}/ui/api/session`, {
+      method: 'POST',
+      headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'panel-scene-token' }),
+    });
+    const { csrfToken } = (await login.json()) as { csrfToken: string };
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    const invoke = async (capability: string, input: unknown) => {
+      const answer = fetch(`${base}/ui/api/capabilities/${capability}`, {
+        method: 'POST',
+        headers: {
+          Origin: base,
+          Cookie: cookie,
+          'X-Lugn-CSRF': csrfToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ input }),
+      });
+      const response = await Promise.race([
+        answer,
+        new Promise<'waiting'>((resolve) =>
+          setTimeout(() => resolve('waiting'), 2000),
+        ),
+      ]);
+      expect(response, `${capability} waited for the lamps`).not.toBe(
+        'waiting',
+      );
+      return response as Response;
+    };
+
+    const activated = await invoke('lighting.activateScene', {
+      sceneId: 'scene.cozy',
+    });
+    expect(activated.status).toBe(200);
+    const { sceneRevision } = (await activated.json()) as {
+      sceneRevision: number;
+    };
+    expect(engine.state.lighting.currentScene).toBe('scene.cozy');
+    expect(dispatched.length).toBeGreaterThan(0);
+    expect(
+      engine.state.commands.some(
+        (command) =>
+          command.revision === sceneRevision && command.status === 'pending',
+      ),
+    ).toBe(true);
+    const reapplied = await invoke('lighting.reapplyScene', {});
+    expect(reapplied.status).toBe(200);
+
+    // A failing lamp never failed the request; it shows in the state instead.
+    fail = true;
+    const sent = dispatched.length;
+    const failed = await invoke('lighting.activateScene', {
+      sceneId: 'scene.movie',
+    });
+    expect(failed.status).toBe(200);
+    expect(dispatched.length).toBeGreaterThan(sent);
+    await vi.waitUntil(() =>
+      engine!.state.commands.some((command) => command.status === 'failed'),
+    );
+    const lamp = dispatched.at(-1)!;
+    expect(engine.state.lighting.devices[lamp]?.availability).toBe(
+      'unavailable',
+    );
+    // Unknown scenes are still refused before anything is sent.
+    const unknown = await invoke('lighting.activateScene', {
+      sceneId: 'scene.missing',
+    });
+    expect(unknown.status).toBe(400);
+    expect(await unknown.json()).toEqual({ error: 'scene_not_found' });
+  });
 });
 
 async function findAvailablePort(): Promise<number> {
