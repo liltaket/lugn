@@ -57,6 +57,38 @@ are restored on the next entry; an early occupied return cancels expiry. Unknown
 6. device returns;
 7. reconcile toward current effective desired state.
 
+## Randomised room simulations
+
+Two seeded simulations run the real engine with simulated lamps through long,
+random sequences of realistic events, and check the documented rules on every
+command and at the end of each run. A failing seed replays exactly.
+
+- `tests/room-presence-scenarios.test.ts`: presence that is occupied,
+  confirmed empty or unknown, scene selection, hand adjustments from Lugn and
+  from the lamps themselves, lamps that answer within 0-1.2 s and lost
+  feedback. Checks: unknown presence never switches a lamp off that should be
+  on, presence alone never changes the remembered scene or adjustments, an
+  empty room is dark except for lamps a person switched on while it was empty,
+  and an occupied room converges on the remembered look.
+- `tests/dynamic-lighting-scenarios.test.ts`: Musik and Dynamisk with the
+  computer and browser context (working, idle, locked, a film playing and
+  paused, video in a window, the video site's home page, mail or another
+  application in front of a paused video, full-screen and windowed games,
+  the computer offline), music, presence, home/away, scenes, hand adjustments
+  and a Govee app effect, with lamps that answer within 0-1.5 s on every
+  other run and the time-of-day curve on every third. Checks on each command
+  the controller sends: the scene is a dynamic one, the room is occupied and
+  someone is home, the lamp has no hand adjustment and no external control,
+  and the lamp's commands are at least `glide.stepMs` apart. After an hour and
+  ten minutes without changes the lamps match the plan for the current inputs
+  (within the day curve's 2 % / 100 K step), and the next ten minutes send
+  nothing (in the evening, only the curve's own small steps).
+
+Each runs 12 seeds by default. `LUGN_FUZZ_SEEDS` and `LUGN_FUZZ_BASE` choose
+more or other seeds, for example
+`LUGN_FUZZ_SEEDS=300 npx vitest run tests/dynamic-lighting-scenarios.test.ts`.
+They prove the software rules, not lamp behaviour.
+
 ## Music tests
 
 ### Self-generated fade

@@ -501,7 +501,7 @@ describe('dynamic lighting controller', () => {
       expect(f.desired('lighting.desk').power).toBe(true);
     });
 
-    it('goes into a film on its own settle time, with instant lamps off first', async () => {
+    it('goes into a film on its own settle time, with instant lamps off at once', async () => {
       const f = await fixture({
         cinemaSettleMs: 1500,
         cinemaLevels: { 'lighting.strip': 2 },
@@ -693,6 +693,31 @@ describe('dynamic lighting controller', () => {
           .slice(before)
           .some((command) => command.values.power === true),
       ).toBe(false);
+    });
+
+    it('follows at once on entry when Dynamisk was selected in an empty room', async () => {
+      const f = await fixture();
+      await f.engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'confirmed_empty',
+        personCount: 0,
+      });
+      f.computer('desktop');
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(MIN);
+      await f.engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'occupied',
+        personCount: 1,
+      });
+      await f.advance(100);
+      // No settle against a situation that never was: the desk look at once.
+      expect(f.controller.snapshot().situation).toBe('desk');
+      expect(f.desired('lighting.desk')).toMatchObject({
+        power: true,
+        brightness: 80,
+        colorTemperature: 4000,
+      });
     });
 
     it('sends the current look again when someone comes back', async () => {
@@ -1094,6 +1119,73 @@ describe('dynamic lighting controller with browser context', () => {
     expect(f.controller.snapshot().situation).toBe('desk');
   });
 
+  it('keeps a paused film dark through a short trip out of the room', async () => {
+    const f = await fixture({ viewing: { pausedHoldMs: 10 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    const paused = (): View => ({
+      fullscreen: true,
+      media: 'paused',
+      stateAt: pausedAt,
+    });
+    show(f, paused());
+    await stay(f, 30 * SEC, paused);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+
+    // Out to fetch a drink, back two minutes later; the film is still paused.
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+      personCount: 0,
+    });
+    await stay(f, 2 * MIN, paused);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'occupied',
+      personCount: 1,
+    });
+    await stay(f, MIN, paused);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      hold: { reason: 'paused' },
+    });
+    expect(f.desired('lighting.desk').power).toBe(false);
+    expect(f.desired('lighting.ceiling').power).toBe(false);
+
+    // The hold still ends on time, counted from the pause.
+    await stay(f, 7 * MIN, paused);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
+  });
+
+  it('settles a change that happened while the room was empty from the return', async () => {
+    const f = await fixture();
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+      personCount: 0,
+    });
+    await f.advance(5 * MIN);
+    // The film was closed for the terminal while nobody was in the room.
+    f.computer('desktop', { activeApplication: konsole });
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'occupied',
+      personCount: 1,
+    });
+    await f.advance(2 * SEC);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    expect(f.desired('lighting.desk').power).toBe(false);
+    await f.advance(3 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
+  });
+
   it('does not hold against a lock', async () => {
     const f = await fixture();
     show(f, { activity: 'video', fullscreen: true, media: 'playing' });
@@ -1322,6 +1414,41 @@ describe('dynamic lighting controller glides', () => {
     expect(f.controller.snapshot().mode).toBeNull();
   });
 
+  it('keeps fading the other lamps while one lamp does not answer', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(6 * SEC);
+    // The ceiling's next command is answered only after 10 s.
+    const dispatch = f.adapter.dispatch.bind(f.adapter);
+    let hung = false;
+    f.adapter.dispatch = async (command) => {
+      if (command.target === 'lighting.ceiling' && !hung) {
+        hung = true;
+        await new Promise<void>((resolve) =>
+          f.clock.setTimeout(resolve, 10 * SEC),
+        );
+      }
+      return dispatch(command);
+    };
+    f.computer('video', { fullscreen: true });
+    await f.advance(4 * SEC);
+    const before = f.adapter.dispatched.filter(
+      (command) => command.target === 'lighting.desk',
+    ).length;
+    const seen = await trace(f, 'lighting.desk', 6500);
+    const steps =
+      f.adapter.dispatched.filter(
+        (command) => command.target === 'lighting.desk',
+      ).length - before;
+    // The desk lamp fades in its usual steps and ends off on time.
+    expect(steps).toBeGreaterThanOrEqual(8);
+    expect(seen.at(-1)!.power).toBe(false);
+    // The ceiling catches up once its reply has come.
+    await f.advance(5 * SEC);
+    expect(f.desired('lighting.ceiling').power).toBe(false);
+  });
+
   it('sends no more than one command per step to a lamp while it fades', async () => {
     const f = await fixture({ glide });
     f.computer('desktop');
@@ -1332,5 +1459,49 @@ describe('dynamic lighting controller glides', () => {
     );
     // A fade of 4 s in steps of at least 0.4 s: about a dozen commands, not dozens.
     expect(sent.length).toBeLessThanOrEqual(14);
+  });
+
+  it('ends exactly on a new look that arrives while the last step is on its way', async () => {
+    const f = await fixture({
+      glide: {
+        enabled: true,
+        darkenMs: 6000,
+        brightenMs: 4000,
+        quickMs: 1800,
+        colorMs: 2000,
+        stepMs: 400,
+      },
+    });
+    await f.engine.activateScene('scene.music', user);
+    const first: Rgb = [255, 40, 0];
+    const next: Rgb = [235, 70, 0];
+    f.palette.set(true, [[0, 60, 255]]);
+    for (let i = 0; i < 60; i++) await f.advance(100);
+    // The strip answers in 300 ms from here on.
+    let armed = false;
+    let lastStepSent = false;
+    const dispatch = f.adapter.dispatch.bind(f.adapter);
+    f.adapter.dispatch = async (command) => {
+      if (command.target === 'lighting.strip') {
+        if (
+          armed &&
+          JSON.stringify(command.values.rgb) === JSON.stringify(first)
+        )
+          lastStepSent = true;
+        armed = true;
+        await new Promise<void>((resolve) => f.clock.setTimeout(resolve, 300));
+      }
+      return dispatch(command);
+    };
+    f.palette.set(true, [first]);
+    for (let i = 0; i < 60 && !lastStepSent; i++) await f.advance(100);
+    expect(lastStepSent).toBe(true);
+    // The next track's colour arrives before the lamp has answered that step.
+    f.palette.set(true, [next]);
+    for (let i = 0; i < 60; i++) await f.advance(100);
+    const strip = f.adapter.dispatched.filter(
+      (c) => c.target === 'lighting.strip',
+    );
+    expect(strip.at(-1)!.values.rgb).toEqual(next);
   });
 });

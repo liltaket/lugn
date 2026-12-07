@@ -129,7 +129,7 @@ const DynamicGlideSchema = z
     stepMs: z.number().int().min(250).max(10_000).default(400),
     /**
      * Lamps that go straight to a new look instead of fading, for bulbs that
-     * answer too slowly to follow a path. They are also commanded first.
+     * answer too slowly to follow a path.
      */
     instant: z.array(SemanticLightingIdSchema).default([]),
   })

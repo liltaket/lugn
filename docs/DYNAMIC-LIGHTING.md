@@ -133,7 +133,12 @@ A new situation must hold for `settleMs` before lamps follow it, so a quick
 alt-tab or a one-second full-screen flash does not change the room. Leaving
 the room empty is never fought: while Lugn does not see the room as occupied,
 or Home Assistant reports away, the room engine owns the lamps and this mode
-does nothing.
+does nothing. On the way back in it continues from the situation it had before
+the room emptied, the look the engine restores: the situation then in front of
+you must settle from the moment you return, and the context holds below still
+apply. A film paused before a short trip out of the room therefore stays dark
+under its pause hold. Dynamisk selected while the room is empty follows at once
+on entry.
 
 **Not used yet:** where in the room you are. Room presence from the STL27L
 sensor says only whether the room is occupied and by how many people. A nearby
@@ -233,7 +238,9 @@ script reports it as one coarse time, at most every 30 s, never what was typed.
 and how much of each is visible. A game and a video that together fill at least
 80 % of the screen (`tiledMediaShare`) are one cinema (`tiled_media`), the same
 as a single full-screen window; with the browser out of sight behind a game they
-are not.
+are not. The window list cannot tell which browser window shows the video, so
+no more browser windows count than the browser reports with a video, and the
+smallest of them: a mail window next to a video window is not a cinema.
 
 **Hidden tabs do not count.** PowerDevil lists a video blocker for a video
 playing in any tab. When the browser reports that nothing on screen is playing
@@ -288,14 +295,16 @@ protocols changed.
   scene, or Dynamisk again, discards every glide.
 - **Exact end:** the last step is the exact look, not one within a lamp's
   tolerance.
+- **Lamps are independent:** each lamp's steps go out on their own, one
+  command at a time per lamp. A lamp that answers slowly gets its next step
+  once it has answered and never holds up the fades of the others.
 - **Little traffic:** a glide sends nothing while the value would not visibly
   change, never more often than every `stepMs` (400 ms by default; a 6 s fade
   gets about a dozen commands), and nothing at all in a steady room.
 
 `"glide": { "enabled": false }` returns to setting the final look at once.
 `"glide": { "instant": ["lighting.desk"] }` does so for the listed lamps only,
-for a bulb that answers too slowly to follow a fade. They are commanded before
-the other lamps, which do not wait for them to answer. Two commands to such a
+for a bulb that answers too slowly to follow a fade. Two commands to such a
 lamp are at least `stepMs` apart instead of `minChangeIntervalMs`.
 
 ## Game covers in Dynamisk
@@ -370,7 +379,10 @@ readings, tiled media), `tests/dynamic-glide.test.ts` (continuity, reversal,
 colour dips, durations) and the "browser context" and "glides" groups of
 `tests/dynamic-lighting-controller.test.ts` (pause, search for the next video,
 switching away, split screen, hidden tabs, manual override, scene reselection,
-a reversal half way through a fade). The extension, the native host and the agent
+a reversal half way through a fade, a paused film across a short absence). `tests/dynamic-lighting-scenarios.test.ts` runs
+seeded random room sequences through the controller and the engine and checks
+the safety rules on every command and the final look; see
+[Randomised room simulations](TESTING.md#randomised-room-simulations). The extension, the native host and the agent
 are tested in their own packages; see
 [the browser extension README](../agents/browser-extension/README.md) and
 [the agent validation](../agents/linux/VALIDATION.md) for the end-to-end run.
