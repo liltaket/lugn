@@ -258,9 +258,14 @@ export class DynamicLightingController {
     // Only the adaptive mode settles: a new situation must hold for a few
     // seconds before lamps follow it, so a quick alt-tab never flashes the room.
     if (kind === 'adaptive') {
-      if (
+      if (raw.situation === 'inactive') {
+        // The room engine owns an empty room and restores the remembered look
+        // on return. The situation from before the absence stays committed, so
+        // a return continues from it: a film paused to fetch a drink keeps the
+        // room dark under its pause hold instead of settling as a new visit.
+        this.candidate = null;
+      } else if (
         !this.committed ||
-        raw.situation === 'inactive' ||
         raw.situation === this.committed.situation
       ) {
         this.committed = raw;
@@ -284,16 +289,13 @@ export class DynamicLightingController {
           hold = null;
         } else {
           // Keep the committed situation, with the current inputs, meanwhile.
-          plan =
-            this.committed.situation === 'inactive'
-              ? this.committed
-              : adaptivePlan(
-                  this.committed.situation as DynamicSituation,
-                  this.committed.reason,
-                  this.committed.evidence,
-                  inputs,
-                  config,
-                );
+          plan = adaptivePlan(
+            this.committed.situation as DynamicSituation,
+            this.committed.reason,
+            this.committed.evidence,
+            inputs,
+            config,
+          );
           this.armWake(commitAt - now);
         }
       }

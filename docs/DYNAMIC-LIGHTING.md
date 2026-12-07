@@ -131,7 +131,12 @@ A new situation must hold for `settleMs` before lamps follow it, so a quick
 alt-tab or a one-second full-screen flash does not change the room. Leaving
 the room empty is never fought: while Lugn does not see the room as occupied,
 or Home Assistant reports away, the room engine owns the lamps and this mode
-does nothing.
+does nothing. On the way back in it continues from the situation it had before
+the room emptied, the look the engine restores: the situation then in front of
+you must settle from the moment you return, and the context holds below still
+apply. A film paused before a short trip out of the room therefore stays dark
+under its pause hold. Dynamisk selected while the room is empty follows at once
+on entry.
 
 **Not used yet:** where in the room you are. Room presence from the STL27L
 sensor says only whether the room is occupied and by how many people. A nearby
@@ -363,7 +368,7 @@ readings, tiled media), `tests/dynamic-glide.test.ts` (continuity, reversal,
 colour dips, durations) and the "browser context" and "glides" groups of
 `tests/dynamic-lighting-controller.test.ts` (pause, search for the next video,
 switching away, split screen, hidden tabs, manual override, scene reselection,
-a reversal half way through a fade). The extension, the native host and the agent
+a reversal half way through a fade, a paused film across a short absence). The extension, the native host and the agent
 are tested in their own packages; see
 [the browser extension README](../agents/browser-extension/README.md) and
 [the agent validation](../agents/linux/VALIDATION.md) for the end-to-end run.
