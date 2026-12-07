@@ -632,6 +632,31 @@ describe('dynamic lighting controller', () => {
       ).toBe(false);
     });
 
+    it('follows at once on entry when Dynamisk was selected in an empty room', async () => {
+      const f = await fixture();
+      await f.engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'confirmed_empty',
+        personCount: 0,
+      });
+      f.computer('desktop');
+      await f.engine.activateScene('scene.adaptive', user);
+      await f.advance(MIN);
+      await f.engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'occupied',
+        personCount: 1,
+      });
+      await f.advance(100);
+      // No settle against a situation that never was: the desk look at once.
+      expect(f.controller.snapshot().situation).toBe('desk');
+      expect(f.desired('lighting.desk')).toMatchObject({
+        power: true,
+        brightness: 80,
+        colorTemperature: 4000,
+      });
+    });
+
     it('sends the current look again when someone comes back', async () => {
       const f = await fixture();
       f.computer('desktop');
@@ -1029,6 +1054,73 @@ describe('dynamic lighting controller with browser context', () => {
     show(f, { app: konsole, media: 'paused', stateAt: pausedAt });
     await f.advance(500);
     expect(f.controller.snapshot().situation).toBe('desk');
+  });
+
+  it('keeps a paused film dark through a short trip out of the room', async () => {
+    const f = await fixture({ viewing: { pausedHoldMs: 10 * MIN } });
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    const pausedAt = f.clock.now();
+    const paused = (): View => ({
+      fullscreen: true,
+      media: 'paused',
+      stateAt: pausedAt,
+    });
+    show(f, paused());
+    await stay(f, 30 * SEC, paused);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+
+    // Out to fetch a drink, back two minutes later; the film is still paused.
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+      personCount: 0,
+    });
+    await stay(f, 2 * MIN, paused);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'occupied',
+      personCount: 1,
+    });
+    await stay(f, MIN, paused);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'cinema',
+      hold: { reason: 'paused' },
+    });
+    expect(f.desired('lighting.desk').power).toBe(false);
+    expect(f.desired('lighting.ceiling').power).toBe(false);
+
+    // The hold still ends on time, counted from the pause.
+    await stay(f, 7 * MIN, paused);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
+  });
+
+  it('settles a change that happened while the room was empty from the return', async () => {
+    const f = await fixture();
+    show(f, { activity: 'video', fullscreen: true, media: 'playing' });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(5 * SEC);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+      personCount: 0,
+    });
+    await f.advance(5 * MIN);
+    // The film was closed for the terminal while nobody was in the room.
+    f.computer('desktop', { activeApplication: konsole });
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'occupied',
+      personCount: 1,
+    });
+    await f.advance(2 * SEC);
+    expect(f.controller.snapshot().situation).toBe('cinema');
+    expect(f.desired('lighting.desk').power).toBe(false);
+    await f.advance(3 * SEC);
+    expect(f.controller.snapshot().situation).toBe('desk');
+    expect(f.desired('lighting.desk').power).toBe(true);
   });
 
   it('does not hold against a lock', async () => {
