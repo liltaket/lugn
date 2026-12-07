@@ -87,7 +87,13 @@ integration health, configured scenes, and every mapped light's availability,
 desired values, reported values, and ownership. Operators can select or reapply
 a scene, toggle a mapped light, and adjust its brightness when the adapter
 reports that property. Command acceptance remains separate from device
-feedback.
+feedback. As for Hub scene taps, a panel scene request (select or reapply) is
+answered once the scene is committed and every lamp's command has been sent,
+not when the slowest lamp acknowledges; lamp failures show on the lamp as
+before. After an action the panel reads the overview at once only when its
+live stream is not open; otherwise the stream brings the change, and the panel
+reads the overview once if no snapshot has arrived since the request two
+seconds after the response.
 
 The panel supports optional Clerk sign-in. Lugn verifies the signed Clerk
 session token, applies the configured server-side user policy, and creates a

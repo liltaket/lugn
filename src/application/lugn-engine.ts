@@ -2389,10 +2389,18 @@ export class LugnEngine {
     source = 'capability',
     requestId?: string,
     isCurrent?: ExecutionGuard,
+    options?: { awaitReconcile?: boolean },
   ): Promise<number> {
     const sceneId = this.state.lighting.currentScene;
     if (!sceneId) throw new Error('There is no active scene to reapply');
-    return this.activateScene(sceneId, actor, source, requestId, isCurrent);
+    return this.activateScene(
+      sceneId,
+      actor,
+      source,
+      requestId,
+      isCurrent,
+      options,
+    );
   }
 
   /**

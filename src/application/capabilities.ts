@@ -600,7 +600,7 @@ export class CapabilityRegistry {
             provenance.source,
             provenance.requestId,
             isCurrent,
-            provenance.source?.startsWith('lugn.cast_dashboard.')
+            answersBeforeLamps(provenance.source)
               ? { awaitReconcile: false }
               : undefined,
           ),
@@ -615,6 +615,9 @@ export class CapabilityRegistry {
             provenance.source,
             provenance.requestId,
             isCurrent,
+            answersBeforeLamps(provenance.source)
+              ? { awaitReconcile: false }
+              : undefined,
           ),
         };
         break;
@@ -703,6 +706,18 @@ export class CapabilityRegistry {
       output,
     ) as CapabilityResult<Name>;
   }
+}
+
+/**
+ * A Hub or the control panel shows lamp feedback as it arrives, so its scene
+ * request is answered once the scene is committed and every lamp's command
+ * has been sent, not when the slowest lamp answers. A lamp failure never
+ * failed the request; it shows on the lamp and in the command ledger.
+ */
+function answersBeforeLamps(source: string | undefined): boolean {
+  return (
+    source === 'lugn.ui' || source?.startsWith('lugn.cast_dashboard.') === true
+  );
 }
 
 function getMusicTarget(engine: LugnEngine, target: string) {
