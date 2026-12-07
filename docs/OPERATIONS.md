@@ -189,6 +189,11 @@ connects to it directly and draws a virtual cursor.
   `display-api/pointer-bridge`. Other Hubs get a 404 there and their page script
   does nothing.
 
+The display server also answers the screen ambilight's
+`GET /api/lamp15/ambilight` when `lamp15.ambilight` is configured (outside the
+Hub paths, with its own bearer token): see the lamp15 section of
+`docs/LIGHTING.md`.
+
 ## Build and start
 
 From the repository root, after setting the environment variables:

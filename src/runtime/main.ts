@@ -46,6 +46,10 @@ import {
   type GoveeControlClient,
 } from '../adapters/govee-preset-lighting.js';
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
+import { AmbilightRequest } from '../application/lamp15-ambilight.js';
+import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import { ArtworkLightService } from './artwork-light-service.js';
+import { createLamp15Transport } from './lamp15-transport.js';
 import { HomeAssistantSwitchAdapter } from '../adapters/home-assistant-switch.js';
 import {
   HomeAssistantWebSocketTransport,
@@ -114,7 +118,11 @@ import {
   type MqttSubscriberConfig,
   type MqttSubscriberStatus,
 } from './mqttjs-subscriber.js';
-import { loadRuntimeConfig, RuntimeConfigError } from './config.js';
+import {
+  loadRuntimeConfig,
+  RuntimeConfigError,
+  type RuntimeConfig,
+} from './config.js';
 import { exitWhenLingering } from './exit-when-lingering.js';
 
 export type LugnRuntime = {
@@ -174,6 +182,15 @@ export async function startRuntime(
     },
     homeAssistantFetch,
     systemClock,
+    config.lamp15
+      ? {
+          lamp15: {
+            config: withoutAmbilight(config.lamp15),
+            transport: createLamp15Transport(),
+            log: (message) => console.info(`[lugn] ${message}`),
+          },
+        }
+      : {},
   );
   const goveeLighting = config.govee
     ? new GoveePresetLightingAdapter(
@@ -741,12 +758,15 @@ export async function startRuntime(
   const gameCoverPalette = config.dynamicLighting?.gameCovers
     ? new SteamCoverPaletteService()
     : undefined;
+  // Filled once the screen ambilight request exists (below); read lazily.
+  const ambilight: { request?: AmbilightRequest } = {};
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
       ? new DynamicLightingController({
           clock: systemClock,
           engine,
           config: config.dynamicLighting,
+          underlay: (target) => ambilight.request?.underlay(target) ?? null,
           palette: artworkPalette,
           ...(gameCoverPalette ? { gameCover: gameCoverPalette } : {}),
           idleBlockers: (id) => {
@@ -763,6 +783,54 @@ export async function startRuntime(
           onDecision: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
+  // The monitor bar's rear: artwork light while music plays, and a gentle
+  // gradient around an automatic accent colour (native firmware only).
+  const lamp15 = homeAssistantLighting.lamp15;
+  const rearArtwork =
+    config.lamp15?.music.enabled && artwork
+      ? new ArtworkLightService(
+          artwork,
+          (target) => isMusicObservationTrusted(target),
+          (_key, light) =>
+            console.info(
+              `[lugn] rear light artwork: ${light ? light.evidence : 'no usable colours'}`,
+            ),
+        )
+      : undefined;
+  const rearLight =
+    config.lamp15 && lamp15
+      ? new Lamp15RearLightController({
+          clock: systemClock,
+          engine,
+          output: lamp15,
+          ...(rearArtwork ? { music: rearArtwork } : {}),
+          ambilight: () => ambilight.request?.preset ?? 'off',
+          config: {
+            rearTarget: config.lamp15.rear.target,
+            rearTransitionMs: config.lamp15.rear.transitionMs,
+            multiColour: config.lamp15.rear.multiColour,
+            music: config.lamp15.music,
+          },
+          onDecision: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  // The screen ambilight asks the display server whether to run; Dynamisk
+  // decides, and the rear's own look steps aside meanwhile.
+  const ambilightRequest = config.lamp15?.ambilight
+    ? new AmbilightRequest({
+        clock: systemClock,
+        engine,
+        ...(dynamicLighting ? { dynamic: dynamicLighting } : {}),
+        rearTarget: config.lamp15.rear.target,
+        timing: config.lamp15.ambilight,
+        onChange: () => {
+          dynamicLighting?.observe();
+          rearLight?.update();
+        },
+        onDecision: (message) => console.info(`[lugn] ${message}`),
+      })
+    : undefined;
+  if (ambilightRequest) ambilight.request = ambilightRequest;
   const cameraStore = config.cameraDashboard
     ? new CameraSettingsStore(
         `${lightingIntentPath}.cameras.json`,
@@ -1250,9 +1318,12 @@ export async function startRuntime(
     saved: await hubSettingsStore.load(),
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
+    musicLight: rearArtwork !== undefined,
+    onOwnChange: (settings) => rearLight?.setMusicEnabled(settings.musicLight),
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
   });
+  rearLight?.setMusicEnabled(hubSettings.own().musicLight);
   const covers = new SpotifyCovers();
   const displayServer = config.display
     ? new LugnDisplayServer({
@@ -1301,6 +1372,14 @@ export async function startRuntime(
         hubRules: config.display.rules,
         hubGreetings: config.display.greetings,
         hubSettings,
+        ...(config.lamp15?.ambilight && ambilightRequest
+          ? {
+              ambilight: {
+                token: config.lamp15.ambilight.token,
+                current: () => ambilightRequest!.current(),
+              },
+            }
+          : {}),
         onHubScene: (role, sceneId) => {
           if (role !== 'bed' || sceneId !== 'scene.all_off') return;
           for (const [deviceId, controller] of displayControllers)
@@ -1457,6 +1536,9 @@ export async function startRuntime(
     computerIntelligence.dispose();
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
+    rearLight?.dispose();
+    ambilightRequest?.dispose();
+    rearArtwork?.dispose();
     artworkPalette?.dispose();
     gameCoverPalette?.dispose();
     cameraMedia?.dispose();
@@ -1483,6 +1565,7 @@ export async function startRuntime(
     if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
     await wiimMusic?.stop();
     homeAssistantSocket.stop();
+    homeAssistantLighting.close();
     await lightingIntentStore.stop().catch(() => undefined);
     engine.dispose();
     await mqttSubscriber?.stop();
@@ -1508,6 +1591,9 @@ export async function startRuntime(
       computerIntelligence.dispose();
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
+      rearLight?.dispose();
+      ambilightRequest?.dispose();
+      rearArtwork?.dispose();
       artworkPalette?.dispose();
       gameCoverPalette?.dispose();
       cameraMedia?.dispose();
@@ -1536,6 +1622,7 @@ export async function startRuntime(
       if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
       await wiimMusic?.stop();
       homeAssistantSocket.stop();
+      homeAssistantLighting.close();
       try {
         await mqttSubscriber?.stop();
       } finally {
@@ -1654,3 +1741,12 @@ async function main(): Promise<void> {
 const invokedPath = process.argv[1];
 if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href)
   void main();
+
+/** The adapter's lamp15 settings: the ambilight request is Lugn's, not the lamp's. */
+function withoutAmbilight(
+  lamp15: NonNullable<RuntimeConfig['lamp15']>,
+): Omit<NonNullable<RuntimeConfig['lamp15']>, 'ambilight'> {
+  const rest = { ...lamp15 };
+  delete rest.ambilight;
+  return rest;
+}

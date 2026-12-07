@@ -156,6 +156,147 @@ physical light output. CCT follows HA's nominal 2000–6535 K mapping; WLED's
 8-bit quantization is matched back to the last requested Kelvin value when
 the reported code agrees.
 
+### Monitor light bar on native firmware (lamp15)
+
+The Yeelight monitor light bar (`lamp15`) can run its own native firmware
+(UDP control with a status reply, and realtime rear frames). Lugn then
+drives its front white and rear RGB directly over UDP, with the same logical
+targets as before. Both targets stay mapped in `homeAssistant.entities`: those
+stock-firmware entities are the fallback while the native firmware does not
+answer (a reset in the first 30 s after an update boots stock firmware: the
+native firmware confirms itself after 30 s of healthy running).
+
+```json
+"lamp15": {
+  "front": { "target": "lighting.yeelight_monitor_front" },
+  "rear": { "target": "lighting.yeelight_monitor_back" }
+}
+```
+
+Optional settings and defaults:
+
+- `host` (optional IPv4): the address tried first. Without it, and whenever
+  the lamp stops answering where it was, Lugn broadcasts a status request on
+  UDP 21325 (to 255.255.255.255 and each interface's subnet broadcast) and
+  follows the lamp to its new address. With several answering bars it keeps
+  the current one, else `host`, else the lowest address, and logs the choice.
+- `discover` (true): `false` uses `host` only.
+- `pollMs` (5000): status poll. Two missed polls followed by a search that
+  finds nothing, or an unanswered command (300 ms, one retry, one search),
+  switch both targets to the Home Assistant entities;
+  they first report `unavailable`, so the change is a recovery and never a
+  manual override. A later reply switches back the same way and the engine
+  re-applies the scene.
+- `front.transitionMs`, `rear.transitionMs` (500): the lamp's own fade for
+  ordinary commands; `immediate` commands (entry prelight) use 0.
+- `front.minPermille` (1), `front.maxPermille` (1000), `front.gamma` (2.2):
+  Lugn's brightness is linear light, as for other lights; the firmware's
+  permille already applies gamma 2.2, so 1 % is the dimmest stable glow and
+  12 % is about 12 % of full light (369 permille). Below 100 permille the
+  firmware lights only the warm bank by design. `gamma: 1` sends the
+  percentage straight through instead.
+- `rear.maxBrightness` (100): light at Lugn's 100 %, for the solid colour and
+  for streamed frames. A colour temperature on the rear is shown as that white
+  tint.
+- `rear.flip` (true): the wire starts at the right end as mounted.
+- `rear.multiColour` (`automatic`): spread one accent colour as a gentle,
+  still three-tone gradient. `automatic` does it for colours Lugn picks itself
+  (Dynamisk), `always` also for scene and hand-set colours, `off` never.
+- `boot`: firmware runtime settings pushed when Lugn first reaches the lamp
+  and after every reboot (uptime going backwards), by the firmware's parameter names:
+  `profile` (`name`, `dither`, `dither_floor`, `dither_max`, `rise_ms`,
+  `fall_ms`, `tick_hz`), `calib`, `front` and `back` parameters. The lamp keeps
+  them in RAM only.
+- `music`: see below.
+
+State comes from the status reply (target values, so a fade reads as its end
+point). Values Lugn sent read back exactly; a clamped colour temperature reads
+back as the one requested. A change made by another client on the LAN shows up within one poll as an external change.
+
+#### Rear light: music and accent gradients
+
+While music plays in the room, the rear shows the artwork of the current
+track as a calm, moving light, streamed as DRGB16 (linear 16-bit) frames at
+`music.fps` (25) with a 2 s timeout, so a stopped Lugn leaves the lamp on its
+solid colour within 2 s. The artwork is read in OKLab: near-black, near-white
+and grey pixels do not vote; up to five distinct colours keep their
+left-to-right place in the cover and a share of the bar by the square root of
+their area. The cover's character picks the motion:
+
+| Cover                                 | Look                                                                  |
+| ------------------------------------- | --------------------------------------------------------------------- |
+| Monochrome or grey                    | warm (or slightly tinted) glow, breathing 7 % over 14 s               |
+| One colour                            | three nearby hues, slowly drifting                                    |
+| Duotone                               | two poles breathing against each other, soft moving boundary          |
+| Vivid or high contrast (neon on dark) | gradient with two soft glints crossing in 26-34 s and a faint shimmer |
+| Soft, pastel or many colours          | slowly drifting gradient (23 s and 37 s periods)                      |
+
+Nothing follows the beat; the largest change between frames is under 2 % of
+full light. Tracks cross-fade over 2.5 s; a pause settles to a still gradient
+at `music.pausedLevel` (0.45) of the light; a gap shorter than 8 s keeps the
+look; when the music stops the rear fades back to its solid colour and the
+stream ends. The light follows the rear's own Lugn brightness
+(`music.brightness`, 1), so scenes and night dimming apply.
+
+Music mode only runs while Lugn has the rear on, the native firmware answers
+and no other sender streams (a screen ambilight that already streams keeps
+the lamp). It steps aside while the room is
+confirmed empty, during `music.excludeScenes`, when the rear's colour was set
+by hand, and when switched off: `music.enabled` (true) in the configuration,
+or the Hub setting "Bakljuset följer musiken". Turning the rear off ends
+Lugn's stream with the fade at once. `music.speed` (1) and `music.intensity`
+(0.7) scale the motion.
+
+The accent gradient (`rear.multiColour`) uses the same stream as a still look,
+refreshed twice a second.
+
+#### Rear light: the screen ambilight, decided by Dynamisk
+
+The desk computer's screen ambilight can ask Lugn whether it should run on the
+rear, and with which preset. Lugn answers on the display server:
+
+```json
+"lamp15": {
+  "ambilight": { "tokenEnv": "LUGN_LAMP15_AMBILIGHT_TOKEN" }
+}
+```
+
+`GET /api/lamp15/ambilight` with `Authorization: Bearer <token>` (the
+variable's value, at least 16 characters; a missing variable stops startup)
+answers `200 {"ambilight":"off"|"cinema"|"gaming","reason":"<short>"}`. A
+missing or wrong token gets `401 {"error":"unauthorized"}`, compared in
+constant time; other methods get 405; without `lamp15.ambilight` the path is a 404. The request needs the `Host` the display server accepts (its `publicUrl`
+host) and no query string, like every display route. The `display` section is
+required.
+
+The decision, checked in this order:
+
+| Situation                                                                          | Answer        | Reason                            |
+| ---------------------------------------------------------------------------------- | ------------- | --------------------------------- |
+| The scene is not Dynamisk (`adaptive`)                                             | `off` at once | `not_dynamic`                     |
+| The Musik mode (`dynamic: music`)                                                  | `off` at once | `music_mode`                      |
+| Room confirmed empty                                                               | `off` at once | `room_empty`                      |
+| The rear is off in Lugn                                                            | `off` at once | `rear_off`                        |
+| A person set the rear by hand                                                      | `off` at once | `rear_set_by_hand`                |
+| A game is in front (unlocked, full screen or not)                                  | `gaming`      | `game_fullscreen` / `game`        |
+| Dynamisk's cinema: full-screen or tiled video (also while a viewing hold keeps it) | `cinema`      | `fullscreen_media`, `tiled_media` |
+| Anything else                                                                      | `off`         | `nothing_on_screen`               |
+
+A new answer must hold for `enterMs` (3000) before it is given, also between
+`cinema` and `gaming`; `cinema` or `gaming` ends only after the reason has
+been gone for `leaveMs` (15000), so a pause or an alt-tab does not flap the
+lamp. The "at once" rows end a request immediately. Music in the room under
+Dynamisk keeps the artwork look above, unless a film or game wins.
+
+While `cinema` or `gaming` is answered, Lugn's own rear stream steps aside and
+Dynamisk sets the rear's solid colour underneath to 1 % at 2200 K (as an
+automatic change, never a manual one; the rear must be one of
+`dynamicLighting.targets`), so if the computer stops streaming the
+lamp falls back to almost nothing within its 2 s timeout instead of a bright
+accent. Every change of the answer is logged as
+`screen ambilight: <answer> (<reason>)`, and Dynamisk's decision carries the
+`screen` cue it follows.
+
 The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
 have these built-in room-wide definitions.

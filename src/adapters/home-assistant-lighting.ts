@@ -2,6 +2,13 @@ import { z } from 'zod';
 import type { Clock } from '../core/clock.js';
 import { WledCctController, WledCctMappingsSchema } from './wled-cct.js';
 import {
+  Lamp15ConfigSchema,
+  Lamp15Controller,
+  Lamp15UnreachableError,
+  type Lamp15Config,
+  type Lamp15Transport,
+} from './lamp15.js';
+import {
   SemanticLightingIdSchema,
   LightingValuesSchema,
   type LightingValues,
@@ -105,6 +112,19 @@ export type HomeAssistantLightingConfig = z.input<
   typeof HomeAssistantLightingConfigSchema
 >;
 
+export type HomeAssistantLightingOptions = {
+  /**
+   * The lamp15 bar's native firmware drives its two targets; their Home
+   * Assistant entities (the stock firmware) are the fallback while the native
+   * firmware does not answer.
+   */
+  lamp15?: {
+    config: Lamp15Config;
+    transport: Lamp15Transport;
+    log?: (message: string) => void;
+  };
+};
+
 const HomeAssistantStateSchema = z.object({
   entity_id: HomeAssistantEntityIdSchema,
   state: z.string(),
@@ -143,6 +163,9 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   private readonly colorModesByTarget = new Map<string, Set<string>>();
   private readonly lastUpdatedByTarget = new Map<string, number>();
   private readonly wledCct: WledCctController;
+  private readonly lamp15Controller: Lamp15Controller | undefined;
+  /** Latest Home Assistant state per lamp15 target, replayed on fallback. */
+  private readonly lamp15HaStates = new Map<string, unknown>();
   private wledPollTimer: ReturnType<Clock['setTimeout']> | undefined;
   private serviceCaller: HomeAssistantServiceCaller | undefined;
 
@@ -150,6 +173,7 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     config: HomeAssistantLightingConfig,
     private readonly transport: typeof fetch,
     private readonly clock: Clock,
+    options: HomeAssistantLightingOptions = {},
   ) {
     const parsedConfig = HomeAssistantLightingConfigSchema.parse(config);
     this.baseUrl = parsedConfig.baseUrl.replace(/\/+$/, '');
@@ -167,6 +191,42 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         semanticId,
       ]),
     );
+    if (options.lamp15) {
+      const lamp15Config = Lamp15ConfigSchema.parse(options.lamp15.config);
+      for (const target of [
+        lamp15Config.front.target,
+        lamp15Config.rear.target,
+      ])
+        if (
+          !(target in parsedConfig.entities) ||
+          target in parsedConfig.wledCct
+        )
+          throw new Error(
+            `lamp15 target ${target} must be mapped in entities (its fallback) and not be a WLED CCT target`,
+          );
+      this.lamp15Controller = new Lamp15Controller(
+        lamp15Config,
+        options.lamp15.transport,
+        clock,
+        (observation) => this.emit(observation),
+        (link) => {
+          if (link === 'down')
+            for (const state of this.lamp15HaStates.values())
+              this.acceptStateChangedEvent(state);
+        },
+        options.lamp15.log,
+      );
+    }
+  }
+
+  /** The native lamp15 controller, when configured (for rear streaming). */
+  get lamp15(): Lamp15Controller | undefined {
+    return this.lamp15Controller;
+  }
+
+  /** Stops device polling and closes device sockets. */
+  close(): void {
+    this.lamp15Controller?.close();
   }
 
   /**
@@ -189,6 +249,17 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     if (this.wledCct.has(command.target)) {
       await this.wledCct.dispatch(command);
       return;
+    }
+
+    const lamp15 = this.lamp15Controller;
+    if (lamp15?.has(command.target) && lamp15.link !== 'down') {
+      try {
+        await lamp15.dispatch(command);
+        return;
+      } catch (error) {
+        // Not answering: the stock firmware may be running, try its entity.
+        if (!(error instanceof Lamp15UnreachableError)) throw error;
+      }
     }
 
     if (
@@ -334,9 +405,13 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   subscribe(listener: (observation: LightingObservation) => void): () => void {
     this.listeners.add(listener);
     this.scheduleWledPoll();
+    this.lamp15Controller?.start();
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
+        this.lamp15Controller?.stop();
+        for (const target of this.lamp15Controller?.targets ?? [])
+          this.lamp15Controller?.invalidate(target);
         if (this.wledPollTimer !== undefined)
           this.clock.clearTimeout(this.wledPollTimer);
         this.wledPollTimer = undefined;
@@ -404,6 +479,13 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
       supportedModes.every((mode) => typeof mode === 'string')
     )
       this.colorModesByTarget.set(target, new Set(supportedModes));
+
+    // The stock firmware's entity only speaks for the lamp while the native
+    // firmware is not answering.
+    if (this.lamp15Controller?.has(target)) {
+      this.lamp15HaStates.set(target, data);
+      if (this.lamp15Controller.link === 'native') return true;
+    }
 
     // HA does not expose the white channel on a pure CCT entity. Its apparent
     // brightness must not confirm a strip whose white channel is still zero.

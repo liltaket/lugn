@@ -29,6 +29,7 @@ import {
   type DynamicSituation,
 } from '../core/dynamic-lighting.js';
 import type { Actor, LightingValues, RoomState } from '../core/schemas.js';
+import type { AmbilightScreenCue } from '../core/lamp15-ambilight.js';
 import type { LugnEngine } from './lugn-engine.js';
 
 /** Supplies what is playing and the colours of its artwork, without blocking. */
@@ -50,6 +51,11 @@ export type DynamicLightingStatus = {
   evidence: string[];
   /** Lamps a person adjusted by hand; the modes leave them alone. */
   heldByUser: string[];
+  /**
+   * A film or a game on the screen, in the adaptive mode only: what the screen
+   * ambilight request follows. Absent when there is neither.
+   */
+  screen?: AmbilightScreenCue;
   /** Present while the room stays as it is because of what is in front of the person. */
   hold?: {
     reason: ViewingHold['reason'];
@@ -76,6 +82,13 @@ export type DynamicLightingOptions = {
   gameCover?: GameCoverSource;
   /** Receives one line each time the controller's decision changes. */
   onDecision?: (message: string) => void;
+  /**
+   * A look that replaces this controller's own for one lamp while something
+   * else lights it (the screen ambilight on the monitor bar's rear): kept dim
+   * underneath, still as an automatic change. Null for the controller's look.
+   * Call `observe()` when the answer changes.
+   */
+  underlay?: (target: string) => LightingValues | null;
 };
 
 const actor: Actor = { type: 'automation', id: 'lugn.dynamic' };
@@ -293,6 +306,7 @@ export class DynamicLightingController {
       reason: plan.reason,
       evidence: plan.evidence,
       heldByUser: this.status.heldByUser,
+      ...(kind === 'adaptive' ? screenCue(plan, inputs.computer) : {}),
       ...(hold && hold.remainingMs > 0
         ? {
             hold: {
@@ -437,9 +451,10 @@ export class DynamicLightingController {
     }
 
     const glideOn = config.glide.enabled;
-    for (const [target, goal] of entries) {
+    for (const [target, planned] of entries) {
       if (this.disposed) return;
-      if (goal === 'release') continue;
+      if (planned === 'release') continue;
+      const goal = this.options.underlay?.(target) ?? planned;
       const device = state.lighting.devices[target];
       if (!device || device.availability === 'unavailable') continue;
       if (device.externalControl || isHeldByUser(device)) {
@@ -748,6 +763,28 @@ export class DynamicLightingController {
     this.lastLogged = line;
     this.options.onDecision?.(line);
   }
+}
+
+/**
+ * A game in front (unlocked) is a game, whether full screen or not; otherwise
+ * the committed cinema situation (full-screen or tiled media, a Plex film,
+ * also while a viewing hold keeps it) is a film.
+ */
+function screenCue(
+  plan: DynamicPlan,
+  computer: DynamicComputerInput | null,
+): { screen?: AmbilightScreenCue } {
+  if (plan.situation === 'inactive') return {};
+  if (computer && computer.locked !== true && computer.activity === 'gaming')
+    return {
+      screen: {
+        kind: 'game',
+        reason: computer.fullscreen === true ? 'game_fullscreen' : 'game',
+      },
+    };
+  if (plan.situation === 'cinema')
+    return { screen: { kind: 'film', reason: plan.reason } };
+  return {};
 }
 
 /** The inputs behind a decision, without timers, so a line changes only when they do. */

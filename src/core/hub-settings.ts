@@ -16,6 +16,8 @@ export const HubSettingsSchema = z
     airPpm: z.number().int().min(0).max(5000),
     film: z.boolean(),
     away: z.boolean(),
+    /** Whether the monitor bar's rear light shows the playing artwork. */
+    musicLight: z.boolean().default(true),
   })
   .strict();
 export type HubSettings = z.output<typeof HubSettingsSchema>;
@@ -24,6 +26,7 @@ export const defaultHubSettings: HubSettings = {
   airPpm: 1000,
   film: true,
   away: true,
+  musicLight: true,
 };
 
 /** One row of the settings page, as a Hub draws it. */

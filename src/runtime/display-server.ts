@@ -7,7 +7,7 @@ import {
   type ComputerNowPlaying,
   type ComputerAudioRoute,
 } from '../application/computer-now-playing.js';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import {
@@ -234,6 +234,14 @@ export type LugnDisplayServerOptions = {
   hubSettings?: HubSettingsService;
   /** A Hub's scene choice was accepted by the room. */
   onHubScene?: (role: LugnDisplayHub['role'], sceneId: string) => void;
+  /**
+   * The screen ambilight's question, `GET /api/lamp15/ambilight` with
+   * `Authorization: Bearer <token>`. Without it the path does not exist.
+   */
+  ambilight?: {
+    token: string;
+    current(): { ambilight: 'off' | 'cinema' | 'gaming'; reason: string };
+  };
 };
 
 function playerTrack(player: {
@@ -427,6 +435,34 @@ export class LugnDisplayServer {
     return this.lastHubPollAt.get(hubId);
   }
 
+  /**
+   * The only route outside a Hub's secret path: a bearer token, compared in
+   * constant time, and an answer that says nothing but the preset and why.
+   */
+  private answerAmbilight(
+    request: IncomingMessage,
+    response: ServerResponse,
+    ambilight: NonNullable<LugnDisplayServerOptions['ambilight']>,
+  ): void {
+    const header = request.headers.authorization ?? '';
+    const supplied = /^Bearer (\S+)$/i.exec(header)?.[1] ?? '';
+    if (!tokensEqual(supplied, ambilight.token)) {
+      response.setHeader('www-authenticate', 'Bearer');
+      sendJson(response, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (request.method !== 'GET') {
+      response.setHeader('allow', 'GET');
+      sendJson(response, 405, { error: 'method_not_allowed' });
+      return;
+    }
+    const answer = ambilight.current();
+    sendJson(response, 200, {
+      ambilight: answer.ambilight,
+      reason: answer.reason,
+    });
+  }
+
   private async handleRequest(
     request: IncomingMessage,
     response: ServerResponse,
@@ -441,6 +477,11 @@ export class LugnDisplayServer {
       const url = new URL(request.url ?? '/', `http://${host}`);
       if (url.search !== '') {
         sendJson(response, 400, { error: 'query_parameters_not_allowed' });
+        return;
+      }
+
+      if (url.pathname === AMBILIGHT_PATH && this.options.ambilight) {
+        this.answerAmbilight(request, response, this.options.ambilight);
         return;
       }
 
@@ -2026,6 +2067,15 @@ function isWildcardHost(host: string): boolean {
   return (
     normalized === '0.0.0.0' || normalized === '::' || normalized === '::0'
   );
+}
+
+const AMBILIGHT_PATH = '/api/lamp15/ambilight';
+
+/** Constant time also in the length: both sides are hashed first. */
+function tokensEqual(supplied: string, configured: string): boolean {
+  const left = createHash('sha256').update(supplied, 'utf8').digest();
+  const right = createHash('sha256').update(configured, 'utf8').digest();
+  return timingSafeEqual(left, right) && supplied.length > 0;
 }
 
 function secretsEqual(supplied: string, configured: string): boolean {
