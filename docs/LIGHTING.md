@@ -438,7 +438,11 @@ observed before it was issued. The light did not move, so the report is not
 partial feedback; it starts a fresh bounded convergence attempt, which sends
 the current scene again. Any other value, including one between the old and
 new level, stays partial feedback for the pending command and never becomes a
-manual override. This recovery is granted once per light and scene revision
+manual override, and once the light has reported such a value a later return
+to the old one no longer counts: somebody may have set it back. A command that
+only changes the colour mode (RGB to colour temperature or the reverse) at an
+unchanged brightness has no property to compare, so it waits for the ordinary
+retry triggers. This recovery is granted once per light and scene revision
 until feedback confirms a command for that light, so an endpoint that fails
 every call cannot turn repeated unchanged reports into unbounded retries.
 

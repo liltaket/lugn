@@ -305,6 +305,23 @@ describe('Home Assistant lighting feedback in the engine', () => {
     engine.dispose();
   });
 
+  it('does not send again when a light that moved is set back to its old level', async () => {
+    const { advance, control, engine, report, sentAt } = deskOnScenesAB();
+    await engine.activateScene('scene.a', user);
+    await report(20);
+
+    control.ha = 'error';
+    await engine.activateScene('scene.b', user);
+    await advance(5_000);
+    const sends = sentAt(60);
+    // Someone turns the lamp up and back down while HA still fails.
+    await report(30);
+    await report(20);
+    await advance(5_000);
+    expect(sentAt(60)).toBe(sends);
+    engine.dispose();
+  });
+
   it('grants the unchanged-light recovery once while HA keeps failing every call', async () => {
     const { advance, control, engine, report, sentAt } = deskOnScenesAB();
     await engine.activateScene('scene.a', user);

@@ -6045,11 +6045,13 @@ export class LugnEngine {
         lightingFeedbackMatches(property, desired, before)
       )
         continue;
-      if (
-        before === undefined ||
-        !lightingFeedbackMatches(property, before, reported)
-      )
+      if (before === undefined) return false;
+      if (!lightingFeedbackMatches(property, before, reported)) {
+        // The light has moved since this command, by the command itself or by
+        // someone's hand: a later return to the old value is not "unchanged".
+        this.undeliveredLightingCommands.delete(commandId);
         return false;
+      }
       reportedUnchanged = true;
     }
     return reportedUnchanged;
