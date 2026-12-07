@@ -26,7 +26,8 @@ supplies credentials and forwards events to the adapters. A socket can go
 silent without closing (a half-open TCP connection after HA loses power or
 network), so the transport sends an HA `ping` after 20 s without any frame, and
 immediately after a service call times out; no frame within 5 s of the ping
-counts as a lost connection, which reconnects with the usual backoff and sends
+(checked once more after already-buffered input is read, in case Lugn's own
+event loop stalled) counts as a lost connection, which reconnects with the usual backoff and sends
 lights over REST until a new subscription is ready. Connect, authentication
 and subscription together must finish within 10 s. Startup also makes
 one read-only `/api/states` query to seed configured observations. Transport

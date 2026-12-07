@@ -111,6 +111,8 @@ export type HomeAssistantWebSocketOptions = {
   heartbeatTimeoutMs?: number;
   /** Limit for connect, auth and subscription together (default 10 s). */
   handshakeTimeoutMs?: number;
+  /** Runs a callback after pending socket input is read (default setImmediate). */
+  nextIoTurn?: (callback: () => void) => void;
   additionalEventTypes?: Array<'automation_triggered' | 'call_service'>;
   onDisconnected?: () => void;
   onConnected?: (connection: HomeAssistantConnection) => void | Promise<void>;
@@ -136,6 +138,7 @@ export class HomeAssistantWebSocketTransport {
   private readonly heartbeatIntervalMs: number;
   private readonly heartbeatTimeoutMs: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly nextIoTurn: (callback: () => void) => void;
   private readonly onConnected?: HomeAssistantWebSocketOptions['onConnected'];
   private readonly onError?: HomeAssistantWebSocketOptions['onError'];
   private readonly onDisconnected: (() => void) | undefined;
@@ -149,6 +152,7 @@ export class HomeAssistantWebSocketTransport {
   /** Handshake deadline, idle heartbeat, or pong deadline; one at a time. */
   private livenessTimer: TimerHandle | undefined;
   private awaitingPong = false;
+  private probeCount = 0;
   private lastReceivedAt = 0;
   private subscriptionId: number | undefined;
   private _status: HomeAssistantConnectionStatus = 'stopped';
@@ -176,6 +180,8 @@ export class HomeAssistantWebSocketTransport {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 5_000;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
+    this.nextIoTurn =
+      options.nextIoTurn ?? ((callback) => void setImmediate(callback));
     this.onConnected = options.onConnected;
     this.onError = options.onError;
     this.onDisconnected = options.onDisconnected;
@@ -483,10 +489,16 @@ export class HomeAssistantWebSocketTransport {
 
   private probe(socket: HomeAssistantSocket, generation: number): void {
     if (this.awaitingPong) return;
-    this.setLivenessTimer(
-      () => this.connectionLost(socket, generation),
-      this.heartbeatTimeoutMs,
-    );
+    const probe = ++this.probeCount;
+    this.setLivenessTimer(() => {
+      // After a stall of our own event loop, Node runs expired timers before
+      // reading socket input, so the pong may already be buffered. Decide
+      // after the next I/O turn; any frame read by then answers the ping.
+      this.nextIoTurn(() => {
+        if (this.awaitingPong && this.probeCount === probe)
+          this.connectionLost(socket, generation);
+      });
+    }, this.heartbeatTimeoutMs);
     this.awaitingPong = true;
     this.send(socket, { id: this.nextCommandId++, type: 'ping' });
   }

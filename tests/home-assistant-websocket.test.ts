@@ -61,6 +61,7 @@ function setup(
     maxReconnectDelayMs?: number;
     onConnected?: (connection: HomeAssistantConnection) => void;
     onDisconnected?: () => void;
+    nextIoTurn?: (callback: () => void) => void;
   } = {},
 ) {
   const clock = new FakeClock();
@@ -517,8 +518,11 @@ describe('Home Assistant WebSocket liveness', () => {
       (frame) => JSON.parse(frame) as { id?: number; type: string },
     );
 
-  function connectedSilently() {
-    const context = setup();
+  // The pong verdict waits one real I/O turn (setImmediate by default).
+  const ioTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  function connectedSilently(options: Parameters<typeof setup>[0] = {}) {
+    const context = setup(options);
     context.transport.start();
     const socket = context.sockets[0]!;
     const subscriptionId = authenticate(socket);
@@ -527,7 +531,7 @@ describe('Home Assistant WebSocket liveness', () => {
     return { ...context, socket };
   }
 
-  it('pings an idle socket and reconnects when the pong never arrives', () => {
+  it('pings an idle socket and reconnects when the pong never arrives', async () => {
     const { clock, socket, sockets, transport } = connectedSilently();
     clock.advanceBy(20_000);
     const ping = frames(socket).at(-1)!;
@@ -535,6 +539,7 @@ describe('Home Assistant WebSocket liveness', () => {
     expect(transport.status).toBe('connected');
 
     clock.advanceBy(5_000);
+    await ioTurn();
     expect(transport.status).toBe('disconnected');
     expect(transport.callService(call)).toBeUndefined();
     clock.advanceBy(1_000);
@@ -572,6 +577,30 @@ describe('Home Assistant WebSocket liveness', () => {
     await expect(lost).rejects.toMatchObject({ outcome: 'no_response' });
     expect(frames(socket).at(-1)!.type).toBe('ping');
     clock.advanceBy(5_000);
+    await ioTurn();
+    expect(transport.status).toBe('disconnected');
+    transport.stop();
+  });
+
+  it('accepts a pong that was already buffered when the deadline timer ran', () => {
+    // Our own event loop stalled past the deadline: the timer runs first and
+    // the buffered pong is read in the following I/O phase.
+    const deferred: Array<() => void> = [];
+    const { clock, socket, transport } = connectedSilently({
+      nextIoTurn: (callback) => deferred.push(callback),
+    });
+    clock.advanceBy(20_000);
+    const ping = frames(socket).at(-1)!;
+    clock.advanceBy(5_000);
+    expect(deferred).toHaveLength(1);
+    socket.receive({ id: ping.id, type: 'pong' });
+    deferred.shift()!();
+    expect(transport.status).toBe('connected');
+
+    // Without any frame by then, the verdict stands.
+    clock.advanceBy(20_000);
+    clock.advanceBy(5_000);
+    deferred.shift()!();
     expect(transport.status).toBe('disconnected');
     transport.stop();
   });
@@ -618,6 +647,7 @@ describe('Home Assistant WebSocket liveness', () => {
           () => 'unknown',
         );
       clock.advanceBy(10_000);
+      await ioTurn();
       outcomes.push(await sent);
     }
     expect(outcomes.at(-1)).toBe('accepted');
