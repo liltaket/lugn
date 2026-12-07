@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lighting.js';
 import {
   HomeAssistantWebSocketTransport,
   type HomeAssistantConnection,
@@ -60,6 +61,7 @@ function setup(
     maxReconnectDelayMs?: number;
     onConnected?: (connection: HomeAssistantConnection) => void;
     onDisconnected?: () => void;
+    nextIoTurn?: (callback: () => void) => void;
   } = {},
 ) {
   const clock = new FakeClock();
@@ -458,7 +460,8 @@ describe('Home Assistant WebSocket service calls', () => {
       ),
     );
     const oldCallId = (JSON.parse(first.sent.at(-1)!) as { id: number }).id;
-    expect(clock.pendingTimers()).toBe(2);
+    // Two call timeouts plus the idle heartbeat.
+    expect(clock.pendingTimers()).toBe(3);
     first.receive({ type: 'auth_invalid' });
     // This must settle without advancing the timeout or awaiting a stuck call.
     await Promise.resolve();
@@ -494,11 +497,161 @@ describe('Home Assistant WebSocket service calls', () => {
     expect(settled).toBe(false);
     expect(transport.status).toBe('connected');
     expect(connections[1]!.isCurrent()).toBe(true);
-    expect(clock.pendingTimers()).toBe(1);
+    expect(clock.pendingTimers()).toBe(2);
     second.receive({ type: 'result', id: nextId, success: true });
     await next;
     expect(settled).toBe(true);
     transport.stop();
     expect(clock.pendingTimers()).toBe(0);
+  });
+});
+
+describe('Home Assistant WebSocket liveness', () => {
+  const call = {
+    domain: 'light',
+    service: 'turn_on',
+    serviceData: { brightness_pct: 40 },
+    target: { entity_id: 'light.desk' },
+  };
+  const frames = (socket: FakeSocket) =>
+    socket.sent.map(
+      (frame) => JSON.parse(frame) as { id?: number; type: string },
+    );
+
+  // The pong verdict waits one real I/O turn (setImmediate by default).
+  const ioTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  function connectedSilently(options: Parameters<typeof setup>[0] = {}) {
+    const context = setup(options);
+    context.transport.start();
+    const socket = context.sockets[0]!;
+    const subscriptionId = authenticate(socket);
+    socket.receive({ type: 'result', id: subscriptionId, success: true });
+    expect(context.transport.status).toBe('connected');
+    return { ...context, socket };
+  }
+
+  it('pings an idle socket and reconnects when the pong never arrives', async () => {
+    const { clock, socket, sockets, transport } = connectedSilently();
+    clock.advanceBy(20_000);
+    const ping = frames(socket).at(-1)!;
+    expect(ping.type).toBe('ping');
+    expect(transport.status).toBe('connected');
+
+    clock.advanceBy(5_000);
+    await ioTurn();
+    expect(transport.status).toBe('disconnected');
+    expect(transport.callService(call)).toBeUndefined();
+    clock.advanceBy(1_000);
+    expect(sockets).toHaveLength(2);
+    transport.stop();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it('keeps a socket that answers pings or carries events, without extra pings', () => {
+    const { clock, socket, transport } = connectedSilently();
+    clock.advanceBy(20_000);
+    const ping = frames(socket).at(-1)!;
+    socket.receive({ id: ping.id, type: 'pong' });
+    clock.advanceBy(10_000);
+    expect(transport.status).toBe('connected');
+
+    // Traffic within the interval proves liveness; no ping is needed.
+    const sentBefore = socket.sent.length;
+    for (let second = 0; second < 60; second += 1) {
+      socket.receive({ type: 'event', id: 999, event: {} });
+      clock.advanceBy(1_000);
+    }
+    expect(socket.sent).toHaveLength(sentBefore);
+    expect(transport.status).toBe('connected');
+    transport.stop();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it('probes right after a call timeout instead of waiting for the next ping', async () => {
+    const { clock, socket, transport } = connectedSilently();
+    clock.advanceBy(10_000);
+    socket.receive({ type: 'event', id: 999, event: {} });
+    const lost = transport.callService(call)!;
+    clock.advanceBy(10_000);
+    await expect(lost).rejects.toMatchObject({ outcome: 'no_response' });
+    expect(frames(socket).at(-1)!.type).toBe('ping');
+    clock.advanceBy(5_000);
+    await ioTurn();
+    expect(transport.status).toBe('disconnected');
+    transport.stop();
+  });
+
+  it('accepts a pong that was already buffered when the deadline timer ran', () => {
+    // Our own event loop stalled past the deadline: the timer runs first and
+    // the buffered pong is read in the following I/O phase.
+    const deferred: Array<() => void> = [];
+    const { clock, socket, transport } = connectedSilently({
+      nextIoTurn: (callback) => deferred.push(callback),
+    });
+    clock.advanceBy(20_000);
+    const ping = frames(socket).at(-1)!;
+    clock.advanceBy(5_000);
+    expect(deferred).toHaveLength(1);
+    socket.receive({ id: ping.id, type: 'pong' });
+    deferred.shift()!();
+    expect(transport.status).toBe('connected');
+
+    // Without any frame by then, the verdict stands.
+    clock.advanceBy(20_000);
+    clock.advanceBy(5_000);
+    deferred.shift()!();
+    expect(transport.status).toBe('disconnected');
+    transport.stop();
+  });
+
+  it('gives up on a handshake that never completes', () => {
+    const { clock, sockets, transport } = setup();
+    transport.start();
+    sockets[0]!.receive({ type: 'auth_required' });
+    clock.advanceBy(10_000);
+    expect(transport.status).toBe('disconnected');
+    clock.advanceBy(1_000);
+    expect(sockets).toHaveLength(2);
+    expect(transport.status).toBe('connecting');
+    transport.stop();
+    expect(clock.pendingTimers()).toBe(0);
+  });
+
+  it('falls back to REST for lights once a silent socket is detected', async () => {
+    const { clock, transport } = connectedSilently();
+    const restBodies: unknown[] = [];
+    const lighting = new HomeAssistantLightingAdapter(
+      {
+        baseUrl: 'https://ha.example.test',
+        token: 'test-secret',
+        entities: { 'lighting.desk': 'light.desk' },
+      },
+      async (_input, init) => {
+        restBodies.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 200 });
+      },
+      clock,
+    );
+    lighting.attachWebSocket(transport);
+    const outcomes: string[] = [];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const sent = lighting
+        .dispatch({
+          id: `cmd-${attempt}`,
+          target: 'lighting.desk',
+          values: { power: true, brightness: 40 },
+        })
+        .then(
+          () => 'accepted',
+          () => 'unknown',
+        );
+      clock.advanceBy(10_000);
+      await ioTurn();
+      outcomes.push(await sent);
+    }
+    expect(outcomes.at(-1)).toBe('accepted');
+    expect(restBodies.length).toBeGreaterThan(0);
+    transport.stop();
   });
 });

@@ -103,7 +103,7 @@ describe('display pointer bridge', () => {
       expect(response.headers.get('content-type')).toBe(
         'text/javascript; charset=utf-8',
       );
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('no-cache');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await response.text()).toBe(
         readFileSync(
@@ -135,7 +135,7 @@ describe('display pointer bridge', () => {
       const response = await fetch(`${bed}/${file}`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe(type);
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('no-cache');
       expect(await response.text()).toBe(
         readFileSync(new URL(`../src/ui/${file}`, import.meta.url), 'utf8'),
       );

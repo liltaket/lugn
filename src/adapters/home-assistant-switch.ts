@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  mayNameEntity,
+  stateEntityId,
+} from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 import { SemanticSwitchIdSchema } from '../core/schemas.js';
 import type {
@@ -132,6 +136,9 @@ export class HomeAssistantSwitchAdapter implements SwitchAdapter {
 
   /** Accepts REST initial states using the same normalization as live feedback. */
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.semanticByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const target = this.semanticByEntity.get(result.data.entity_id);
@@ -164,6 +171,8 @@ export class HomeAssistantSwitchAdapter implements SwitchAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.semanticByEntity.has(id)))
+      return false;
     const envelope = EnvelopeSchema.safeParse(payload);
     const event = EventSchema.safeParse(payload);
     const result = EventDataSchema.safeParse(

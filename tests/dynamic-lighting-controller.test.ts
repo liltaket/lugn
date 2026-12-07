@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ComputerMqttAdapter } from '../src/adapters/computer-mqtt.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import {
   DynamicLightingController,
@@ -17,6 +19,7 @@ import {
   type ComputerActivityClass,
 } from '../src/core/dynamic-lighting.js';
 import type { LightingScene } from '../src/core/schemas.js';
+import type { PresenceMqttSubscriber } from '../src/runtime/mqttjs-subscriber.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -193,6 +196,57 @@ async function fixture(
 }
 
 const user = { type: 'user' as const, id: 'bruno' };
+
+/** A broker that replays the retained computer topics when Lugn subscribes. */
+function retainedReplay(
+  f: Awaited<ReturnType<typeof fixture>>,
+  stateAgeMs: number,
+) {
+  const wire = (name: string) =>
+    JSON.parse(
+      readFileSync(
+        new URL(
+          `./fixtures/computer-mqtt/${name}.example.json`,
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as Record<string, unknown>;
+  const retained = new Map<string, string>([
+    [
+      'lugn/computers/desktop/state',
+      JSON.stringify({
+        ...wire('state'),
+        reason: 'heartbeat',
+        timestamp_ms: f.clock.now() - stateAgeMs,
+      }),
+    ],
+    [
+      'lugn/computers/desktop/availability',
+      JSON.stringify(wire('availability-online')),
+    ],
+  ]);
+  const handlers = new Map<
+    string,
+    Parameters<PresenceMqttSubscriber['subscribe']>[2]
+  >();
+  const subscriber: PresenceMqttSubscriber = {
+    subscribe: (topic, _options, handler) => {
+      handlers.set(topic, handler);
+      return () => handlers.delete(topic);
+    },
+  };
+  const adapter = new ComputerMqttAdapter(
+    subscriber,
+    (observation) => f.engine.acceptComputerObservation(observation),
+    { deviceId: 'desktop', maxAgeMs: 90_000, clock: f.clock },
+  );
+  adapter.start();
+  cleanups.push(() => adapter.stop());
+  adapter.setBrokerConnected(true);
+  for (const [topic, payload] of retained)
+    handlers.get(topic)?.(topic, payload, { retain: true });
+}
 
 describe('dynamic lighting controller', () => {
   it('is dim and slightly warm at night, and softer in the early morning', async () => {
@@ -859,6 +913,34 @@ describe('dynamic lighting controller', () => {
         await f.advance(5000);
         expect(f.desired('lighting.strip').rgb).toBeUndefined();
       });
+    });
+  });
+
+  it('follows the retained computer state right after a restart, without an unknown step', async () => {
+    const f = await fixture();
+    // The agent's last heartbeat was 12 s ago; the broker replays it on subscribe.
+    retainedReplay(f, 12_000);
+    expect(f.engine.state.computer.devices['desktop']).toMatchObject({
+      availability: 'online',
+      freshness: 'fresh',
+    });
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(100);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'desk',
+      reason: 'computer_in_use',
+    });
+    expect(f.decisions.join('\n')).not.toContain('computer_unavailable');
+  });
+
+  it('stays unknown after a restart when the retained state missed a heartbeat', async () => {
+    const f = await fixture();
+    retainedReplay(f, 40_000);
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(100);
+    expect(f.controller.snapshot()).toMatchObject({
+      situation: 'unknown',
+      reason: 'computer_unavailable',
     });
   });
 });

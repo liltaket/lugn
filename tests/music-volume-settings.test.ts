@@ -553,6 +553,7 @@ it('runtime loads the persisted policy before HA seeding and publishes it after 
   const runtime = await startRuntime(configPath, {
     lightingIntentPath: statePath,
     homeAssistantFetch: async () => new Response('[]', { status: 200 }),
+    homeAssistantSubscribeWaitMs: 0,
     createHomeAssistantSocket: () => ({
       addEventListener() {},
       send() {},

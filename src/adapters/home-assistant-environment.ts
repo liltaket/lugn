@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  mayNameEntity,
+  stateEntityId,
+} from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 
 const SensorEntityIdSchema = z.string().regex(/^sensor\.[a-z0-9_]+$/);
@@ -94,6 +98,9 @@ export class HomeAssistantEnvironmentAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.metricByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const metric = this.metricByEntity.get(result.data.entity_id);
@@ -116,6 +123,8 @@ export class HomeAssistantEnvironmentAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.metricByEntity.has(id)))
+      return false;
     const envelope = EnvelopeSchema.safeParse(payload);
     const event = EventSchema.safeParse(payload);
     const data = EventDataSchema.safeParse(

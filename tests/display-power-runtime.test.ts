@@ -91,6 +91,9 @@ class InertSocket implements HomeAssistantSocket {
   }
   send(data: string): void {
     this.sent.push(data);
+    // Answer liveness pings like Home Assistant does.
+    const frame = JSON.parse(data) as { id?: number; type?: string };
+    if (frame.type === 'ping') this.receive({ id: frame.id, type: 'pong' });
   }
   close(): void {}
   receive(message: unknown): void {
@@ -251,6 +254,7 @@ describe('display power in the composed runtime', () => {
         lightingIntentPath: join(directory, 'state.json'),
         createMqttSubscriber: () => mqtt,
         createDashCastAdapter: () => cast,
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => socket,
         homeAssistantFetch: async (input) =>
           String(input).endsWith('/api/states')
