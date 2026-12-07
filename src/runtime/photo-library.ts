@@ -153,9 +153,10 @@ export type PhotoBrainApi = {
 
 export type PhotoLibraryOptions = {
   cacheDir: string;
-  list: () => Promise<AlbumListing>;
-  /** Download one signed image URL; rejects on any failure. */
-  download: (url: string) => Promise<Uint8Array>;
+  /** Reads the album; `signal` aborts when the library is disposed. */
+  list: (signal: AbortSignal) => Promise<AlbumListing>;
+  /** Download one signed image URL; rejects on any failure or on `signal`. */
+  download: (url: string, signal: AbortSignal) => Promise<Uint8Array>;
   process: PhotoProcessor;
   place: PlaceLookup;
   country?: CountryLookup;
@@ -258,6 +259,8 @@ export class PhotoLibrary {
   private timer: unknown;
   private running = false;
   private disposed = false;
+  /** Aborts every request to Apple when Lugn stops, so no socket outlives it. */
+  private readonly stopping = new AbortController();
   private unsubscribeInsight: (() => void) | undefined;
   private lastRefreshAt: number | null = null;
   private lastError: string | null = null;
@@ -412,7 +415,7 @@ export class PhotoLibrary {
   private listAlbum(): Promise<AlbumListing> {
     if (this.listingInFlight) return this.listingInFlight;
     const pending = this.options
-      .list()
+      .list(this.stopping.signal)
       .then((value) => {
         // Apple has answered with an empty list for a live album before: the
         // brain keeps the last real listing until a few in a row say so.
@@ -439,6 +442,7 @@ export class PhotoLibrary {
   /** Stops; resolves once what was decided about people is written. */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopping.abort();
     if (this.timer !== undefined)
       (this.options.clearTimer ?? clearTimeout)(
         this.timer as Parameters<typeof clearTimeout>[0],
@@ -523,6 +527,8 @@ export class PhotoLibrary {
       await this.refreshOnce();
       this.lastError = null;
     } catch (error) {
+      // A request aborted by stopping is not a failure worth a warning.
+      if (this.disposed) return;
       this.lastError = error instanceof Error ? error.message : String(error);
       this.options.warn?.(`photo frame refresh failed: ${this.lastError}`);
     } finally {
@@ -599,7 +605,7 @@ export class PhotoLibrary {
       try {
         const started = this.clock.monotonicNow();
         const processed = await this.options.process(
-          await this.options.download(photo.url),
+          await this.options.download(photo.url, this.stopping.signal),
         );
         this.options.log?.(
           `photo frame: one picture took ${Math.round(this.clock.monotonicNow() - started)} ms`,
@@ -618,6 +624,7 @@ export class PhotoLibrary {
         sinceCheckpoint += 1;
         await this.rest();
       } catch (error) {
+        if (this.disposed) return;
         // One bad picture does not stop the others; it is tried again next time.
         this.options.warn?.(
           `photo frame skipped one picture: ${error instanceof Error ? error.message : String(error)}`,
