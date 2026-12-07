@@ -152,10 +152,17 @@ export type LugnRuntimeDependencies = {
   createSensorSocket?: SensorSocketFactory;
   wiimTransport?: WiimTransport;
   wiimUpnpSubscriber?: WiimUpnpSubscriber;
+  /**
+   * How long startup waits for the Home Assistant subscription before it
+   * seeds over REST alone; 0 seeds over REST at once.
+   */
+  homeAssistantSubscribeWaitMs?: number;
 };
 
 /** Upper bound on the post-connect state query, beyond its own fetch timeout. */
 const homeAssistantSyncDeadlineMs = 15_000;
+/** How long startup waits for the WebSocket subscription before seeding over REST. */
+const homeAssistantSubscribeWaitMs = 2_000;
 
 /** Starts the local Lugn host and its configured Home Assistant/MQTT links. */
 export async function startRuntime(
@@ -510,8 +517,6 @@ export async function startRuntime(
   const presenceIngress = new PresenceEventIngress((event) =>
     engine.handleEvent(event),
   );
-  // Render the chimes now, so a sensor event never waits for one.
-  warmChimes();
   const presenceFeedbackStore = new PresenceFeedbackSettingsStore(
     `${lightingIntentPath}.presence-feedback.json`,
     (message) => console.warn(`[lugn] ${message}`),
@@ -923,9 +928,13 @@ export async function startRuntime(
     homeAssistantSun.acceptEvent(event);
     homeAssistantBilresa.acceptStateChangedFrame(event);
   };
+  // Counts connection state queries, so an older startup query that answers
+  // after one of them is not applied over it.
+  let homeAssistantRefreshes = 0;
   const refreshHomeAssistantStates = async (
     connection: HomeAssistantConnection,
   ): Promise<void> => {
+    homeAssistantRefreshes += 1;
     computerPlayback?.invalidate();
     cameraService?.setConnected(false);
     homeAssistantConnection = connection;
@@ -1000,6 +1009,16 @@ export async function startRuntime(
       forwardHomeAssistantEvent(event, false);
     computerPlayback?.observe();
   };
+  // Startup waits for the first connection's query rather than making its own
+  // (see the start below): it ends once that query is done or that connection
+  // failed.
+  let firstHomeAssistantQueryDone: (() => void) | undefined;
+  const firstHomeAssistantQuery = new Promise<void>((resolve) => {
+    firstHomeAssistantQueryDone = () => {
+      firstHomeAssistantQueryDone = undefined;
+      resolve();
+    };
+  });
   const homeAssistantSocket = new HomeAssistantWebSocketTransport(
     {
       baseUrl: config.homeAssistant.baseUrl,
@@ -1027,14 +1046,22 @@ export async function startRuntime(
           ),
         ),
       ],
-      onConnected: refreshHomeAssistantStates,
+      onConnected: async (connection) => {
+        try {
+          await refreshHomeAssistantStates(connection);
+        } finally {
+          firstHomeAssistantQueryDone?.();
+        }
+      },
       onDisconnected: () => {
+        firstHomeAssistantQueryDone?.();
         cameraService?.setConnected(false);
         // A stale wattage must not keep steering display policy.
         for (const sensor of powerSensors.values()) sensor.invalidate();
       },
       onError: (kind) => {
         if (kind !== 'socket') return;
+        firstHomeAssistantQueryDone?.();
         trustedMusicTargets.clear();
         computerPlayback?.invalidate();
         computerPlayback?.observe();
@@ -1043,6 +1070,27 @@ export async function startRuntime(
   );
   // Light services reuse the authenticated socket; REST covers reconnects.
   homeAssistantLighting.attachWebSocket(homeAssistantSocket);
+  const subscribeWaitMs =
+    dependencies.homeAssistantSubscribeWaitMs ?? homeAssistantSubscribeWaitMs;
+  /**
+   * Waits for the first connection's state query to finish, or for that
+   * connection to fail, or until the wait ends without a subscription. A query
+   * already under way when the wait ends is waited for.
+   */
+  const waitForFirstHomeAssistantQuery = async (): Promise<void> => {
+    if (subscribeWaitMs <= 0) return;
+    let timer: TimerHandle | undefined;
+    const notSubscribed = new Promise<void>((resolve) => {
+      timer = systemClock.setTimeout(() => {
+        if (homeAssistantRefreshes === 0) resolve();
+      }, subscribeWaitMs);
+    });
+    try {
+      await Promise.race([firstHomeAssistantQuery, notSubscribed]);
+    } finally {
+      if (timer !== undefined) systemClock.clearTimeout(timer);
+    }
+  };
   let mqttSubscriber: RuntimeMqttSubscriber | undefined;
   let sensorAdapter: Stl27lMqttPresenceAdapter | undefined;
   const computerAdapters: ComputerMqttAdapter[] = [];
@@ -1498,26 +1546,36 @@ export async function startRuntime(
     for (const adapter of playbackAdapters.values()) adapter.start();
     for (const adapter of displayAdapters.values()) adapter.start();
     for (const adapter of opticalAdapters.values()) adapter.start();
-    await seedHomeAssistantObservations(
-      config.homeAssistant.baseUrl,
-      config.homeAssistant.token,
-      homeAssistantLighting,
-      homeAssistantSwitch,
-      homeAssistantMusic,
-      homeAssistantEnvironment,
-      homeAssistantHomePresence,
-      homeAssistantFetch,
-      undefined,
-      (states) => {
-        for (const state of states) {
-          homeAssistantSun.acceptState(state);
-          homeAssistantWeather?.acceptState(state);
-        }
-      },
-    );
+    // Subscribe first, then query: the connection's own state query is sent
+    // after its subscription is live, so no state_changed can fall between
+    // the two, and one query seeds startup. Querying before subscribing would
+    // need a second query once subscribed, to cover that gap.
+    homeAssistantSocket.start();
+    await waitForFirstHomeAssistantQuery();
+    if (homeAssistantRefreshes === 0) {
+      // Not subscribed in time: seed from REST alone, as before. The
+      // connection queries again once it subscribes, and a query of its own
+      // supersedes this one if it answers first.
+      await seedHomeAssistantObservations(
+        config.homeAssistant.baseUrl,
+        config.homeAssistant.token,
+        homeAssistantLighting,
+        homeAssistantSwitch,
+        homeAssistantMusic,
+        homeAssistantEnvironment,
+        homeAssistantHomePresence,
+        homeAssistantFetch,
+        () => homeAssistantRefreshes === 0,
+        (states) => {
+          for (const state of states) {
+            homeAssistantSun.acceptState(state);
+            homeAssistantWeather?.acceptState(state);
+          }
+        },
+      );
+    }
     if (mqttSubscriber) mqttSubscriber.start();
     wiimMusic?.start();
-    homeAssistantSocket.start();
     await http.start();
     await displayServer?.start();
     await photoLibrary?.start();
@@ -1580,6 +1638,8 @@ export async function startRuntime(
       `[lugn] custom Nest display surface listening at http://${config.display.host}:${config.display.port} (${config.display.hubs.length} Hub${config.display.hubs.length === 1 ? '' : 's'} monitored via DashCast)`,
     );
   }
+  // Render the chimes ahead of the first sensor event, once Lugn is listening.
+  void warmChimes();
   return {
     engine,
     async stop() {

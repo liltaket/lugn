@@ -144,13 +144,18 @@ function renderMaster(kind: ChimeKind, style: ChimeStyle): Float64Array {
   return mixed;
 }
 
-/** Renders every voice now, so a sensor event never has to. */
-export function warmChimes(): void {
+/**
+ * Renders every voice ahead of time, so a sensor event never has to. One
+ * voice per turn of the event loop: together they take about half a second on
+ * a Raspberry Pi 3B, which must not hold up requests in one piece.
+ */
+export async function warmChimes(): Promise<void> {
   for (const style of Object.keys(VOICES) as ChimeStyle[])
     for (const kind of ['entry', 'exit'] as const) {
       renderMaster(kind, style);
       // Also warms the code that turns a voice into a WAV at some volume.
       renderChime(kind, 0.3, style);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
 }
 

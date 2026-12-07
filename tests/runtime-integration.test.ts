@@ -238,6 +238,7 @@ describe('composed runtime integration', () => {
       runtime = await startRuntime(configPath, {
         lightingIntentPath: join(directory, 'state.json'),
         createMqttSubscriber: () => mqtt,
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => socket,
         homeAssistantFetch: async (input) => {
           const url = String(input);
@@ -480,6 +481,7 @@ describe('composed runtime integration', () => {
       runtime = await startRuntime(configPath, {
         lightingIntentPath: statePath,
         createMqttSubscriber: () => mqtt,
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
         homeAssistantFetch: async (input) => {
           const url = String(input);
@@ -617,6 +619,7 @@ describe('composed runtime integration', () => {
     const startup = startRuntime(configPath, {
       homeAssistantFetch,
       createMqttSubscriber: () => mqtt,
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
       lightingIntentPath: join(directory, 'state', 'lighting-intent.json'),
     });
@@ -725,6 +728,7 @@ describe('composed runtime integration', () => {
     const runtime = await startRuntime(configPath, {
       homeAssistantFetch,
       createMqttSubscriber: () => mqtt,
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
       lightingIntentPath: join(directory, 'state', 'lighting-intent.json'),
     });
@@ -850,6 +854,7 @@ describe('composed runtime integration', () => {
         serviceCalls.push(url);
         return new Response(null, { status: 200 });
       },
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
       lightingIntentPath: statePath,
     });
@@ -953,6 +958,7 @@ describe('composed runtime integration', () => {
         serviceCalls.push({ url, body: init?.body?.toString() });
         return new Response(null, { status: 200 });
       },
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
       lightingIntentPath: statePath,
     });
@@ -1044,6 +1050,7 @@ describe('composed runtime integration', () => {
     const runtime = await startRuntime(configPath, {
       homeAssistantFetch,
       createMqttSubscriber: () => mqtt,
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
       lightingIntentPath: join(directory, 'state', 'lighting-intent.json'),
     });
@@ -1165,6 +1172,7 @@ describe('composed runtime integration', () => {
             ? Response.json([])
             : new Response(null, { status: 200 }),
         createMqttSubscriber: () => mqtt,
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
         lightingIntentPath: join(directory, 'state', 'lighting-intent.json'),
       });
@@ -1328,6 +1336,7 @@ it.each([true, false])(
             ])
           : Response.json([]);
       },
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertHomeAssistantSocket(),
     });
     try {

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -200,12 +200,8 @@ function findPlacesFile(): string | undefined {
     resolve(here, '../../data/places.tsv'),
     resolve(process.cwd(), 'data/places.tsv'),
   ]) {
-    try {
-      readFileSync(candidate, { encoding: 'utf8', flag: 'r' }).slice(0, 1);
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile())
       return candidate;
-    } catch {
-      /* try the next */
-    }
   }
   return undefined;
 }
@@ -220,18 +216,25 @@ export function createPhotoFrame(
 ): PhotoLibrary {
   const fetcher: FetchLike =
     options.fetch ?? ((input, init) => fetch(input, init));
-  const placesFile = findPlacesFile();
-  const places = placesFile
-    ? loadPlaces(placesFile)
-    : {
-        place: () => {
-          options.warn?.(
-            'photo frame: data/places.tsv not found; no place names',
-          );
-          return null;
-        },
-        country: () => null,
-      };
+  // Reading the 2 MB list of places takes over a second on a Raspberry Pi 3B,
+  // so it waits for the first picture with a position instead of startup.
+  let loaded: { place: PlaceLookup; country: CountryLookup } | undefined;
+  const places = (): { place: PlaceLookup; country: CountryLookup } => {
+    if (loaded) return loaded;
+    const placesFile = findPlacesFile();
+    loaded = placesFile
+      ? loadPlaces(placesFile)
+      : {
+          place: () => {
+            options.warn?.(
+              'photo frame: data/places.tsv not found; no place names',
+            );
+            return null;
+          },
+          country: () => null,
+        };
+    return loaded;
+  };
   const intelligence = config.intelligence ?? { enabled: true };
   const holder: { library?: PhotoLibrary } = {};
   const insight = new PhotoInsight({
@@ -261,8 +264,8 @@ export function createPhotoFrame(
     measure: measureCorners,
     pauseMs: 300,
     ...(options.log ? { log: options.log } : {}),
-    place: places.place,
-    country: places.country,
+    place: (latitude, longitude) => places().place(latitude, longitude),
+    country: (latitude, longitude) => places().country(latitude, longitude),
     ...(options.warn ? { warn: options.warn } : {}),
   });
   holder.library = library;

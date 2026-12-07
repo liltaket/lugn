@@ -251,6 +251,7 @@ describe('display power in the composed runtime', () => {
         lightingIntentPath: join(directory, 'state.json'),
         createMqttSubscriber: () => mqtt,
         createDashCastAdapter: () => cast,
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => socket,
         homeAssistantFetch: async (input) =>
           String(input).endsWith('/api/states')

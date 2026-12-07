@@ -156,7 +156,8 @@ with a tiny blurred backdrop, in `cacheDir` (default: `photo-frame` next to the
 state file). Videos are skipped. The Hubs only ever fetch these local copies;
 the album link and Apple's addresses never reach a browser. Places come from
 `data/places.tsv` (GeoNames, CC BY 4.0), matched offline: no coordinates leave
-the machine. Apple documents none of this; if it stops working, the cache keeps
+the machine. The list is read when the first picture with a position needs a
+name, not at startup. Apple documents none of this; if it stops working, the cache keeps
 showing what it has and `photo frame refresh failed` is logged.
 
 ### Photo analysis

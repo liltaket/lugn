@@ -22,9 +22,16 @@ connected. A frame that was sent but not answered (timeout or lost socket) is
 delivery-unknown and is never repeated over REST; HA error codes keep the REST
 4xx/5xx meaning. `HomeAssistantWebSocketTransport` handles
 authentication, `state_changed` subscription and bounded reconnects; the host
-supplies credentials and forwards events to the adapters. Startup also makes
-one read-only `/api/states` query to seed configured observations. Transport
-creation and HTTP fetch are injectable. Live state is time-dependent: query
+supplies credentials and forwards events to the adapters. Each connection,
+once subscribed, makes one read-only `/api/states` query to seed configured
+observations; events that arrive meanwhile are held and applied after it.
+Startup subscribes first and waits up to 2 seconds for that query instead of
+making its own, so no change can fall between the snapshot and the
+subscription. Without a subscription by then, startup queries over REST alone
+and the connection queries again once it subscribes. Adapters check the entity
+id of every state before validating it, so the thousands of states that belong
+to no configured entity cost almost nothing. Transport creation and HTTP fetch
+are injectable. Live state is time-dependent: query
 Home Assistant and Lugn when checking a current home/away state; this document
 does not claim that the resident is home or that a physical device reached a
 requested state.
