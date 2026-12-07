@@ -218,6 +218,7 @@ function publisherFixture() {
   ];
   let failConnect = 0;
   let failQuery = 0;
+  let queries = 0;
   const env: PublisherEnv = {
     now: () => now,
     setTimeout: (fn, ms) => {
@@ -239,6 +240,7 @@ function publisherFixture() {
       return port;
     },
     queryWindows: () => {
+      queries++;
       if (failQuery > 0) {
         failQuery--;
         return Promise.reject(new Error('windows.getAll failed'));
@@ -271,6 +273,7 @@ function publisherFixture() {
     failNextConnects: (n: number) => void (failConnect = n),
     failNextQueries: (n: number) => void (failQuery = n),
     pendingTimers: () => timers.length,
+    queries: () => queries,
   };
 }
 
@@ -364,32 +367,64 @@ describe('browser extension: publisher', () => {
     expect(snapshots()).toHaveLength(3);
   });
 
-  it('does not let an unchanged event delay the next real change', async () => {
+  it('asks the browser at most every 250 ms in a storm of unchanged tab events, yet sends a pause at once', async () => {
     const f = publisherFixture();
-    f.publisher.start();
-    await f.advance(0);
-    await f.advance(1_000);
-    const port = f.ports[0]!;
-    const snapshots = () =>
-      port.sent.filter((message) => message['type'] === 'snapshot');
-    // A tab event that changes nothing (a page finished loading)...
-    f.publisher.noteChange();
-    await f.advance(50);
-    expect(snapshots()).toHaveLength(1);
-    // ...must not hold up the window state that changes right after it.
     f.setWindows([
       {
         id: 1,
         focused: true,
-        state: 'maximized',
+        state: 'normal',
         tabs: [
-          { id: 10, active: true, audible: false, url: 'https://chatgpt.com/' },
+          {
+            id: 10,
+            active: true,
+            audible: true,
+            url: 'https://www.youtube.com/watch?v=x',
+          },
         ],
       },
     ]);
-    f.publisher.noteChange();
+    f.publisher.start();
     await f.advance(0);
-    expect(snapshots()).toHaveLength(2);
+    const media = (state: 'playing' | 'paused') => ({
+      state,
+      state_at_ms: 1_000_000,
+      changed_at_ms: null,
+      fullscreen: false,
+      ad: false,
+      live: false,
+      interaction_at_ms: null,
+      visible: true,
+    });
+    f.publisher.noteMedia(10, media('playing'));
+    await f.advance(1_000);
+    const port = f.ports[0]!;
+    const snapshots = () =>
+      port.sent.filter((message) => message['type'] === 'snapshot');
+    const posted = snapshots().length;
+    const queried = f.queries();
+    // 100 tab events that change nothing (background tabs loading) in 500 ms.
+    for (let i = 0; i < 100; i++) {
+      f.publisher.noteChange();
+      await f.advance(5);
+    }
+    // At most one query per 250 ms, as before leading edges were added.
+    expect(f.queries() - queried).toBeLessThanOrEqual(3);
+    expect(snapshots()).toHaveLength(posted);
+    // A pause right after the storm waits at most 100 ms for the last query.
+    f.publisher.noteMedia(10, media('paused'));
+    await f.advance(100);
+    expect(snapshots()).toHaveLength(posted + 1);
+    expect(snapshots()[posted]).toMatchObject({
+      windows: [{ tab: { media: { state: 'paused' } } }],
+    });
+    // After a quiet spell, an unchanged tab event does not hold up a pause.
+    await f.advance(1_000);
+    f.publisher.noteChange();
+    await f.advance(150);
+    f.publisher.noteMedia(10, media('playing'));
+    await f.advance(0);
+    expect(snapshots()).toHaveLength(posted + 2);
   });
 
   it('keeps the keepalive going after the browser refuses one window query', async () => {

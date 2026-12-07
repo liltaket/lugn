@@ -42,6 +42,10 @@ reported (`incognito: not_allowed`).
   YouTube's player events gives at most two snapshots. A snapshot identical to
   the last is not sent again. The page script does the same with a 100 ms
   window before it tells the background script.
+- Every snapshot asks the browser for all windows and tabs. Most tab events (a
+  background tab finishing loading) change nothing, so those ask at most once
+  per 250 ms, also during a session restore; player changes, tab activation and
+  window focus may ask again 100 ms after the last query.
 - A 15 second keepalive tells the agent the browser is alive.
 - The content script runs only on the listed video sites; it adds capture-phase
   listeners and, per player event, one small message.
