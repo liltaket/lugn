@@ -204,6 +204,45 @@ describe('STL27L MQTT presence adapter', () => {
     expectLatestPresence(events, 'unknown', null);
   });
 
+  it.each([
+    ['backward', -60 * 60_000],
+    ['forward', 60 * 60_000],
+  ] as const)(
+    'measures heartbeat freshness on the monotonic clock across a %s wall-clock step',
+    (_direction, stepMs) => {
+      // Timers and the monotonic source keep running; only the wall clock jumps.
+      class SteppingClock extends FakeClock {
+        wallOffsetMs = 0;
+        override now(): number {
+          return super.now() + this.wallOffsetMs;
+        }
+      }
+      const clock = new SteppingClock(START_TIME);
+      const subscriber = new FakeMqttSubscriber();
+      const events: PresenceInputEvent[] = [];
+      const adapter = new Stl27lMqttPresenceAdapter(
+        subscriber,
+        (event) => events.push(event),
+        { clock, maxAgeMs: 5_000 },
+      );
+      adapter.start();
+      adapter.setBrokerConnected(true);
+      publishAvailability(subscriber, 'online');
+      publishSnapshot(subscriber, clock, { count: 1 });
+      expectLatestPresence(events, 'occupied', 1);
+
+      clock.wallOffsetMs = stepMs;
+      clock.advanceBy(1_000);
+      // A repeated availability message recomputes freshness mid-window.
+      publishAvailability(subscriber, 'online');
+      expectLatestPresence(events, 'occupied', 1);
+
+      clock.advanceBy(4_000);
+      expectLatestPresence(events, 'unknown', null);
+      adapter.stop();
+    },
+  );
+
   it('keeps preview edge-triggered and resets its edge after offline or disconnect', () => {
     const { adapter, events, subscriber } = setup();
     const topic = `${BASE_TOPIC}/preview`;

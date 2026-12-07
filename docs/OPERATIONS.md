@@ -667,7 +667,9 @@ still needs observation at the device. A failed or timed-out command is not retr
 The optional MQTT adapter subscribes to `${baseTopic}/snapshot`,
 `${baseTopic}/availability`, and `${baseTopic}/preview`. It forwards retained
 metadata to the STL27L presence adapter, which uses live heartbeat freshness
-before accepting snapshot state. Configure `baseTopic` to the topic prefix
+before accepting snapshot state. Freshness is measured from local receipt on
+the monotonic clock, so a wall-clock (NTP) step neither extends nor cuts short
+the window. Configure `baseTopic` to the topic prefix
 published by the sensor service. A stale/unavailable sensor does not become
 `confirmed_empty`; preview only requests a bounded prelight and never changes
 occupancy.
