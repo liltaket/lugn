@@ -373,7 +373,10 @@ readings, tiled media), `tests/dynamic-glide.test.ts` (continuity, reversal,
 colour dips, durations) and the "browser context" and "glides" groups of
 `tests/dynamic-lighting-controller.test.ts` (pause, search for the next video,
 switching away, split screen, hidden tabs, manual override, scene reselection,
-a reversal half way through a fade, a paused film across a short absence). The extension, the native host and the agent
+a reversal half way through a fade, a paused film across a short absence). `tests/dynamic-lighting-scenarios.test.ts` runs
+seeded random room sequences through the controller and the engine and checks
+the safety rules on every command and the final look; see
+[Randomised room simulations](TESTING.md#randomised-room-simulations). The extension, the native host and the agent
 are tested in their own packages; see
 [the browser extension README](../agents/browser-extension/README.md) and
 [the agent validation](../agents/linux/VALIDATION.md) for the end-to-end run.
