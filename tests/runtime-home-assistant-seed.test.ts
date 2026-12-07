@@ -214,6 +214,54 @@ describe('Home Assistant state query at startup', () => {
     );
   });
 
+  it('seeds over REST when the connection drops during its query', async () => {
+    const sockets: AnsweringSocket[] = [];
+    const queries: Array<{ subscribed: boolean }> = [];
+    const runtime = await start({
+      createHomeAssistantSocket: () => {
+        const socket = new AnsweringSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      homeAssistantFetch: async (input) => {
+        if (!String(input).endsWith('/api/states')) return Response.json([]);
+        const socket = sockets.at(-1);
+        queries.push({ subscribed: socket?.subscriptionId !== undefined });
+        // The first connection is lost while its query is under way.
+        if (queries.length === 1) socket?.close();
+        return Response.json([phone('not_home', earlier)]);
+      },
+    });
+
+    // The connection's own answer is discarded; REST seeds startup instead,
+    // well before the reconnect (one second later) could.
+    expect(queries).toHaveLength(2);
+    await vi.waitFor(
+      () => expect(runtime.engine.state.presence.home.state).toBe('away'),
+      { timeout: 500 },
+    );
+  });
+
+  it('seeds over REST when the connection query fails and the connection stays up', async () => {
+    let queries = 0;
+    const runtime = await start({
+      createHomeAssistantSocket: () => new AnsweringSocket(),
+      homeAssistantFetch: async (input) => {
+        if (!String(input).endsWith('/api/states')) return Response.json([]);
+        queries += 1;
+        return queries === 1
+          ? new Response('busy', { status: 503 })
+          : Response.json([phone('not_home', earlier)]);
+      },
+    });
+
+    expect(queries).toBe(2);
+    await vi.waitFor(
+      () => expect(runtime.engine.state.presence.home.state).toBe('away'),
+      { timeout: 500 },
+    );
+  });
+
   it('does not wait for a subscription when the connection fails', async () => {
     let queries = 0;
     const started = performance.now();

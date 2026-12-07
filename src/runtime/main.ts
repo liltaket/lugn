@@ -928,13 +928,15 @@ export async function startRuntime(
     homeAssistantSun.acceptEvent(event);
     homeAssistantBilresa.acceptStateChangedFrame(event);
   };
-  // Counts connection state queries, so an older startup query that answers
-  // after one of them is not applied over it.
-  let homeAssistantRefreshes = 0;
+  // Every state query is numbered when it starts. A query's states are not
+  // applied once a query that started later has applied its own, and startup
+  // knows whether any query has applied (number above 0).
+  let homeAssistantQueries = 0;
+  let homeAssistantAppliedQuery = 0;
   const refreshHomeAssistantStates = async (
     connection: HomeAssistantConnection,
   ): Promise<void> => {
-    homeAssistantRefreshes += 1;
+    const query = ++homeAssistantQueries;
     computerPlayback?.invalidate();
     cameraService?.setConnected(false);
     homeAssistantConnection = connection;
@@ -958,8 +960,12 @@ export async function startRuntime(
         homeAssistantEnvironment,
         homeAssistantHomePresence,
         homeAssistantFetch,
-        () => !queryExpired && connection.isCurrent(),
+        () =>
+          !queryExpired &&
+          connection.isCurrent() &&
+          query > homeAssistantAppliedQuery,
         (states) => {
+          homeAssistantAppliedQuery = query;
           cameraSeed = states;
           for (const state of states) {
             homeAssistantSun.acceptState(state);
@@ -1082,7 +1088,7 @@ export async function startRuntime(
     let timer: TimerHandle | undefined;
     const notSubscribed = new Promise<void>((resolve) => {
       timer = systemClock.setTimeout(() => {
-        if (homeAssistantRefreshes === 0) resolve();
+        if (homeAssistantQueries === 0) resolve();
       }, subscribeWaitMs);
     });
     try {
@@ -1552,10 +1558,12 @@ export async function startRuntime(
     // need a second query once subscribed, to cover that gap.
     homeAssistantSocket.start();
     await waitForFirstHomeAssistantQuery();
-    if (homeAssistantRefreshes === 0) {
-      // Not subscribed in time: seed from REST alone, as before. The
-      // connection queries again once it subscribes, and a query of its own
-      // supersedes this one if it answers first.
+    if (homeAssistantAppliedQuery === 0) {
+      // Not subscribed in time, or the connection's query was not applied
+      // (it failed, or the connection dropped meanwhile): seed from REST
+      // alone, as before. A reconnect queries again; a connection query that
+      // starts after this one and applies first wins over it.
+      const query = ++homeAssistantQueries;
       await seedHomeAssistantObservations(
         config.homeAssistant.baseUrl,
         config.homeAssistant.token,
@@ -1565,8 +1573,9 @@ export async function startRuntime(
         homeAssistantEnvironment,
         homeAssistantHomePresence,
         homeAssistantFetch,
-        () => homeAssistantRefreshes === 0,
+        () => query > homeAssistantAppliedQuery,
         (states) => {
+          homeAssistantAppliedQuery = query;
           for (const state of states) {
             homeAssistantSun.acceptState(state);
             homeAssistantWeather?.acceptState(state);
@@ -1639,7 +1648,9 @@ export async function startRuntime(
     );
   }
   // Render the chimes ahead of the first sensor event, once Lugn is listening.
-  void warmChimes();
+  warmChimes().catch(() =>
+    console.warn('[lugn] chimes could not be prepared; each renders on use'),
+  );
   return {
     engine,
     async stop() {
