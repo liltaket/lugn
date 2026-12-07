@@ -91,6 +91,9 @@ class InertSocket implements HomeAssistantSocket {
   }
   send(data: string): void {
     this.sent.push(data);
+    // Answer liveness pings like Home Assistant does.
+    const frame = JSON.parse(data) as { id?: number; type?: string };
+    if (frame.type === 'ping') this.receive({ id: frame.id, type: 'pong' });
   }
   close(): void {}
   receive(message: unknown): void {

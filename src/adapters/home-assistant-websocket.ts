@@ -105,6 +105,12 @@ export type HomeAssistantWebSocketOptions = {
   clock?: Clock;
   reconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
+  /** Silence after which an authenticated socket is pinged (default 20 s). */
+  heartbeatIntervalMs?: number;
+  /** Wait for any frame after a ping before treating the socket as dead (default 5 s). */
+  heartbeatTimeoutMs?: number;
+  /** Limit for connect, auth and subscription together (default 10 s). */
+  handshakeTimeoutMs?: number;
   additionalEventTypes?: Array<'automation_triggered' | 'call_service'>;
   onDisconnected?: () => void;
   onConnected?: (connection: HomeAssistantConnection) => void | Promise<void>;
@@ -114,6 +120,9 @@ export type HomeAssistantWebSocketOptions = {
 /**
  * Owns HA WebSocket auth, filtered event subscriptions, and reconnects.
  * Additional passive event kinds use HA's all-events subscription, filtered here.
+ * A socket that goes silent without a close (for example a half-open TCP
+ * connection after HA lost power) is found by an HA `ping` after an idle
+ * interval, or right after a call timeout, and is then treated as lost.
  * The host owns credentials and supplies an event callback; frame contents are
  * never logged or included in errors.
  */
@@ -124,6 +133,9 @@ export class HomeAssistantWebSocketTransport {
   private readonly clock: Clock;
   private readonly reconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
+  private readonly handshakeTimeoutMs: number;
   private readonly onConnected?: HomeAssistantWebSocketOptions['onConnected'];
   private readonly onError?: HomeAssistantWebSocketOptions['onError'];
   private readonly onDisconnected: (() => void) | undefined;
@@ -134,6 +146,10 @@ export class HomeAssistantWebSocketTransport {
   private generation = 0;
   private socket: HomeAssistantSocket | undefined;
   private reconnectTimer: TimerHandle | undefined;
+  /** Handshake deadline, idle heartbeat, or pong deadline; one at a time. */
+  private livenessTimer: TimerHandle | undefined;
+  private awaitingPong = false;
+  private lastReceivedAt = 0;
   private subscriptionId: number | undefined;
   private _status: HomeAssistantConnectionStatus = 'stopped';
   private readonly pendingCalls = new Map<
@@ -157,6 +173,9 @@ export class HomeAssistantWebSocketTransport {
     this.clock = options.clock ?? systemClock;
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1_000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 5_000;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
     this.onConnected = options.onConnected;
     this.onError = options.onError;
     this.onDisconnected = options.onDisconnected;
@@ -172,6 +191,13 @@ export class HomeAssistantWebSocketTransport {
     ) {
       throw new Error('Invalid Home Assistant reconnect timing configuration');
     }
+    for (const delayMs of [
+      this.heartbeatIntervalMs,
+      this.heartbeatTimeoutMs,
+      this.handshakeTimeoutMs,
+    ])
+      if (!Number.isFinite(delayMs) || delayMs < 1)
+        throw new Error('Invalid Home Assistant liveness timing configuration');
   }
 
   get status(): HomeAssistantConnectionStatus {
@@ -188,6 +214,7 @@ export class HomeAssistantWebSocketTransport {
   stop(): void {
     this.active = false;
     this.clearReconnectTimer();
+    this.clearLivenessTimer();
     this.generation += 1;
     const socket = this.socket;
     this.socket = undefined;
@@ -226,9 +253,14 @@ export class HomeAssistantWebSocketTransport {
       return undefined;
     }
     return new Promise<void>((resolve, reject) => {
+      const generation = this.generation;
       const timer = this.clock.setTimeout(() => {
         this.pendingCalls.delete(id);
         reject(new HomeAssistantServiceCallError('no_response'));
+        // A missing result is the first sign of a silent socket; check now
+        // rather than at the next idle heartbeat.
+        if (this.isCurrent(socket, generation) && this._status === 'connected')
+          this.probe(socket, generation);
       }, timeoutMs);
       this.pendingCalls.set(id, { resolve, reject, timer });
     });
@@ -249,8 +281,14 @@ export class HomeAssistantWebSocketTransport {
       return;
     }
     this.socket = socket;
+    this.setLivenessTimer(
+      () => this.connectionLost(socket, generation),
+      this.handshakeTimeoutMs,
+    );
     socket.addEventListener('message', (event) => {
-      if (this.isCurrent(socket, generation)) this.receive(event.data, socket);
+      if (!this.isCurrent(socket, generation)) return;
+      this.noteAlive(socket, generation);
+      this.receive(event.data, socket);
     });
     socket.addEventListener('close', () =>
       this.connectionLost(socket, generation),
@@ -306,6 +344,11 @@ export class HomeAssistantWebSocketTransport {
       if (message.success) {
         this._status = 'connected';
         this.reconnectAttempt = 0;
+        this.scheduleHeartbeat(
+          socket,
+          this.generation,
+          this.heartbeatIntervalMs,
+        );
         try {
           const generation = this.generation;
           const result = this.onConnected?.({
@@ -383,6 +426,7 @@ export class HomeAssistantWebSocketTransport {
     this.subscriptionId = undefined;
     this.generation += 1;
     this._status = 'failed';
+    this.clearLivenessTimer();
     this.abandonPendingCalls();
     this.notifyDisconnected();
     this.closeSocket(socket);
@@ -393,6 +437,7 @@ export class HomeAssistantWebSocketTransport {
     generation: number,
   ): void {
     if (!this.isCurrent(socket, generation)) return;
+    this.clearLivenessTimer();
     this.abandonPendingCalls();
     this.notifyDisconnected();
     this.reportError('socket');
@@ -406,6 +451,62 @@ export class HomeAssistantWebSocketTransport {
     }
     this._status = 'disconnected';
     this.scheduleReconnect();
+  }
+
+  /** Any frame proves the socket is alive and answers an outstanding ping. */
+  private noteAlive(socket: HomeAssistantSocket, generation: number): void {
+    this.lastReceivedAt = this.clock.monotonicNow();
+    if (!this.awaitingPong) return;
+    this.awaitingPong = false;
+    this.scheduleHeartbeat(socket, generation, this.heartbeatIntervalMs);
+  }
+
+  private scheduleHeartbeat(
+    socket: HomeAssistantSocket,
+    generation: number,
+    delayMs: number,
+  ): void {
+    this.setLivenessTimer(() => {
+      if (!this.isCurrent(socket, generation)) return;
+      // Ping only after a full interval without any frame; event traffic
+      // already proves liveness and costs nothing extra.
+      const idleMs = this.clock.monotonicNow() - this.lastReceivedAt;
+      if (idleMs < this.heartbeatIntervalMs)
+        this.scheduleHeartbeat(
+          socket,
+          generation,
+          this.heartbeatIntervalMs - idleMs,
+        );
+      else this.probe(socket, generation);
+    }, delayMs);
+  }
+
+  private probe(socket: HomeAssistantSocket, generation: number): void {
+    if (this.awaitingPong) return;
+    this.setLivenessTimer(
+      () => this.connectionLost(socket, generation),
+      this.heartbeatTimeoutMs,
+    );
+    this.awaitingPong = true;
+    this.send(socket, { id: this.nextCommandId++, type: 'ping' });
+  }
+
+  private setLivenessTimer(callback: () => void, delayMs: number): void {
+    this.clearLivenessTimer();
+    const timer = this.clock.setTimeout(() => {
+      if (this.livenessTimer === timer) this.livenessTimer = undefined;
+      callback();
+    }, delayMs);
+    // Liveness checks alone must not keep the process running.
+    (timer as { unref?: () => void }).unref?.();
+    this.livenessTimer = timer;
+  }
+
+  private clearLivenessTimer(): void {
+    this.awaitingPong = false;
+    if (this.livenessTimer === undefined) return;
+    this.clock.clearTimeout(this.livenessTimer);
+    this.livenessTimer = undefined;
   }
 
   private scheduleReconnect(): void {
