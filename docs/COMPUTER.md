@@ -80,10 +80,12 @@ is not offline: a running agent republishes at least once per heartbeat, so such
 a snapshot is its latest publication. It then expires exactly as if it had
 arrived live. This lets a Lugn restart use the desktop's state at once instead
 of showing it unavailable until the next heartbeat. An older retained snapshot
-stays a cache only, and a retained replay never extends a held snapshot. After a
-broker reconnect, a retained snapshot already seen live is not reused, so the
-dashboard can remain unknown until the next live heartbeat. QoS duplicates and
-out-of-order state do not extend freshness.
+stays a cache only, and a retained replay never extends a held snapshot. The
+same rule applies after a broker reconnect: a recent retained snapshot Lugn has
+not seen yet (the agent published it while Lugn was disconnected) counts at
+once, while one already seen live is not reused, so the dashboard then stays
+unknown until the next live heartbeat. QoS duplicates and out-of-order state do
+not extend freshness.
 Freshness expires using monotonic elapsed time, bounded by source timestamp age
 at receipt, so wall-clock changes after receipt cannot prolong a snapshot.
 

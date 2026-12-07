@@ -128,10 +128,9 @@ selects one situation:
 Video and games count as someone at the desk however long the keyboard has been
 quiet. Time since last input comes from the agent's idle flag: Lugn counts from
 when it first saw the computer idle, so a Lugn restart restarts that clock.
-After a Lugn restart the computer's retained state counts as fresh when it is
-younger than one agent heartbeat (see
-[COMPUTER § Liveness and recovery](COMPUTER.md#liveness-and-recovery)), so the
-room goes straight to its situation instead of passing through `unknown`.
+After a Lugn restart the computer's retained state counts as fresh under the
+rules in [COMPUTER § Liveness and recovery](COMPUTER.md#liveness-and-recovery),
+so the room goes straight to its situation instead of passing through `unknown`.
 
 A new situation must hold for `settleMs` before lamps follow it, so a quick
 alt-tab or a one-second full-screen flash does not change the room. Leaving

@@ -479,6 +479,23 @@ describe('ComputerMqttAdapter v1', () => {
     });
   });
 
+  it('uses an unseen recent retained snapshot after a broker reconnect', () => {
+    const { adapter, clock, state, availability, live, last } = setup();
+    live();
+    adapter.setBrokerConnected(false);
+    // The agent heartbeats while Lugn is away; the broker keeps it retained.
+    clock.advanceBy(1_000);
+    adapter.setBrokerConnected(true);
+    expect(last().availability).toBe('unknown');
+    availability();
+    state({ sequence: 2, reason: 'heartbeat' }, true);
+    expect(last()).toMatchObject({
+      availability: 'online',
+      freshness: 'fresh',
+      sequence: 2,
+    });
+  });
+
   it('requires a live state after a broker reconnect replays a snapshot already seen', () => {
     const { adapter, clock, state, availability, live, last, observations } =
       setup();

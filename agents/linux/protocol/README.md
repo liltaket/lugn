@@ -43,7 +43,9 @@ publication. It is neither elapsed time nor a per-input-event timestamp.
 connection publishes startup; subsequent connections publish reconnect, using
 the **current** snapshot. Changes while offline are coalesced, never replayed.
 Heartbeat renews the publication timestamp and sequence even if inputs do not
-change. Pending changes during a slow PUBACK are coalesced into the latest state.
+change. The publisher must re-send the retained state at least once per
+`heartbeat_interval_ms`, so the retained snapshot is never older than one
+interval while the publisher runs; consumers rely on this at subscription. Pending changes during a slow PUBACK are coalesced into the latest state.
 Events accompany only live `change` snapshots; startup/reconnect/heartbeat do not
 emit events. Consumers must not depend on receiving every transition.
 
@@ -60,10 +62,12 @@ state. Offline for an older session must not invalidate a newer online session.
 On broker reconnect invalidate local liveness; wait for a fresh state and
 matching online availability. Availability itself may be retained. A retained
 state may stand in for a live one only when the consumer holds no state yet, its
-session has not gone offline, and it is no older than its own
-`heartbeat_interval_ms` plus the future-skew allowance: a running publisher
-republishes at least once per heartbeat. Older retained state is a cache only
-and never proves liveness.
+session has not gone offline, it advances the session's sequence, and it is no
+older than its own `heartbeat_interval_ms` plus the future-skew allowance: a
+running publisher republishes at least once per heartbeat. This holds at
+startup and after a consumer reconnect alike: an unseen, recent retained state
+counts, while one already received is not reused. Older retained state is a
+cache only and never proves liveness.
 
 Recommended consumer rules:
 
