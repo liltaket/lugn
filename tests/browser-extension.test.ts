@@ -217,6 +217,7 @@ function publisherFixture() {
     },
   ];
   let failConnect = 0;
+  let failQuery = 0;
   const env: PublisherEnv = {
     now: () => now,
     setTimeout: (fn, ms) => {
@@ -237,7 +238,13 @@ function publisherFixture() {
       ports.push(port);
       return port;
     },
-    queryWindows: () => Promise.resolve(windows),
+    queryWindows: () => {
+      if (failQuery > 0) {
+        failQuery--;
+        return Promise.reject(new Error('windows.getAll failed'));
+      }
+      return Promise.resolve(windows);
+    },
     extensionVersion: '0.1.0',
     browserName: 'zen',
   };
@@ -262,6 +269,7 @@ function publisherFixture() {
     advance,
     setWindows: (next: WindowSnapshot[]) => void (windows = next),
     failNextConnects: (n: number) => void (failConnect = n),
+    failNextQueries: (n: number) => void (failQuery = n),
     pendingTimers: () => timers.length,
   };
 }
@@ -302,6 +310,25 @@ describe('browser extension: publisher', () => {
     await f.advance(15_500);
     expect(port.sent.length).toBe(before + 2);
     expect(port.sent[port.sent.length - 1]).toMatchObject({ seq: 3 });
+  });
+
+  it('keeps the keepalive going after the browser refuses one window query', async () => {
+    const f = publisherFixture();
+    f.publisher.start();
+    await f.advance(0);
+    const port = f.ports[0]!;
+    const snapshots = () =>
+      port.sent.filter((message) => message['type'] === 'snapshot').length;
+    expect(snapshots()).toBe(1);
+    // The keepalive's query fails once; nothing changes in the browser after.
+    f.failNextQueries(1);
+    await f.advance(15_100);
+    expect(snapshots()).toBe(1);
+    // The agent drops a feed quiet for 45 s; the keepalive must not stop.
+    await f.advance(30_000);
+    expect(snapshots()).toBe(3);
+    f.publisher.dispose();
+    expect(f.pendingTimers()).toBe(0);
   });
 
   it('reconnects with backoff after the host goes away and starts over', async () => {

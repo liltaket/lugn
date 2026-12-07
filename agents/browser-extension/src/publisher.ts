@@ -189,19 +189,29 @@ export class BrowserContextPublisher {
       this.seq += 1;
       port.postMessage({ ...snapshot, seq: this.seq });
       if (this.keepalive !== null) this.env.clearTimeout(this.keepalive);
-      this.keepalive = this.env.setTimeout(() => {
-        this.keepalive = null;
-        void this.send(true);
-      }, KEEPALIVE_MS);
+      this.keepalive = null;
+      this.armKeepalive();
     } catch {
-      // The browser refused a query or the port closed; the next change retries.
+      // The browser refused a query or the port closed; the next change or
+      // the keepalive below retries.
     } finally {
       this.sending = false;
+      // Whatever happened, a connected publisher always has a keepalive, so
+      // one refused query never silences the feed until the next browser event.
+      this.armKeepalive();
       if (this.again) {
         this.again = false;
         this.schedule();
       }
     }
+  }
+
+  private armKeepalive(): void {
+    if (this.disposed || !this.port || this.keepalive !== null) return;
+    this.keepalive = this.env.setTimeout(() => {
+      this.keepalive = null;
+      void this.send(true);
+    }, KEEPALIVE_MS);
   }
 
   private async snapshot(): Promise<SnapshotWire> {
