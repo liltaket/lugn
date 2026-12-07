@@ -1079,6 +1079,34 @@ function acceptOverview(next) {
   return true;
 }
 
+// The stream leaves out snapshots that only move counters and clocks; its
+// heartbeat brings those forward. Returns whether anything shown changed.
+function acceptHeartbeat(beat) {
+  if (
+    !overview ||
+    beat?.instanceId !== overviewInstanceId ||
+    !Number.isInteger(beat.deliveryRevision) ||
+    beat.deliveryRevision < overviewDeliveryRevision ||
+    !Number.isInteger(beat.state?.revision) ||
+    beat.state.revision < overview.state.revision
+  )
+    return false;
+  const changed =
+    overviewStale ||
+    beat.state.revision !== overview.state.revision ||
+    beat.state.updatedAt !== overview.state.updatedAt;
+  overviewDeliveryRevision = beat.deliveryRevision;
+  overview.state.revision = beat.state.revision;
+  if (Number.isFinite(beat.state.updatedAt))
+    overview.state.updatedAt = beat.state.updatedAt;
+  if (Number.isFinite(beat.generatedAt))
+    overview.generatedAt = beat.generatedAt;
+  overviewStale = false;
+  overviewReceivedAt = Date.now();
+  lastOverviewAt = Date.now();
+  return changed;
+}
+
 async function fetchOverview() {
   const readGeneration = overviewInstanceGeneration;
   const controller = new AbortController();
@@ -1122,6 +1150,13 @@ function startLiveUpdates() {
       setLiveStatus('Ogiltig liveuppdatering', 'warn');
     }
   };
+  eventSource.addEventListener('heartbeat', (event) => {
+    try {
+      if (acceptHeartbeat(JSON.parse(event.data))) render();
+    } catch {
+      setLiveStatus('Ogiltig liveuppdatering', 'warn');
+    }
+  });
   eventSource.onerror = () => {
     if (eventSource?.readyState === EventSource.CLOSED) {
       setLiveStatus('Liveuppdatering stängd', 'bad');
@@ -1134,6 +1169,8 @@ function startLiveUpdates() {
       overviewStale = true;
       if (overview) render();
     }
+    // An open stream that still delivers needs no read of its own.
+    if (eventSource?.readyState === EventSource.OPEN && !overviewStale) return;
     void refreshOverview();
   }, 15000);
 }

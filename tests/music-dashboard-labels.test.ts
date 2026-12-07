@@ -154,20 +154,48 @@ function overviewPayload(
 
 function liveWebPanel() {
   const ui = webPanel();
-  const streams: Array<{ onmessage?: (event: { data: string }) => void }> = [];
+  type Listener = (event: { data: string }) => void;
+  const streams: Array<{
+    onmessage?: Listener;
+    readyState: number;
+    listeners: Map<string, Listener>;
+  }> = [];
   class EventSource {
-    onmessage?: (event: { data: string }) => void;
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    readyState = 0;
+    onmessage?: Listener;
+    listeners = new Map<string, Listener>();
     constructor() {
       streams.push(this);
     }
+    addEventListener(name: string, listener: Listener) {
+      this.listeners.set(name, listener);
+    }
     close() {}
   }
+  let poll: (() => void) | undefined;
+  Object.assign(ui.context['window'] as object, {
+    setInterval: (callback: () => void) => {
+      poll = callback;
+      return 1;
+    },
+  });
   Object.assign(ui.context, { EventSource });
   runInContext('render = () => {}; startLiveUpdates()', ui.context);
   return {
     ...ui,
     emit: (payload: unknown) =>
       streams[0]!.onmessage?.({ data: JSON.stringify(payload) }),
+    beat: (payload: unknown) =>
+      streams[0]!.listeners.get('heartbeat')?.({
+        data: JSON.stringify(payload),
+      }),
+    setStreamState: (state: number) => {
+      streams[0]!.readyState = state;
+    },
+    poll: () => poll!(),
     respond: (payload: unknown) => {
       ui.context['fetch'] = async () => ({
         ok: true,
@@ -434,6 +462,77 @@ describe('web music observation labels', () => {
     ui.emit(overviewPayload(201, 201));
     expect(runInContext('overview.instanceId', ui.context)).toBe('runtime-b');
     expect(runInContext('overview.state.revision', ui.context)).toBe(1);
+  });
+
+  it('brings the revision, update time and server clock forward from a heartbeat', async () => {
+    const ui = liveWebPanel();
+    ui.emit({
+      ...overviewPayload(10, 10),
+      generatedAt: 1_000,
+      state: { ...overviewPayload(10, 10).state, updatedAt: 900 },
+    });
+    const music = runInContext('overview.state.music', ui.context);
+    const beat = (instanceId: string, delivery: number, revision: number) =>
+      ui.beat({
+        instanceId,
+        deliveryRevision: delivery,
+        generatedAt: 5_000 + delivery,
+        state: { revision, updatedAt: 4_000 + revision },
+      });
+    beat('runtime-a', 14, 12);
+    expect(runInContext('overview.state.revision', ui.context)).toBe(12);
+    expect(runInContext('overview.state.updatedAt', ui.context)).toBe(4_012);
+    expect(runInContext('overview.generatedAt', ui.context)).toBe(5_014);
+    // Only the counters move: what the panel draws stays the last snapshot.
+    expect(runInContext('overview.state.music', ui.context)).toBe(music);
+    // Another instance or an older delivery changes nothing.
+    beat('runtime-b', 20, 30);
+    beat('runtime-a', 13, 30);
+    expect(runInContext('overview.state.revision', ui.context)).toBe(12);
+    // A slower HTTP read from before the heartbeat cannot replace it.
+    ui.respond(overviewPayload(11, 11, 'paused'));
+    await runInContext('refreshOverview()', ui.context);
+    expect(
+      runInContext(
+        "overview.state.music.devices['music.room'].observed.playback",
+        ui.context,
+      ),
+    ).toBe('playing');
+  });
+
+  it('reads the overview only while the live stream is closed or silent', () => {
+    vi.useFakeTimers();
+    try {
+      const ui = liveWebPanel();
+      const fetch = vi.fn(() => new Promise(() => undefined));
+      Object.assign(ui.context, { fetch });
+      ui.emit(overviewPayload(1, 1));
+      ui.setStreamState(1);
+      ui.poll();
+      expect(fetch).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(20_000);
+      ui.beat({
+        instanceId: 'runtime-a',
+        deliveryRevision: 2,
+        generatedAt: 0,
+        state: { revision: 1 },
+      });
+      vi.advanceTimersByTime(20_000);
+      ui.poll();
+      expect(fetch).not.toHaveBeenCalled();
+      // Silent for over 30 s: the snapshot is stale and is read again.
+      vi.advanceTimersByTime(15_000);
+      ui.poll();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(runInContext('overviewStale', ui.context)).toBe(true);
+      // A closed or reconnecting stream is backed by the read as before.
+      ui.emit(overviewPayload(2, 3));
+      ui.setStreamState(0);
+      ui.poll();
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('remembers only a few retired instances however often Lugn restarts', () => {

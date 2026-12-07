@@ -91,10 +91,10 @@ function shownMusicCommands(music: RoomState['music']) {
 }
 
 /**
- * Desktop media can carry its cover inline (up to 32 KB each). A Hub loads
- * covers from the artwork route and never reads these.
+ * Desktop media can carry its cover inline (up to 32 KB each). A Hub and the
+ * control panel load covers from the artwork route and never read these.
  */
-function withoutArtwork(computer: RoomState['computer']) {
+export function withoutArtwork(computer: RoomState['computer']) {
   const devices = Object.entries(computer.devices);
   if (
     !devices.some(([, device]) =>
@@ -122,6 +122,24 @@ function withoutArtwork(computer: RoomState['computer']) {
       ]),
     ),
   };
+}
+
+/**
+ * Room state as the control panel reads it. The panel never reads the
+ * diagnostics and fast-path timing logs, the lighting command ledger, inline
+ * desktop covers or the room session. The logs, the ledger and the covers are
+ * most of the state, and the logs, the ledger and the session's last activity
+ * change on almost every publish (each presence report). Everything else,
+ * including the music ledger and lamp ownership, is passed through unchanged.
+ */
+export function panelState(state: RoomState) {
+  const { diagnostics, timings, commands, session, ...rest } = state;
+  // Named only to leave them out.
+  void diagnostics;
+  void timings;
+  void commands;
+  void session;
+  return { ...rest, computer: withoutArtwork(rest.computer) };
 }
 
 /**
