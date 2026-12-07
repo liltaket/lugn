@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
-import { request, type IncomingMessage } from 'node:http';
+import { request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { getDefaultHighWaterMark } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MusicPlaybackPolicySnapshot } from '../src/application/music-automation.js';
@@ -129,7 +130,7 @@ async function setup(streaming = true, music = false, computerAudio = false) {
 describe('secret-path Hub state stream', () => {
   /** A Hub that has stopped reading, with Lugn still having news for it. */
   async function slowHub(headers: Record<string, string> = {}) {
-    const { base, engine } = await setup(true, true);
+    const { base, engine, server } = await setup(true, true);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const get = request(`${base}/events`, { headers }, resolve);
       get.on('error', reject);
@@ -156,7 +157,14 @@ describe('secret-path Hub state stream', () => {
       for (let i = 0; i < 150; i += 1)
         await publish(`${i}-${'x'.repeat(100_000)}`);
     };
-    return { response, publish, flood };
+    /** The server's end of the stream. */
+    const served = () =>
+      [
+        ...(
+          server as unknown as { eventStreams: Map<ServerResponse, string> }
+        ).eventStreams.keys(),
+      ][0]!;
+    return { response, publish, flood, served };
   }
 
   it('holds news back from a slow Hub and then sends the latest on the same stream', async () => {
@@ -218,6 +226,55 @@ describe('secret-path Hub state stream', () => {
       await vi.waitFor(() =>
         expect(log).toHaveBeenCalledWith(
           expect.stringContaining('display stream closed hub=bed by=stalled'),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('keeps the stall limit from the blocking write when the compressor drains into a full response', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { publish, served } = await slowHub({ 'accept-encoding': 'gzip' });
+      const socket = served();
+      // Fill the socket until the response starts to buffer, short of full:
+      // what the Hub's side still reads is refilled until nothing moves.
+      for (let round = 0; round < 1_000; round += 1) {
+        for (let i = 0; socket.writableLength === 0 && i < 50_000; i += 1)
+          socket.write(Buffer.alloc(4096));
+        for (let i = 0; i < 50; i += 1)
+          await new Promise((resolve) => setImmediate(resolve));
+        if (socket.writableLength > 0) break;
+      }
+      expect(socket.writableNeedDrain).toBe(false);
+      // Larger than the compressor takes at once but small enough to pass
+      // through it: the compressor drains, the response is left full.
+      await publish(
+        randomBytes(getDefaultHighWaterMark(false)).toString('base64'),
+      );
+      // The compressor works off the main thread.
+      for (let i = 0; !socket.writableNeedDrain && i < 10_000; i += 1)
+        await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 20; i += 1)
+        await new Promise((resolve) => setImmediate(resolve));
+      expect(socket.writableNeedDrain).toBe(true);
+      // News keeps coming while nothing drains.
+      for (const step of [4_000, 4_000, 4_000]) {
+        await vi.advanceTimersByTimeAsync(step);
+        await publish(`news after ${step}`);
+      }
+      expect(log).not.toHaveBeenCalledWith(
+        expect.stringContaining('display stream closed'),
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'display stream closed hub=bed by=stalled after=15s',
+          ),
         ),
       );
     } finally {

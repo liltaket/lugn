@@ -135,9 +135,18 @@ describe('Hub page files', () => {
       const first = await get('/hub-history.js', encoding);
       const tag = first.headers.etag!;
       expect(tag).toMatch(/^"[\w-]+"$/);
+      // A 304 costs a hash, not a compression.
+      const pack = vi.spyOn(
+        LugnDisplayServer.prototype as unknown as {
+          packAsset: () => Promise<Buffer>;
+        },
+        'packAsset',
+      );
       const again = await get('/hub-history.js', encoding, {
         'if-none-match': tag,
       });
+      expect(pack).not.toHaveBeenCalled();
+      pack.mockRestore();
       expect(again.status).toBe(304);
       expect(again.body.byteLength).toBe(0);
       expect(again.headers.etag).toBe(tag);

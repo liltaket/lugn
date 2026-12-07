@@ -1621,24 +1621,23 @@ export class LugnDisplayServer {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
-    let body: Buffer;
-    let tag: string;
-    // A reload fetches every file; as text they shrink to under a third.
-    const compressed = acceptsGzip(request);
+    let source: Buffer;
     try {
-      body = await readFile(file);
-      if (filename === 'display.js')
-        body = Buffer.concat([
-          Buffer.from(lightingFeedbackBrowserScript),
-          body,
-        ]);
-      // A reload asks again every time; an unchanged file is not resent.
-      tag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}${compressed ? '-gz' : ''}"`;
-      if (compressed) body = await this.packAsset(filename, body);
+      source = await readFile(file);
     } catch {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
+    if (filename === 'display.js')
+      source = Buffer.concat([
+        Buffer.from(lightingFeedbackBrowserScript),
+        source,
+      ]);
+    // A reload fetches every file; as text they shrink to under a third.
+    const compressed = acceptsGzip(request);
+    // A reload asks again every time; an unchanged file is not resent, and
+    // answering that costs a hash of the file, not its compression.
+    const tag = `"${createHash('sha256').update(source).digest('base64url').slice(0, 22)}${compressed ? '-gz' : ''}"`;
     const headers = {
       'cache-control': 'no-cache',
       etag: tag,
@@ -1652,6 +1651,13 @@ export class LugnDisplayServer {
     ) {
       response.writeHead(304, headers);
       response.end();
+      return;
+    }
+    let body = source;
+    try {
+      if (compressed) body = await this.packAsset(filename, source);
+    } catch {
+      sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
     response.writeHead(200, {
