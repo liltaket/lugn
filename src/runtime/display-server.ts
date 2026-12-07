@@ -2284,7 +2284,7 @@ function findUiAsset(filename: UiAssetName): string | undefined {
 }
 
 /** `gzip` listed in Accept-Encoding and not refused with `q=0`. */
-function acceptsGzip(request: IncomingMessage): boolean {
+export function acceptsGzip(request: IncomingMessage): boolean {
   const header = request.headers['accept-encoding'];
   if (typeof header !== 'string') return false;
   return header.split(',').some((entry) => {

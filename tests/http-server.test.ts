@@ -5,6 +5,7 @@ import {
   type OutgoingHttpHeaders,
   type Server as HttpServer,
 } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const clerkBackend = vi.hoisted(() => ({
@@ -860,6 +861,74 @@ describe('local capability HTTP API', () => {
       vi.useRealTimers();
     }
   });
+
+  it('serves panel files compressed and answers an unchanged one without a body', async () => {
+    const port = await findAvailablePort();
+    engine = new LugnEngine(new FakeClock(), { deviceIds: [], scenes: [] });
+    server = new LugnHttpServer({
+      host: '127.0.0.1',
+      port,
+      bearerToken: 'asset-test',
+      engine,
+      capabilities: new CapabilityRegistry(engine),
+      integrations: () => ({}),
+    });
+    await server.start();
+    const get = (path: string, headers: OutgoingHttpHeaders = {}) =>
+      rawGet(port, path, headers);
+
+    const plain = await get('/ui/app.js');
+    expect(plain.status).toBe(200);
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.headers['vary']).toBe('accept-encoding');
+    expect(plain.headers['cache-control']).toBe('no-cache');
+    const etag = plain.headers['etag'] as string;
+    expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]{27}"$/);
+    expect(plain.body.toString()).toContain('const lightingFeedbackMatches =');
+
+    const packed = await get('/ui/app.js', { 'accept-encoding': 'gzip, br' });
+    expect(packed.headers['content-encoding']).toBe('gzip');
+    expect(packed.headers['etag']).toBe(etag);
+    expect(Number(packed.headers['content-length'])).toBe(packed.body.length);
+    expect(packed.body.length).toBeLessThan(plain.body.length / 2);
+    expect(gunzipSync(packed.body).equals(plain.body)).toBe(true);
+    // A client that refuses gzip gets the plain file.
+    const refused = await get('/ui/app.js', { 'accept-encoding': 'gzip;q=0' });
+    expect(refused.headers['content-encoding']).toBeUndefined();
+
+    // Revalidation: an unchanged file is a bodyless 304 with the same headers.
+    const unchanged = await get('/ui/app.js', {
+      'accept-encoding': 'gzip',
+      'if-none-match': `"other", ${etag}`,
+    });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.body.length).toBe(0);
+    expect(unchanged.headers['etag']).toBe(etag);
+    expect(unchanged.headers['content-security-policy']).toContain(
+      "script-src 'self'",
+    );
+    const changed = await get('/ui/app.js', { 'if-none-match': 'W/"old"' });
+    expect(changed.status).toBe(200);
+
+    // Fonts are compressed already and are sent as they are, still revalidated.
+    const font = await get('/ui/fonts/newsreader.woff2', {
+      'accept-encoding': 'gzip',
+    });
+    expect(font.headers['content-encoding']).toBeUndefined();
+    expect(font.headers['content-type']).toBe('font/woff2');
+    const fontAgain = await get('/ui/fonts/newsreader.woff2', {
+      'if-none-match': font.headers['etag'] as string,
+    });
+    expect(fontAgain.status).toBe(304);
+
+    // The service worker is revalidated like any other file.
+    const worker = await get('/ui/sw.js', { 'accept-encoding': 'gzip' });
+    expect(worker.headers['content-encoding']).toBe('gzip');
+    expect(gunzipSync(worker.body).toString()).toContain('lugn-shell-v1');
+    const html = await get('/ui/', { 'accept-encoding': 'gzip' });
+    expect(html.headers['content-encoding']).toBe('gzip');
+    expect(html.headers['content-type']).toBe('text/html; charset=utf-8');
+  });
 });
 
 function desktopObservation(cover: string) {
@@ -900,6 +969,35 @@ function desktopObservation(cover: string) {
     },
     lastEvent: null,
   };
+}
+
+function rawGet(
+  port: number,
+  path: string,
+  headers: OutgoingHttpHeaders,
+): Promise<{
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      { host: '127.0.0.1', port, path, headers },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
+    request.on('error', reject);
+    request.end();
+  });
 }
 
 async function findAvailablePort(): Promise<number> {

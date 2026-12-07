@@ -34,7 +34,8 @@ import {
 } from 'node:http';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { createGunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { createGunzip, gzip } from 'node:zlib';
 import { z, ZodError } from 'zod';
 import {
   SemanticLightingIdSchema,
@@ -67,8 +68,10 @@ import {
   clerkFrontendApiOrigin,
   verifyClerkSessionToken,
 } from './clerk-auth.js';
+import { acceptsGzip } from './display-server.js';
 import { displayPayloadKey, panelState } from './display-state.js';
 
+const gzipAsset = promisify(gzip);
 const MAX_REQUEST_BYTES = 64 * 1024;
 /** The photo brain's bundle, measured after inflating. */
 const MAX_BRAIN_BUNDLE_BYTES = 64 * 1024 * 1024;
@@ -130,6 +133,11 @@ export class LugnHttpServer {
     { csrfToken: string; expiresAt: number; clerkSessionId?: string }
   >();
   private readonly uiEventStreams = new Map<ServerResponse, string>();
+  /** Per panel file: the bytes last served, their ETag and, once asked for, gzip. */
+  private readonly uiAssetVersions = new Map<
+    string,
+    { source: Buffer; etag: string; packed?: Buffer }
+  >();
 
   constructor(private readonly options: LugnHttpServerOptions) {
     if (!isLoopbackBindHost(options.host))
@@ -188,7 +196,7 @@ export class LugnHttpServer {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui/')) {
-        if (this.serveUiAsset(url.pathname, response)) return;
+        if (await this.serveUiAsset(url.pathname, request, response)) return;
       }
       if (url.pathname.startsWith('/ui/api/')) {
         if (await this.handleUiApi(request, response, url.pathname)) return;
@@ -575,7 +583,11 @@ export class LugnHttpServer {
     return true;
   }
 
-  private serveUiAsset(pathname: string, response: ServerResponse): boolean {
+  private async serveUiAsset(
+    pathname: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> {
     const assets: Record<string, { name: string; contentType: string }> = {
       '/ui/': { name: 'index.html', contentType: 'text/html; charset=utf-8' },
       '/ui/index.html': {
@@ -673,14 +685,42 @@ export class LugnHttpServer {
           Buffer.from(lightingFeedbackBrowserScript),
           content,
         ]);
-      response.writeHead(200, {
-        'content-type': asset.contentType,
+      // Files are still read on every request, so an edit is served at once;
+      // hashing and compressing happen once per version of a file.
+      let version = this.uiAssetVersions.get(asset.name);
+      if (!version?.source.equals(content)) {
+        version = {
+          source: content,
+          etag: `W/"${createHash('sha256').update(content).digest('base64url').slice(0, 27)}"`,
+        };
+        this.uiAssetVersions.set(asset.name, version);
+      }
+      const headers = {
         'cache-control': 'no-cache',
+        etag: version.etag,
+        vary: 'accept-encoding',
         'content-security-policy': this.uiContentSecurityPolicy(),
         'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
+      };
+      // `no-cache` lets the browser keep a file but ask each time; an
+      // unchanged one is answered without a body.
+      if (etagMatches(request.headers['if-none-match'], version.etag)) {
+        response.writeHead(304, headers);
+        response.end();
+        return true;
+      }
+      const compressed =
+        compressibleUiAsset(asset.contentType) && acceptsGzip(request);
+      if (compressed) version.packed ??= await gzipAsset(version.source);
+      const body = compressed && version.packed ? version.packed : content;
+      response.writeHead(200, {
+        ...headers,
+        'content-type': asset.contentType,
+        'content-length': body.byteLength,
+        ...(compressed ? { 'content-encoding': 'gzip' } : {}),
       });
-      response.end(content);
+      response.end(body);
     } catch {
       sendJson(response, 503, { error: 'ui_unavailable' });
     }
@@ -1869,6 +1909,23 @@ function safeIssues(error: ZodError): Array<{
     path: issue.path.map(String).join('.'),
     message: issue.message,
   }));
+}
+
+/** Text compresses to about a quarter; fonts and images are compressed already. */
+function compressibleUiAsset(contentType: string): boolean {
+  return (
+    contentType.startsWith('text/') ||
+    contentType.startsWith('application/manifest+json')
+  );
+}
+
+/** If-None-Match compares weakly: `W/` is ignored and `*` matches any version. */
+function etagMatches(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  const bare = (tag: string) => tag.trim().replace(/^W\//, '');
+  return header
+    .split(',')
+    .some((tag) => tag.trim() === '*' || bare(tag) === bare(etag));
 }
 
 function sendJson(
