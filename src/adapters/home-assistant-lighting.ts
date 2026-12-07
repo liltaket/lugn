@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mayNameEntity } from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 import { WledCctController, WledCctMappingsSchema } from './wled-cct.js';
 import {
@@ -442,6 +443,8 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
    * read asynchronously from the device rather than trusting HA attributes.
    */
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.semanticIdByEntity.has(id)))
+      return false;
     const eventEnvelope = HomeAssistantWebSocketEventSchema.safeParse(payload);
     let eventData: unknown = payload;
     if (eventEnvelope.success) {

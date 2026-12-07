@@ -398,8 +398,8 @@ export class ComputerMqttAdapter {
     }
     const message = parsed.data;
     if (this.retiredSessions.has(message.session_id)) return;
-    if (retained) {
-      // Cached state is never evidence that the desktop is still alive.
+    if (retained && !this.retainedSeed(message)) {
+      // Otherwise cached state is not evidence that the desktop is still alive.
       if (!this.candidate && this.reason !== 'offline')
         this.reason = 'retained';
       this.emit();
@@ -431,6 +431,27 @@ export class ComputerMqttAdapter {
     this.reason = 'live';
     this.expiryTimer = this.clock.setTimeout(() => this.expire(), lifetime);
     this.emit();
+  }
+
+  /**
+   * Whether a retained snapshot, delivered when Lugn subscribes, may stand in
+   * for a live one. A running agent republishes its state at least once per
+   * heartbeat interval, so a retained snapshot younger than that interval is
+   * its latest publication. It seeds freshness only while nothing is held,
+   * never against offline availability of its own session, and still needs
+   * matching online availability and the usual sequence and age checks; it
+   * expires as if it had been received live.
+   */
+  private retainedSeed(message: StateMessage): boolean {
+    const age = this.clock.now() - message.timestamp_ms;
+    return (
+      this.candidate === undefined &&
+      !(
+        this.availability?.status === 'offline' &&
+        this.availability.session_id === message.session_id
+      ) &&
+      age <= message.heartbeat_interval_ms + MAX_FUTURE_SKEW_MS
+    );
   }
 
   private isCurrentSession(session: string): boolean {

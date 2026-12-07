@@ -210,14 +210,16 @@ async function post(
   fetcher: FetchLike,
   url: string,
   body: unknown,
+  signal?: AbortSignal,
 ): Promise<{ status: number; json: unknown }> {
   let response;
   try {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     response = await fetcher(url, {
       method: 'POST',
       body: JSON.stringify(body),
       headers: { 'content-type': 'text/plain' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'error',
     });
   } catch {
@@ -431,14 +433,19 @@ const isVideo = (master: CloudRecord): boolean => {
   return /movie|video|mpeg|avi|3gpp/.test(type);
 };
 
+/** `signal` aborts every request of the read, e.g. when Lugn stops. */
 export async function readSharedAlbum(
   link: string,
   fetcher: FetchLike,
+  signal?: AbortSignal,
 ): Promise<AlbumListing> {
   const token = parseAlbumToken(link);
-  const resolved = await post(fetcher, RESOLVE_URL, {
-    shortGUIDs: [{ value: token, shouldFetchRootRecord: true }],
-  });
+  const resolved = await post(
+    fetcher,
+    RESOLVE_URL,
+    { shortGUIDs: [{ value: token, shouldFetchRootRecord: true }] },
+    signal,
+  );
   const item = (
     resolved.json as { results?: Array<Record<string, unknown>> } | null
   )?.results?.[0];
@@ -489,21 +496,26 @@ export async function readSharedAlbum(
   let marker: unknown;
   let truncated = false;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const answer = await post(fetcher, queryUrl, {
-      zoneID: item['zoneID'],
-      resultsLimit: PAGE_SIZE,
-      query: {
-        recordType: QUERY_TYPE,
-        filterBy: [
-          {
-            fieldName: 'direction',
-            comparator: 'EQUALS',
-            fieldValue: { value: 'ASCENDING', type: 'STRING' },
-          },
-        ],
+    const answer = await post(
+      fetcher,
+      queryUrl,
+      {
+        zoneID: item['zoneID'],
+        resultsLimit: PAGE_SIZE,
+        query: {
+          recordType: QUERY_TYPE,
+          filterBy: [
+            {
+              fieldName: 'direction',
+              comparator: 'EQUALS',
+              fieldValue: { value: 'ASCENDING', type: 'STRING' },
+            },
+          ],
+        },
+        ...(marker === undefined ? {} : { continuationMarker: marker }),
       },
-      ...(marker === undefined ? {} : { continuationMarker: marker }),
-    });
+      signal,
+    );
     if (answer.status === 401 || answer.status === 403)
       throw new AlbumError('refused', 'iCloud refused anonymous access.');
     const body = answer.json as {

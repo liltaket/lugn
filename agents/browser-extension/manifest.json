@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lugn Browser Context",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Tells the local Lugn desktop agent which kind of page is in front and what the video player is doing, so the room lighting can follow. Sends nothing over the network.",
   "browser_specific_settings": {
     "gecko": {

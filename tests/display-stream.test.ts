@@ -351,6 +351,34 @@ describe('secret-path Hub state stream', () => {
         .personCount,
     ).toBe(4);
   });
+  it('does not send a player re-observing the same values', async () => {
+    const { open, engine } = await setup(true, true);
+    const room = engine.state.music.devices['music.room']!;
+    room.availability = 'available';
+    room.observedAt = 1_000;
+    const stream = await open();
+    await stream.next();
+    const quiet = (ms: number) =>
+      new Promise<'quiet'>((resolve) => setTimeout(() => resolve('quiet'), ms));
+    const publish = () => {
+      engine.state.revision += 1;
+      engine.stream.publish({
+        revision: engine.state.revision,
+        at: engine.state.updatedAt,
+        domains: ['music'],
+        patch: {},
+      });
+    };
+    room.observedAt = 3_000;
+    publish();
+    const pending = stream.next();
+    expect(await Promise.race([pending, quiet(150)])).toBe('quiet');
+    room.observed.title = 'Another song';
+    publish();
+    expect(
+      (await pending).state.music.devices['music.room']!.observed.title,
+    ).toBe('Another song');
+  });
   it('sends the heartbeat with the latest revision after a suppressed publish', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {

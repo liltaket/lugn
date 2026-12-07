@@ -28,13 +28,20 @@ than replaying obsolete commands. The same Host, path credential and Origin
 checks protect the stream; connections are limited to two per configured Hub.
 
 A snapshot carries what the pages draw. It leaves out the diagnostic and timing
-logs, automation holds, finished lighting commands and inline desktop covers
-(covers come from the artwork route). Of each lamp it keeps what it reports,
-what it is asked to show and its availability and presets, not the scene baseline
-or who set each property. Of the music commands it keeps those pending, the
-latest request to each player and any read-back newer than the player's last
-observation, and of each player's decisions the latest eight. A page that needs
-more must widen `src/runtime/display-state.ts`. Page files are sent
+logs, automation holds and inline desktop covers (covers come from the artwork
+route). Of the lighting commands it keeps only whether the current scene still
+waits for a lamp: one pending entry with the scene revision, or none. Of each
+lamp it keeps what it reports, what it is asked to show and its availability
+and presets, not the scene baseline or who set each property. Of each computer
+it keeps its availability, freshness and session, whether it is locked or idle,
+the application in focus and its media without covers or playback positions,
+not the agent's clocks, sequence numbers, browser or window lists. Of the music
+commands it keeps those pending, the latest request to each player and any
+read-back newer than the player's last observation, and of each player's
+decisions the latest eight. A player's `observedAt` is only compared with those
+read-back times, so it is capped at the newest shown read-back time (0 with
+none): a player re-observing the same values sends no new snapshot. A page that
+needs more must widen `src/runtime/display-state.ts`. Page files are sent
 gzip-compressed to a client that accepts it and are still read from disk on
 every request. They carry a content hash as `ETag` with `Cache-Control:
 no-cache`, so a reload asks for every file again but an unchanged file comes
@@ -110,7 +117,15 @@ confirmation. Deleting an active preset retains the current lamp intent.
 Preset definitions and deleted built-in presets are persisted separately in
 `<statePath>.scenes.json`, loaded after the generated room presets, before
 restoring lighting intent. Writes are atomic and must succeed before changes
-are published. Edits require a web session, same-origin request and CSRF token;
+are published. A saved preset that names a light no longer in the configuration
+(renamed or removed) loads without that light, with one warning per preset
+naming the preset and the light; a preset left with no configured light is not
+offered. The file itself is not rewritten for this, and saving other presets
+keeps those entries, so a light that is configured again is back in its
+presets. Editing or deleting such a preset stores only what the editor shows.
+A file that is unreadable or invalid in any other way, including an invalid
+entry for a light that is not configured, is still ignored as a whole, and preset saving stays off until it is fixed, so it is never replaced
+by the fallback presets. Edits require a web session, same-origin request and CSRF token;
 stale edits are rejected instead of overwriting newer changes. **Helt släckt**
 remains a protected system action; the configured automation default can be
 edited but cannot be deleted. Nest Hubs keep their activation controls and

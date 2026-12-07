@@ -116,7 +116,8 @@ replayed `hello` first, but a lost one only costs the name, default `browser`).
   snapshot. The agent uses its **own** receipt time as the authority for freshness
   and only uses `at_ms` to convert the other timestamps to ages.
 - A snapshot is **complete**: it replaces the previous one. The extension sends
-  one after every change (coalesced to at most one per 250 ms) and a keepalive
+  one after every change (the first after a quiet spell at once, later ones
+  within 250 ms of it as one trailing snapshot) and a keepalive
   every 15 seconds. `seq` increases by one per snapshot, starting at 1 for each
   connection.
 - `windows` has at most 8 entries and `background` at most 6; **more is a
