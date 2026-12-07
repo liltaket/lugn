@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  mayNameEntity,
+  stateEntityId,
+} from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 
 export type HomePresenceState = 'home' | 'away' | 'unknown';
@@ -54,6 +58,7 @@ export class HomeAssistantHomePresenceAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    if (stateEntityId(payload) !== this.entity) return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success || result.data.entity_id !== this.entity) return false;
     const lastUpdated = parseObservationTime(result.data.last_updated);
@@ -72,6 +77,7 @@ export class HomeAssistantHomePresenceAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => id === this.entity)) return false;
     const envelope = EnvelopeSchema.safeParse(payload);
     const event = EventSchema.safeParse(payload);
     const data = EventDataSchema.safeParse(

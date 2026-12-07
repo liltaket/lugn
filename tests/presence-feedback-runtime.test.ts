@@ -108,6 +108,7 @@ it('holds a sensor-reported exit for the saved grace and applies setting changes
     runtime = await startRuntime(configPath, {
       lightingIntentPath: statePath,
       createMqttSubscriber: () => mqtt as never,
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => ({
         addEventListener: () => {},
         send: () => {},

@@ -689,10 +689,14 @@ preview remains active, and then yields to a confirmed presence or later
 explicit capability request. To disable prelight, use an empty
 `targets` object.
 
-Home Assistant's `/api/states` endpoint seeds initial observations at startup;
-the WebSocket subscription supplies later `state_changed` updates. This
-includes the configured home-presence entity. If the initial query fails, Lugn
-stays available and waits for WebSocket observations.
+Home Assistant's `/api/states` endpoint seeds initial observations at startup,
+queried once the WebSocket subscription is live (or over REST alone when it is
+not up within 2 seconds, drops, or its query fails); the subscription supplies
+later `state_changed` updates and every reconnect queries again. This includes
+the configured home-presence entity. If that REST query fails too, Lugn stays
+available and waits for WebSocket observations. Each query is given 5 seconds,
+so a Home Assistant that accepts connections but does not answer can delay
+`listening` by about 10 seconds.
 
 ## Home and room presence
 

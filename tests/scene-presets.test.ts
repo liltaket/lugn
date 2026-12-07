@@ -164,6 +164,7 @@ describe('persistent dashboard presets', () => {
           requests.push(String(url));
           return new Response('[]', { status: 200 });
         },
+        homeAssistantSubscribeWaitMs: 0,
         createHomeAssistantSocket: () => ({
           addEventListener() {},
           send() {},
@@ -271,6 +272,7 @@ describe('persistent dashboard presets', () => {
     const runtime = await startRuntime(configPath, {
       lightingIntentPath: statePath,
       homeAssistantFetch: async () => new Response('[]', { status: 200 }),
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => ({
         addEventListener() {},
         send() {},

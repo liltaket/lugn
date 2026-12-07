@@ -82,6 +82,7 @@ describe('runtime shutdown', () => {
     let stripReads = 0;
     const runtime = await startRuntime(config, {
       lightingIntentPath: join(directory!, 'state.json'),
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: silentSocket,
       goveeControlClient: {
         capabilities: async () => ({}),
@@ -124,6 +125,7 @@ describe('runtime shutdown', () => {
     vi.useFakeTimers();
     const runtime = await startRuntime(config, {
       lightingIntentPath: state,
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: silentSocket,
       createMqttSubscriber: () =>
         fakeBroker((_topic, payload) => {

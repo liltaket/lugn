@@ -140,6 +140,7 @@ async function setup() {
   const runtime = await startRuntime(config, {
     lightingIntentPath: join(directory, 'state.json'),
     createDashCastAdapter: () => cast,
+    homeAssistantSubscribeWaitMs: 0,
     createHomeAssistantSocket: () => {
       const socket = new FakeSocket();
       sockets.push(socket);

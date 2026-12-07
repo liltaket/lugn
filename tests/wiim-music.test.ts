@@ -601,6 +601,7 @@ describe('CompositeMusicAdapter and runtime config integration', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertSocket(),
       wiimTransport: transport,
     });

@@ -118,6 +118,7 @@ it('composes private camera settings and trusts only successfully seeded authent
   const commands: string[] = [];
   const runtime = await startRuntime(path, {
     lightingIntentPath: statePath,
+    homeAssistantSubscribeWaitMs: 0,
     createHomeAssistantSocket: () => socket,
     homeAssistantFetch: async (input) => {
       const url = String(input);

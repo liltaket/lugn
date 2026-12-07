@@ -53,6 +53,7 @@ it('loads existing presenceControl config and composes acknowledged correction w
     );
     runtime = await startRuntime(configPath, {
       homeAssistantFetch: async () => Response.json([]),
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => ({
         addEventListener: () => {},
         send: () => {},
