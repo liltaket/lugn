@@ -346,13 +346,17 @@ A process that is still running 5 seconds after `stopped` is ended, with a
 warning such as:
 
 ```text
-[lugn] still running 5 s after stopping (TCPSocketWrap); exiting
+[lugn] still running 5 s after stopping (PipeWrap, PipeWrap, TCPSocketWrap); open connections to <address>:8123; exiting
 ```
 
 This is expected when Home Assistant or the presence sensor stopped answering,
 because Node.js cannot terminate a WebSocket whose peer never answers the
 close. If it appears while both respond, something was left running: the names
-in the parentheses are what Node.js still held. `State 'stop-sigterm' timed
+in the parentheses are what Node.js still held, and every open TCP connection
+is named by its peer address. The two `PipeWrap` entries are the service's
+standard output and error and are harmless. Requests the photo frame has open
+to iCloud (an album read or a picture download) are aborted when Lugn stops,
+so they do not hold the process. `State 'stop-sigterm' timed
 out` in the journal means Lugn never reached `stopped` or the fallback did not
 run, and systemd killed it.
 
@@ -667,7 +671,9 @@ still needs observation at the device. A failed or timed-out command is not retr
 The optional MQTT adapter subscribes to `${baseTopic}/snapshot`,
 `${baseTopic}/availability`, and `${baseTopic}/preview`. It forwards retained
 metadata to the STL27L presence adapter, which uses live heartbeat freshness
-before accepting snapshot state. Configure `baseTopic` to the topic prefix
+before accepting snapshot state. Freshness is measured from local receipt on
+the monotonic clock, so a wall-clock (NTP) step neither extends nor cuts short
+the window. Configure `baseTopic` to the topic prefix
 published by the sensor service. A stale/unavailable sensor does not become
 `confirmed_empty`; preview only requests a bounded prelight and never changes
 occupancy.

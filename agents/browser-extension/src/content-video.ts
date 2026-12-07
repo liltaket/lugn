@@ -19,6 +19,7 @@
     visible: boolean;
   };
 
+  /** Messages are at least this far apart; the first after a quiet spell is immediate. */
   const SEND_DELAY_MS = 100;
   const INTERACTION_REPORT_MS = 30_000;
   const INTERACTION_SAMPLE_MS = 2_000;
@@ -33,6 +34,7 @@
   let lastInteractionSample = 0;
   let timer: number | undefined;
   let lastKey = '';
+  let lastSentAt = -Infinity;
 
   function pick(): HTMLVideoElement | null {
     if (isYouTube) {
@@ -98,13 +100,23 @@
     const key = JSON.stringify(report && { ...report, interaction_at_ms: 0 });
     if (key === lastKey) return;
     lastKey = key;
+    lastSentAt = Date.now();
     void browser.runtime
       .sendMessage({ t: 'lugn-media', media: report })
       .catch(() => undefined);
   }
 
+  // Leading and trailing: a change after a quiet spell is sent at once; the
+  // rest of a burst (YouTube's emptied, loadstart, canplay, playing) waits for
+  // the end of the window and goes out as one message with the final state.
   function schedule(): void {
-    if (timer === undefined) timer = window.setTimeout(send, SEND_DELAY_MS);
+    if (timer !== undefined) return;
+    const wait = Math.min(
+      SEND_DELAY_MS,
+      lastSentAt + SEND_DELAY_MS - Date.now(),
+    );
+    if (wait <= 0) send();
+    else timer = window.setTimeout(send, wait);
   }
 
   function onMedia(event: Event): void {

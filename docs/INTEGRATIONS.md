@@ -22,18 +22,25 @@ connected. A frame that was sent but not answered (timeout or lost socket) is
 delivery-unknown and is never repeated over REST; HA error codes keep the REST
 4xx/5xx meaning. `HomeAssistantWebSocketTransport` handles
 authentication, `state_changed` subscription and bounded reconnects; the host
-supplies credentials and forwards events to the adapters. Each connection,
-once subscribed, makes one read-only `/api/states` query to seed configured
-observations; events that arrive meanwhile are held and applied after it.
-Startup subscribes first and waits up to 2 seconds for that query instead of
-making its own, so no change can fall between the snapshot and the
+supplies credentials and forwards events to the adapters. A socket can go
+silent without closing (a half-open TCP connection after HA loses power or
+network), so the transport sends an HA `ping` after 20 s without any frame, and
+immediately after a service call times out; no frame within 5 s of the ping
+(checked once more after already-buffered input is read, in case Lugn's own
+event loop stalled) counts as a lost connection, which reconnects with the
+usual backoff and sends lights over REST until a new subscription is ready.
+Connect, authentication and subscription together must finish within 10 s.
+Each connection, once subscribed, makes one read-only `/api/states` query to
+seed configured observations; events that arrive meanwhile are held and applied
+after it. Startup subscribes first and waits up to 2 seconds for that query
+instead of making its own, so no change can fall between the snapshot and the
 subscription. Without a subscription by then, or when the connection or its
 query fails first, startup queries over REST alone, and a connection that
 subscribes later queries again. A query's answer is applied unless one that
-started later already has been. Adapters check the entity
-id of every state before validating it, so the thousands of states that belong
-to no configured entity cost almost nothing. Transport creation and HTTP fetch
-are injectable. Live state is time-dependent: query
+started later already has been. Adapters check the entity id of every state
+before validating it, so the thousands of states that belong to no configured
+entity cost almost nothing. Transport creation and HTTP fetch are injectable.
+Live state is time-dependent: query
 Home Assistant and Lugn when checking a current home/away state; this document
 does not claim that the resident is home or that a physical device reached a
 requested state.

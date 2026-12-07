@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -168,4 +168,45 @@ describe('exit after stopping', () => {
     expect(exit).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('TCPSocketWrap'));
   });
+
+  it.each([
+    ['127.0.0.1', '127.0.0.1'],
+    ['::1', '[::1]'],
+  ])(
+    'names the peer %s of a connection that is still open',
+    async (host, shown) => {
+      const server = createServer();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(0, host, resolve);
+        });
+      } catch {
+        return; // No such interface here (an IPv4-only host).
+      }
+      const { port } = server.address() as AddressInfo;
+      const socket = connect(port, host);
+      await new Promise((resolve) => socket.once('connect', resolve));
+      try {
+        vi.useFakeTimers();
+        const warn = vi
+          .spyOn(console, 'warn')
+          .mockImplementation(() => undefined);
+        exitWhenLingering(5_000, {
+          exit: vi.fn<(code?: number | string | null) => never>(),
+          getActiveResourcesInfo: () => ['TCPSocketWrap'],
+          _getActiveHandles: () => [socket, {}],
+        });
+        vi.advanceTimersByTime(5_000);
+
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`open connections to ${shown}:${port}`),
+        );
+      } finally {
+        vi.useRealTimers();
+        socket.destroy();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    },
+  );
 });

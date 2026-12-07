@@ -300,14 +300,17 @@ export function createPhotoFrame(
     cacheDir: config.cacheDir,
     refreshMs: config.refreshMinutes * 60_000,
     maxPhotos: config.maxPhotos,
-    list: async () => {
-      const listing = await readSharedAlbum(config.albumUrl, fetcher);
+    list: async (signal) => {
+      const listing = await readSharedAlbum(config.albumUrl, fetcher, signal);
       await places.ready();
       return listing;
     },
-    download: async (url) => {
+    download: async (url, signal) => {
       const response = await fetcher(url, {
-        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        ]),
         redirect: 'error',
       });
       if (!response.ok) throw new Error(`download failed (${response.status})`);
