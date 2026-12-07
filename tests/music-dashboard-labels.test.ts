@@ -67,6 +67,7 @@ function webPanel() {
   runInContext(
     `let overviewStale = false; let lastOverviewAt = 0; let overviewInstanceGeneration = 0;
     let overviewInstanceId; let overviewDeliveryRevision = -1;
+    let overviewSnapshots = 0;
     const retiredOverviewInstances = new Set();
     let overview = null; let eventSource = null; let pollTimer = null;
     let authProvider = 'token'; let clerkClient = null;
@@ -437,39 +438,62 @@ describe('web music observation labels', () => {
   });
 
   it.each([
-    ['open', 1, false, 0],
-    ['open but stale', 1, true, 1],
-    ['reconnecting', 0, false, 1],
+    // stream state, snapshot during the request, snapshot 1 s after, reads at once, reads after 2 s
+    ['open, change arrived with the request', 1, true, false, 0, 0],
+    ['open, change arrives just after', 1, false, true, 0, 0],
+    ['open, nothing arrives', 1, false, false, 0, 1],
+    ['reconnecting', 0, false, false, 1, 1],
   ])(
-    'reads the overview after an action only without a delivering live stream: %s',
-    async (_, readyState, stale, reads) => {
-      const ui = webPanel();
-      const fetch = vi.fn(async (url: string) => ({
-        ok: true,
-        status: 200,
-        json: async () =>
-          url.endsWith('/overview')
-            ? overviewPayload(2, 2)
-            : { sceneRevision: 2 },
-      }));
-      Object.assign(ui.context, { fetch, EventSource: { OPEN: 1 } });
-      runInContext(
-        `let csrfToken = 'csrf'; eventSource = { readyState: ${readyState} };
-        overviewStale = ${stale}; render = () => {}; setActionMessage = () => {};`,
-        ui.context,
-      );
-      await runInContext(
-        "invokeCapability('lighting.activateScene', { sceneId: 'scene.cozy' }, 'scene')",
-        ui.context,
-      );
-      const urls = fetch.mock.calls.map(([url]) => url);
-      expect(urls).toContain('/ui/api/capabilities/lighting.activateScene');
-      expect(urls.filter((url) => url.endsWith('/overview'))).toHaveLength(
-        reads,
-      );
-      expect(runInContext("pendingActions.has('scene')", ui.context)).toBe(
-        false,
-      );
+    'reads the overview after an action only when the live stream does not bring it: %s',
+    async (_, readyState, during, after, readsAtOnce, readsLater) => {
+      vi.useFakeTimers();
+      try {
+        const ui = webPanel();
+        const reads = () =>
+          fetch.mock.calls.filter(([url]) => url.endsWith('/overview')).length;
+        const fetch = vi.fn(async (url: string) => {
+          if (!url.endsWith('/overview') && during)
+            runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              url.endsWith('/overview')
+                ? overviewPayload(3, 3)
+                : { sceneRevision: 2 },
+          };
+        });
+        Object.assign(ui.context, {
+          fetch,
+          overviewPayload,
+          EventSource: { OPEN: 1 },
+        });
+        runInContext(
+          `let csrfToken = 'csrf'; eventSource = { readyState: ${readyState} };
+          acceptOverview(overviewPayload(1, 1));
+          render = () => {}; setActionMessage = () => {};`,
+          ui.context,
+        );
+        await runInContext(
+          "invokeCapability('lighting.activateScene', { sceneId: 'scene.cozy' }, 'scene')",
+          ui.context,
+        );
+        expect(fetch.mock.calls.map(([url]) => url)).toContain(
+          '/ui/api/capabilities/lighting.activateScene',
+        );
+        expect(reads()).toBe(readsAtOnce);
+        // The buttons are free again without waiting for any read.
+        expect(runInContext("pendingActions.has('scene')", ui.context)).toBe(
+          false,
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        if (after)
+          runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(reads()).toBe(readsLater);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
