@@ -550,6 +550,177 @@ describe('persistent dashboard presets', () => {
     ]);
   });
 
+  it('keeps saved presets when one names a light that is no longer configured', async () => {
+    const { path } = await fixture();
+    const kept = {
+      id: 'scene.custom_kept',
+      name: 'Kvar',
+      lighting: {
+        'lighting.ceiling': {
+          power: true,
+          brightness: 40,
+          colorTemperature: 2700,
+        },
+        'lighting.wled': {
+          power: true,
+          brightness: 30,
+          colorTemperature: 2700,
+        },
+      },
+    };
+    const partly = {
+      id: 'scene.custom_partly',
+      name: 'Läslampa',
+      lighting: {
+        'lighting.wled': {
+          power: true,
+          brightness: 50,
+          colorTemperature: 2700,
+        },
+        'lighting.reading': {
+          power: true,
+          brightness: 70,
+          colorTemperature: 2700,
+        },
+      },
+      govee: { 'lighting.reading': { zones: { main: true, ring: false } } },
+    };
+    const gone = {
+      id: 'scene.custom_gone',
+      name: 'Bara läslampan',
+      lighting: {
+        'lighting.reading': {
+          power: true,
+          brightness: 10,
+          colorTemperature: 2700,
+        },
+      },
+    };
+    const text = `${JSON.stringify({
+      version: 1,
+      scenes: [kept, partly, gone],
+      deletedSceneIds: [],
+    })}\n`;
+    await writeFile(path, text);
+    const warnings: string[] = [];
+    const store = new ScenePresetStore({
+      filePath: path,
+      deviceIds,
+      onWarning: (message) => warnings.push(message),
+    });
+    const loaded = await store.load(baseScenes);
+    // Only the unknown light is left out; every other preset is kept.
+    expect(loaded.find((scene) => scene.id === kept.id)).toEqual(kept);
+    expect(loaded.find((scene) => scene.id === partly.id)).toEqual({
+      id: partly.id,
+      name: partly.name,
+      lighting: { 'lighting.wled': partly.lighting['lighting.wled'] },
+    });
+    // A preset with no configured light left is not offered.
+    expect(loaded.some((scene) => scene.id === gone.id)).toBe(false);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('Läslampa');
+    expect(warnings[0]).toContain('lighting.reading');
+    expect(warnings[1]).toContain('Bara läslampan');
+    // Loading does not rewrite the file.
+    expect(await readFile(path, 'utf8')).toBe(text);
+
+    // Saving still works and keeps the left-out light for when it returns.
+    const engine = new LugnEngine(new FakeClock(), {
+      deviceIds,
+      scenes: loaded,
+      adapter: new SimulatedLightingAdapter(new FakeClock()),
+    });
+    engines.push(engine);
+    const created = await store.create(engine, input);
+    const saved = JSON.parse(await readFile(path, 'utf8')) as {
+      scenes: LightingScene[];
+    };
+    expect(saved.scenes.map((scene) => scene.id)).toEqual([
+      kept.id,
+      partly.id,
+      gone.id,
+      created.id,
+    ]);
+    expect(saved.scenes[1]).toEqual(partly);
+    const restored = await new ScenePresetStore({
+      filePath: path,
+      deviceIds: [...deviceIds, 'lighting.reading'],
+    }).load(withRoomPresets([], [...deviceIds, 'lighting.reading']));
+    expect(restored.find((scene) => scene.id === partly.id)).toEqual(partly);
+    expect(restored.find((scene) => scene.id === gone.id)).toEqual(gone);
+  });
+
+  it('restores an active saved preset when another preset names a removed light', async () => {
+    const { directory, path } = await fixture();
+    const active = {
+      id: 'scene.custom_active',
+      name: 'Kväll',
+      lighting: {
+        'lighting.ceiling': { power: false },
+        'lighting.wled': {
+          power: true,
+          brightness: 23,
+          colorTemperature: 2700,
+        },
+      },
+    };
+    const stale = {
+      id: 'scene.custom_stale',
+      name: 'Gammal',
+      lighting: {
+        'lighting.wled': {
+          power: true,
+          brightness: 50,
+          colorTemperature: 2700,
+        },
+        'lighting.reading': {
+          power: true,
+          brightness: 70,
+          colorTemperature: 2700,
+        },
+      },
+    };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        scenes: [active, stale],
+        deletedSceneIds: [],
+      }),
+    );
+    // The intent saved while the active preset was on.
+    const engine = new LugnEngine(new FakeClock(), {
+      deviceIds,
+      scenes: [...baseScenes, active],
+      adapter: new SimulatedLightingAdapter(new FakeClock()),
+    });
+    engines.push(engine);
+    await engine.activateScene(active.id, { type: 'user' });
+    const intentPath = join(directory, 'intent.json');
+    await writeFile(
+      intentPath,
+      JSON.stringify({
+        version: 1,
+        snapshot: engine.getLightingIntentSnapshot(),
+      }),
+    );
+    // Restart: the presets are loaded first, then the intent against them.
+    const scenes = await new ScenePresetStore({
+      filePath: path,
+      deviceIds,
+    }).load(baseScenes);
+    const restored = await new LightingIntentStore({
+      filePath: intentPath,
+      expectedDeviceIds: deviceIds,
+      knownSceneIds: scenes.map((scene) => scene.id),
+    }).load();
+    expect(restored?.currentScene).toBe(active.id);
+    expect(
+      restored?.devices['lighting.wled']?.effectiveDesired.brightness,
+    ).toBe(23);
+  });
+
   it('requires UI session, same origin, CSRF and validated fields for all CRUD routes', async () => {
     const { store, engine, adapter } = await fixture();
     const port = await findAvailablePort();

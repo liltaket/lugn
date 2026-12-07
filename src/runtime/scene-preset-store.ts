@@ -111,7 +111,10 @@ export class ScenePresetStore {
         throw new Error('Invalid scene IDs');
       for (const scene of parsed.scenes) {
         if (scene.id === 'scene.all_off') throw new Error('Protected preset');
-        this.validateTargets(scene);
+        // A light removed from the configuration only leaves that light out;
+        // the rest of the preset must still be valid.
+        const usable = this.configuredPart(scene).scene;
+        if (usable) this.validateTargets(usable);
       }
       this.data = {
         ...parsed,
@@ -139,8 +142,16 @@ export class ScenePresetStore {
         .filter((scene) => !this.data.deletedSceneIds.includes(scene.id))
         .map((scene) => [scene.id, scene]),
     );
-    for (const scene of this.data.scenes)
-      scenes.set(scene.id, structuredClone(scene));
+    for (const stored of this.data.scenes) {
+      const { scene, missing } = this.configuredPart(stored);
+      if (missing.length > 0)
+        this.options.onWarning?.(
+          scene
+            ? `Lugn saved scene preset "${stored.name}" (${stored.id}) names ${missing.join(', ')}, which is not configured; leaving it out of the preset until it is configured again.`
+            : `Lugn saved scene preset "${stored.name}" (${stored.id}) names only lights that are not configured (${missing.join(', ')}); hiding it until one of them is configured again.`,
+        );
+      if (scene) scenes.set(scene.id, structuredClone(scene));
+    }
     return [...scenes.values()].map((scene) =>
       keepEverydayCeilingOff(scene, this.options.deviceIds),
     );
@@ -225,6 +236,32 @@ export class ScenePresetStore {
       );
       engine.deleteSceneDefinition(id);
     });
+  }
+
+  /**
+   * The part of a saved preset that names configured lights. The file keeps
+   * the rest, so a light that is configured again is back in its presets; a
+   * preset is only rewritten without it when it is edited or deleted.
+   */
+  private configuredPart(scene: LightingScene): {
+    scene: LightingScene | undefined;
+    missing: string[];
+  } {
+    const configured = (id: string) => this.options.deviceIds.includes(id);
+    const missing = Object.keys(scene.lighting).filter((id) => !configured(id));
+    if (missing.length === 0) return { scene, missing };
+    const lighting = Object.fromEntries(
+      Object.entries(scene.lighting).filter(([id]) => configured(id)),
+    );
+    if (Object.keys(lighting).length === 0)
+      return { scene: undefined, missing };
+    const govee = Object.entries(scene.govee ?? {}).filter(([id]) =>
+      configured(id),
+    );
+    const part: LightingScene = { ...scene, lighting };
+    if (govee.length === 0) delete part.govee;
+    else part.govee = Object.fromEntries(govee);
+    return { scene: part, missing };
   }
 
   private protectedDeletion(id: string): boolean {
