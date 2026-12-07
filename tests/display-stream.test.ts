@@ -240,15 +240,10 @@ describe('secret-path Hub state stream', () => {
     try {
       const { publish, served } = await slowHub({ 'accept-encoding': 'gzip' });
       const socket = served();
-      // Fill the socket until the response starts to buffer, short of full:
-      // what the Hub's side still reads is refilled until nothing moves.
-      for (let round = 0; round < 1_000; round += 1) {
-        for (let i = 0; socket.writableLength === 0 && i < 50_000; i += 1)
-          socket.write(Buffer.alloc(4096));
-        for (let i = 0; i < 50; i += 1)
-          await new Promise((resolve) => setImmediate(resolve));
-        if (socket.writableLength > 0) break;
-      }
+      // Leave the socket holding bytes, short of full: corked, so nothing
+      // leaves it however fast the Hub's side would read.
+      socket.cork();
+      socket.write(Buffer.alloc(4096));
       expect(socket.writableNeedDrain).toBe(false);
       // Larger than the compressor takes at once but small enough to pass
       // through it: the compressor drains, the response is left full.
