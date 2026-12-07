@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  mayNameEntity,
+  stateEntityId,
+} from './home-assistant-entity-filter.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import {
   classifyPower,
@@ -65,6 +69,7 @@ export class HomeAssistantPowerSensorAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    if (stateEntityId(payload) !== this.options.entityId) return false;
     const parsed = StateSchema.safeParse(payload);
     if (!parsed.success || parsed.data.entity_id !== this.options.entityId)
       return false;
@@ -107,6 +112,8 @@ export class HomeAssistantPowerSensorAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => id === this.options.entityId))
+      return false;
     const envelope = EnvelopeSchema.safeParse(payload);
     const event = EventSchema.safeParse(payload);
     const data = EventDataSchema.safeParse(

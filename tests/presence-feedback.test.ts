@@ -546,8 +546,8 @@ describe('presence feedback settings store', () => {
 });
 
 describe('chime rendering', () => {
-  it('renders a voice quickly enough to never matter on the hot path', () => {
-    warmChimes();
+  it('renders a voice quickly enough to never matter on the hot path', async () => {
+    await warmChimes();
     const started = performance.now();
     for (const style of ['glass', 'soft', 'tick'] as const)
       for (const kind of ['entry', 'exit'] as const)

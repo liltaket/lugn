@@ -28,15 +28,34 @@ than replaying obsolete commands. The same Host, path credential and Origin
 checks protect the stream; connections are limited to two per configured Hub.
 
 A snapshot carries what the pages draw. It leaves out the diagnostic and timing
-logs, automation holds, finished lighting commands and inline desktop covers
-(covers come from the artwork route). Of each lamp it keeps what it reports,
-what it is asked to show and its availability and presets, not the scene baseline
-or who set each property. Of the music commands it keeps those pending, the
-latest request to each player and any read-back newer than the player's last
-observation, and of each player's decisions the latest eight. A page that needs
-more must widen `src/runtime/display-state.ts`. Page files are sent
-gzip-compressed to a client that accepts it, still read from disk on every
-request and never cached.
+logs, automation holds and inline desktop covers (covers come from the artwork
+route). Of the lighting commands it keeps only whether the current scene still
+waits for a lamp: one pending entry with the scene revision, or none. Of each
+lamp it keeps what it reports, what it is asked to show and its availability
+and presets, not the scene baseline or who set each property. Of each computer
+it keeps its availability, freshness and session, whether it is locked or idle,
+the application in focus and its media without covers or playback positions,
+not the agent's clocks, sequence numbers, browser or window lists. Of the music
+commands it keeps those pending, the latest request to each player and any
+read-back newer than the player's last observation, and of each player's
+decisions the latest eight. A player's `observedAt` is only compared with those
+read-back times, so it is capped at the newest shown read-back time (0 with
+none): a player re-observing the same values sends no new snapshot. A page that
+needs more must widen `src/runtime/display-state.ts`. Page files are sent
+gzip-compressed to a client that accepts it and are still read from disk on
+every request. They carry a content hash as `ETag` with `Cache-Control:
+no-cache`, so a reload asks for every file again but an unchanged file comes
+back as `304 Not Modified` instead of in full; the check comes before any
+compression. This replaces `no-store` on purpose: the files may now sit in the
+Hub's disk cache, but they are revalidated on every load, so an update on disk
+is picked up on the next reload as before.
+
+To a client that accepts gzip the stream and the state reply are sent
+compressed too; others get them as plain text. The stream keeps one deflate
+context for the whole connection and flushes after every message and
+heartbeat, so each one decodes as it arrives and a snapshot that differs
+little from the one before costs a few hundred bytes instead of the whole
+snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
@@ -90,6 +109,22 @@ the panel.
 This panel is for observing and tuning configured lights. Editing Home
 Assistant mappings and broader room systems remain future UI work.
 
+The panel reads one overview (`GET /ui/api/overview`) and then follows the
+live stream (`GET /ui/api/events`). Both carry room state without what the
+panel never reads: the diagnostics and fast-path timing logs, the lighting
+command ledger (`state.commands`), the room session and inline desktop covers
+(covers come from the artwork route). The bearer-token `GET /state` and
+`room.getState` keep the whole state. The stream sends a snapshot only when
+something besides counters and clocks (`deliveryRevision`, `generatedAt`,
+`revision`, `updatedAt`, `evaluatedAt`) changed; otherwise its 15-second
+heartbeat is a named `heartbeat` event carrying just `instanceId`,
+`deliveryRevision`, `generatedAt` and `state.revision`/`state.updatedAt`, which
+the panel applies to its last snapshot and redraws, so texts that count time
+keep moving. While the stream is open and has delivered a snapshot or
+heartbeat within 20 seconds, the panel does not read the overview on its
+15-second timer; a closed or reconnecting stream, or one that has stalled
+while open, falls back to that read on the next tick.
+
 The web panel also manages lighting presets. Each preset has a separate edit
 button; the inline editor provides a name, inclusion checkbox and 0–100% slider
 with an exact numeric input for each configured lamp. Zero means off. Excluded
@@ -104,7 +139,15 @@ confirmation. Deleting an active preset retains the current lamp intent.
 Preset definitions and deleted built-in presets are persisted separately in
 `<statePath>.scenes.json`, loaded after the generated room presets, before
 restoring lighting intent. Writes are atomic and must succeed before changes
-are published. Edits require a web session, same-origin request and CSRF token;
+are published. A saved preset that names a light no longer in the configuration
+(renamed or removed) loads without that light, with one warning per preset
+naming the preset and the light; a preset left with no configured light is not
+offered. The file itself is not rewritten for this, and saving other presets
+keeps those entries, so a light that is configured again is back in its
+presets. Editing or deleting such a preset stores only what the editor shows.
+A file that is unreadable or invalid in any other way, including an invalid
+entry for a light that is not configured, is still ignored as a whole, and preset saving stays off until it is fixed, so it is never replaced
+by the fallback presets. Edits require a web session, same-origin request and CSRF token;
 stale edits are rejected instead of overwriting newer changes. **Helt släckt**
 remains a protected system action; the configured automation default can be
 edited but cannot be deleted. Nest Hubs keep their activation controls and
@@ -123,6 +166,14 @@ switch, how long sound must last, silence that ends it, sensitivity, WiiM
 address, sound output). Saves use the same session, same-origin and CSRF checks
 and generation conflict detection. See
 [Computer integration](COMPUTER.md#fast-wiim-optical-switching).
+
+The panel's own files under `/ui/` are sent gzip-compressed when the browser
+accepts it (text only; fonts and images as they are), compressed once per
+version of a file. Each carries a weak `ETag` with `cache-control: no-cache`,
+so the browser keeps the file and asks each time; an unchanged file is a
+bodyless 304. Files are still read on every request, so an edit is served at
+once. The service worker does not change: it still fetches from the network
+and only falls back to its offline copies.
 
 ## Current Hub dashboard
 

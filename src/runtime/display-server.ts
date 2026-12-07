@@ -19,7 +19,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { gzip } from 'node:zlib';
+import { constants as zlibConstants, createGzip, gzip } from 'node:zlib';
 import { z, ZodError } from 'zod';
 import {
   CapabilityInputError,
@@ -991,7 +991,7 @@ export class LugnDisplayServer {
         if (matchesHub) {
           this.lastHubPollAt.set(hubRequest.hub.id, Date.now());
         }
-        sendJson(response, 200, this.snapshot(hubRequest.hub));
+        await sendJsonPacked(request, response, this.snapshot(hubRequest.hub));
         return;
       }
       if (
@@ -1449,23 +1449,52 @@ export class LugnDisplayServer {
       sendJson(response, 503, { error: 'stream_unavailable' });
       return;
     }
+    // Consecutive snapshots are nearly identical, so one deflate context for
+    // the whole stream shrinks them to a few hundred bytes each. Every message
+    // is flushed on its own so the page can decode it at once.
+    const packer = acceptsGzip(request)
+      ? createGzip({ flush: zlibConstants.Z_SYNC_FLUSH })
+      : undefined;
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
+      ...(packer ? { 'content-encoding': 'gzip' } : {}),
+      vary: 'accept-encoding',
     });
+    packer?.pipe(response);
     this.eventStreams.set(response, hub.id);
     // A publish that changes nothing the page shows (only counters and
     // evaluation clocks) is not sent; the heartbeat always is.
     let lastKey: string | undefined;
     const openedAt = Date.now();
     let closedBy: 'client' | 'stalled' | 'error' = 'client';
+    packer?.once('error', () => {
+      closedBy = 'error';
+      response.destroy();
+    });
     // A slow kiosk gets no history: while its last message is still on the way
     // nothing is queued, and the newest snapshot follows once it has caught up.
+    // On a compressed stream a message is on its way until both the
+    // compressor and the response have passed it on.
+    const sink = packer ?? response;
+    const blocked = () =>
+      packer?.writableNeedDrain
+        ? packer
+        : response.writableNeedDrain
+          ? response
+          : undefined;
     let stall: NodeJS.Timeout | undefined;
+    let draining = false;
     let held: 'update' | 'heartbeat' | undefined;
     const caughtUp = (): void => {
+      draining = false;
+      // The compressor drained into a response that is still full.
+      if (blocked()) {
+        awaitDrain();
+        return;
+      }
       clearTimeout(stall);
       stall = undefined;
       const next = held;
@@ -1474,19 +1503,20 @@ export class LugnDisplayServer {
     };
     // The limit runs from the write that blocked, not from the next news.
     const awaitDrain = (): void => {
-      if (stall) return;
-      response.once('drain', caughtUp);
-      stall = setTimeout(() => {
+      stall ??= setTimeout(() => {
         closedBy = 'stalled';
         response.destroy();
       }, STREAM_STALL_LIMIT_MS);
+      if (draining) return;
+      draining = true;
+      (blocked() ?? sink).once('drain', caughtUp);
     };
     const write = (message: string): void => {
-      if (!response.write(message)) awaitDrain();
+      if (!sink.write(message)) awaitDrain();
     };
     const send = (heartbeat = false): void => {
-      if (response.destroyed) return;
-      if (response.writableNeedDrain) {
+      if (response.destroyed || packer?.destroyed) return;
+      if (blocked()) {
         if (heartbeat) held = 'heartbeat';
         else held ??= 'update';
         awaitDrain();
@@ -1550,6 +1580,7 @@ export class LugnDisplayServer {
       unsubscribePrinter?.();
       clearInterval(heartbeat);
       clearTimeout(stall);
+      packer?.destroy();
       if (pendingUpdate) clearImmediate(pendingUpdate);
       this.eventStreams.delete(response);
       // A server stop closes every stream; only the others are worth a line.
@@ -1590,28 +1621,50 @@ export class LugnDisplayServer {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
-    let body: Buffer;
+    let source: Buffer;
+    try {
+      source = await readFile(file);
+    } catch {
+      sendJson(response, 503, { error: 'display_assets_unavailable' });
+      return;
+    }
+    if (filename === 'display.js')
+      source = Buffer.concat([
+        Buffer.from(lightingFeedbackBrowserScript),
+        source,
+      ]);
     // A reload fetches every file; as text they shrink to under a third.
     const compressed = acceptsGzip(request);
+    // A reload asks again every time; an unchanged file is not resent, and
+    // answering that costs a hash of the file, not its compression.
+    const tag = `"${createHash('sha256').update(source).digest('base64url').slice(0, 22)}${compressed ? '-gz' : ''}"`;
+    const headers = {
+      'cache-control': 'no-cache',
+      etag: tag,
+      vary: 'accept-encoding',
+      'x-content-type-options': 'nosniff',
+    };
+    if (
+      request.headers['if-none-match']
+        ?.split(',')
+        .some((candidate) => candidate.trim() === tag)
+    ) {
+      response.writeHead(304, headers);
+      response.end();
+      return;
+    }
+    let body = source;
     try {
-      body = await readFile(file);
-      if (filename === 'display.js')
-        body = Buffer.concat([
-          Buffer.from(lightingFeedbackBrowserScript),
-          body,
-        ]);
-      if (compressed) body = await this.packAsset(filename, body);
+      if (compressed) body = await this.packAsset(filename, source);
     } catch {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
     response.writeHead(200, {
-      'cache-control': 'no-store',
+      ...headers,
       'content-length': body.byteLength,
       'content-type': contentType,
       ...(compressed ? { 'content-encoding': 'gzip' } : {}),
-      vary: 'accept-encoding',
-      'x-content-type-options': 'nosniff',
     });
     response.end(body);
   }
@@ -2231,7 +2284,7 @@ function findUiAsset(filename: UiAssetName): string | undefined {
 }
 
 /** `gzip` listed in Accept-Encoding and not refused with `q=0`. */
-function acceptsGzip(request: IncomingMessage): boolean {
+export function acceptsGzip(request: IncomingMessage): boolean {
   const header = request.headers['accept-encoding'];
   if (typeof header !== 'string') return false;
   return header.split(',').some((entry) => {
@@ -2300,6 +2353,32 @@ function setSecurityHeaders(
   );
   response.setHeader('referrer-policy', 'no-referrer');
   response.setHeader('x-content-type-options', 'nosniff');
+}
+
+/**
+ * A full snapshot is tens of kilobytes of JSON and shrinks to about a quarter;
+ * it is sent compressed to a client that accepts it (fetch unpacks it).
+ */
+async function sendJsonPacked(
+  request: IncomingMessage,
+  response: ServerResponse,
+  value: unknown,
+): Promise<void> {
+  if (!acceptsGzip(request)) {
+    sendJson(response, 200, value);
+    return;
+  }
+  const body = await gzipAsset(JSON.stringify(value));
+  if (response.destroyed || response.headersSent) return;
+  response.writeHead(200, {
+    'cache-control': 'no-store',
+    'content-encoding': 'gzip',
+    'content-length': body.byteLength,
+    'content-type': 'application/json; charset=utf-8',
+    vary: 'accept-encoding',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(body);
 }
 
 function sendJson(

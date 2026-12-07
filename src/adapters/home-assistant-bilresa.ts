@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mayNameEntity } from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 
 const BilresaEntityIdSchema = z.string().regex(/^event\.[a-z0-9_]+$/);
@@ -159,6 +160,8 @@ export class HomeAssistantBilresaAdapter {
 
   /** Returns true only when a supported gesture was delivered to the callback. */
   acceptStateChangedFrame(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.buttonByEntity.has(id)))
+      return false;
     const parsed = StateChangedFrameSchema.safeParse(payload);
     if (!parsed.success) return false;
 

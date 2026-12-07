@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 
 /**
@@ -134,6 +135,9 @@ export class HomeAssistantPrinterAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.fieldByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const field = this.fieldByEntity.get(result.data.entity_id);
