@@ -21,24 +21,29 @@ function engineState() {
 }
 
 describe('displayState', () => {
-  it('drops the logs a Hub never reads and keeps only pending commands', () => {
+  it('drops the logs a Hub never reads and keeps only whether the scene waits for a lamp', () => {
     const { state } = engineState();
+    state.lighting.sceneRevision = 7;
     state.diagnostics = [{ at: 1 } as never];
     state.timings = [{ at: 1 } as never];
     state.commands = [
-      { id: 'a', status: 'confirmed' } as never,
-      { id: 'b', status: 'pending' } as never,
-      { id: 'c', status: 'superseded' } as never,
+      { id: 'a', revision: 7, status: 'confirmed' } as never,
+      { id: 'b', revision: 7, status: 'pending' } as never,
+      { id: 'c', revision: 7, status: 'pending' } as never,
+      { id: 'd', revision: 6, status: 'pending' } as never,
     ];
     const shown = displayState(state);
     expect('diagnostics' in shown).toBe(false);
     expect('timings' in shown).toBe(false);
-    expect(shown.commands.map((command) => command.id)).toEqual(['b']);
+    expect(shown.commands).toEqual([{ revision: 7, status: 'pending' }]);
     // Everything else is the same state.
     expect(shown.presence).toBe(state.presence);
     expect(shown.revision).toBe(state.revision);
     // The source is untouched.
-    expect(state.commands).toHaveLength(3);
+    expect(state.commands).toHaveLength(4);
+    // A command still pending for an older scene leaves nothing to wait for.
+    state.commands = [{ id: 'd', revision: 6, status: 'pending' } as never];
+    expect(displayState(state).commands).toEqual([]);
   });
 
   it('keeps what a Hub draws of the lamps, not who set them', () => {
@@ -207,15 +212,312 @@ describe('displayState', () => {
     expect(
       state.computer.devices['desktop']!.observed.media![0],
     ).toHaveProperty('artwork');
-    // Without covers there is nothing to copy.
-    state.computer.devices = { desktop: device([media]) };
-    expect(displayState(state).computer).toBe(state.computer);
+  });
+
+  it('keeps of a computer what the pages read, not its clocks and lists', () => {
+    const { state } = engineState();
+    const observation: ComputerObservation = {
+      deviceId: 'desktop',
+      availability: 'online',
+      freshness: 'fresh',
+      reason: 'live',
+      observedAt: 5,
+      receivedAt: 6,
+      sessionId: 'session',
+      sequence: 9,
+      observed: {
+        ...unknownComputerReadings(),
+        locked: false,
+        idle: false,
+        activeApplication: {
+          id: 'org.example.editor',
+          resourceClass: 'editor',
+        },
+        media: [
+          {
+            player: 'spotify',
+            identity: 'Spotify',
+            desktopEntry: 'spotify',
+            playback: 'playing',
+            title: 'A song',
+            artists: ['Artist'],
+            album: null,
+            contentType: 'music',
+            positionSeconds: 12,
+            durationSeconds: 200,
+            positionUpdatedAt: 5,
+          },
+        ],
+        browser: {
+          name: 'firefox',
+          updatedAt: 5,
+          focused: true,
+          windows: [],
+          background: [],
+        },
+        visibleApplications: [],
+      },
+      activity: {
+        classification: 'music',
+        source: 'desktop-agent',
+        basis: null,
+      },
+      lastEvent: {
+        type: 'state_changed',
+        sessionId: 'session',
+        sequence: 9,
+        occurredAt: 5,
+        receivedAt: 6,
+      },
+    };
+    state.computer.devices = { desktop: observation };
+    // Every field src/ui reads of state.computer.devices[id].
+    expect(displayState(state).computer.devices['desktop']).toStrictEqual({
+      availability: 'online',
+      freshness: 'fresh',
+      sessionId: 'session',
+      observed: {
+        locked: false,
+        idle: false,
+        activeApplication: {
+          id: 'org.example.editor',
+          resourceClass: 'editor',
+        },
+        media: [
+          {
+            player: 'spotify',
+            identity: 'Spotify',
+            desktopEntry: 'spotify',
+            playback: 'playing',
+            title: 'A song',
+            artists: ['Artist'],
+            album: null,
+            contentType: 'music',
+          },
+        ],
+      },
+    });
+    expect(state.computer.devices['desktop']).toBe(observation);
+    expect(observation.observed.media![0]).toHaveProperty('positionSeconds');
   });
 
   it('leaves a state without decisions alone', () => {
     const { state } = engineState();
     delete state.music.decisions;
     expect(displayState(state).music).toBe(state.music);
+  });
+});
+
+describe('what a Hub decides from the trimmed state', () => {
+  // The expressions src/ui uses (display.js, page-views.js, hub-policy.js),
+  // applied to the state a Hub got before and gets now.
+  const awaitingDevices = (state: {
+    lighting: { sceneRevision: number };
+    commands: ReadonlyArray<{ revision: number; status: string }>;
+  }) =>
+    state.commands.some(
+      (command) =>
+        command.revision === state.lighting.sceneRevision &&
+        command.status === 'pending',
+    );
+  const typedNewer = (
+    commands: ReadonlyArray<MusicCommandRecord>,
+    target: string,
+    device: { observedAt: number | null },
+  ) =>
+    commands.map(
+      (command) =>
+        command.target === target &&
+        typeof command.recovery?.verifiedAt === 'number' &&
+        command.recovery.verifiedAt > (device.observedAt ?? -1),
+    );
+  const looseNewer = (
+    commands: ReadonlyArray<MusicCommandRecord>,
+    target: string,
+    device: { observedAt: number | null },
+  ) =>
+    commands.map(
+      (command) =>
+        command.target === target &&
+        (command.recovery?.verifiedAt as number) > (device.observedAt ?? -1),
+    );
+
+  it('tells a waiting scene the same as the whole pending list did', () => {
+    const { state } = engineState();
+    const statuses = ['pending', 'confirmed', 'superseded', 'failed'] as const;
+    for (let seed = 0; seed < 500; seed += 1) {
+      state.lighting.sceneRevision = seed % 4;
+      state.commands = Array.from({ length: seed % 7 }, (_, index) => ({
+        id: `c${index}`,
+        revision: (seed + index) % 4,
+        status: statuses[(seed * 7 + index * 3) % 4]!,
+      })) as never;
+      const before = {
+        lighting: state.lighting,
+        commands: state.commands.filter((c) => c.status === 'pending'),
+      };
+      expect(awaitingDevices(displayState(state))).toBe(
+        awaitingDevices(before),
+      );
+    }
+  });
+
+  it('caps a player observation time so every read-back comparison is unchanged', () => {
+    const { state } = engineState();
+    const room = state.music.devices['music.room']!;
+    const command = (
+      id: string,
+      target: string,
+      verifiedAt?: number,
+    ): MusicCommandRecord => ({
+      id,
+      target,
+      requested: { property: 'volume', value: 0.3 },
+      issuedAt: 1,
+      status: 'pending',
+      provenance: {
+        actor: { type: 'user', id: 'user' },
+        source: 'test',
+        reason: 'test',
+      },
+      ...(verifiedAt === undefined
+        ? {}
+        : {
+            recovery: {
+              stage: 'stopped',
+              attemptCount: 1,
+              lastAttemptAt: 1,
+              deadlineAt: 2,
+              nextAttemptAt: null,
+              stopReason: 'newer_report',
+              verifiedAt,
+              reported: { ...room.observed, volume: 0.5 },
+            },
+          }),
+    });
+    const ledgers: MusicCommandRecord[][] = [
+      [],
+      [command('none', 'music.room')],
+      [command('a', 'music.room', 1_000)],
+      [
+        command('a', 'music.room', 1_000),
+        command('b', 'music.room', 1_500),
+        command('c', 'music.other', 4_000),
+        command('d', 'music.room'),
+      ],
+      [command('zero', 'music.room', 0)],
+    ];
+    const times = [null, 0, 1, 999, 1_000, 1_001, 1_499, 1_500, 1_501, 9_000];
+    for (const ledger of ledgers)
+      for (const observedAt of times) {
+        state.music.commands = ledger;
+        room.observedAt = observedAt;
+        const shown = displayState(state).music;
+        const device = shown.devices['music.room']!;
+        for (const compare of [typedNewer, looseNewer])
+          expect(compare(shown.commands, 'music.room', device)).toEqual(
+            compare(shown.commands, 'music.room', room),
+          );
+        // Never observed stays never observed.
+        expect(device.observedAt === null).toBe(observedAt === null);
+      }
+    // Passed through when nothing is capped; the source is never written.
+    state.music.commands = [command('a', 'music.room', 1_000)];
+    room.observedAt = 900;
+    expect(displayState(state).music.devices).toBe(state.music.devices);
+    room.observedAt = 2_000;
+    expect(displayState(state).music.devices['music.room']!.observedAt).toBe(
+      1_000,
+    );
+    expect(room.observedAt).toBe(2_000);
+  });
+
+  it('sends no new frame when only the trimmed fields change', () => {
+    const { state } = engineState();
+    const room = state.music.devices['music.room']!;
+    room.availability = 'available';
+    room.observedAt = 10_000;
+    state.lighting.sceneRevision = 3;
+    const lampCommand = (target: string, status: string) =>
+      ({ id: target, target, revision: 3, status }) as never;
+    state.commands = [
+      lampCommand('lighting.a', 'pending'),
+      lampCommand('lighting.b', 'pending'),
+    ];
+    const computer: ComputerObservation = {
+      deviceId: 'desktop',
+      availability: 'online',
+      freshness: 'fresh',
+      reason: 'live',
+      observedAt: 1,
+      receivedAt: 1,
+      sessionId: 'session',
+      sequence: 1,
+      observed: {
+        ...unknownComputerReadings(),
+        idle: false,
+        locked: false,
+        browser: {
+          name: 'firefox',
+          updatedAt: 1,
+          focused: true,
+          windows: [],
+          background: [],
+        },
+      },
+      activity: {
+        classification: 'desktop',
+        source: 'desktop-agent',
+        basis: null,
+      },
+      lastEvent: null,
+    };
+    state.computer.devices = { desktop: computer };
+    const key = () => displayPayloadKey(JSON.stringify(displayState(state)));
+    const first = key();
+    // The player re-observed the same values.
+    room.observedAt = 12_000;
+    // One lamp confirmed while the other still waits.
+    state.commands = [
+      lampCommand('lighting.a', 'confirmed'),
+      lampCommand('lighting.b', 'pending'),
+    ];
+    // The desktop agent reported again.
+    state.computer.devices = {
+      desktop: {
+        ...computer,
+        observedAt: 2,
+        receivedAt: 2,
+        sequence: 2,
+        reason: 'retained',
+        lastEvent: {
+          type: 'state_changed',
+          sessionId: 'session',
+          sequence: 2,
+          occurredAt: 2,
+          receivedAt: 2,
+        },
+        observed: {
+          ...computer.observed,
+          browser: {
+            name: 'firefox',
+            updatedAt: 2,
+            focused: false,
+            windows: [],
+            background: [],
+          },
+          visibleApplications: [],
+        },
+      },
+    };
+    expect(key()).toBe(first);
+    // What the page shows still goes out.
+    state.commands = [lampCommand('lighting.b', 'confirmed')];
+    expect(key()).not.toBe(first);
+    state.commands = [lampCommand('lighting.b', 'pending')];
+    expect(key()).toBe(first);
+    state.computer.devices['desktop']!.observed.locked = true;
+    expect(key()).not.toBe(first);
   });
 });
 
