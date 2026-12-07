@@ -65,7 +65,7 @@ function webPanel() {
     Date,
   });
   runInContext(
-    `let overviewStale = false; let lastOverviewAt = 0; let overviewInstanceGeneration = 0;
+    `let overviewStale = false; let lastOverviewAt = 0; let lastStreamAt = 0; let overviewInstanceGeneration = 0;
     let overviewInstanceId; let overviewDeliveryRevision = -1;
     const retiredOverviewInstances = new Set();
     let overview = null; let eventSource = null; let pollTimer = null;
@@ -538,6 +538,28 @@ describe('web music observation labels', () => {
       ui.setStreamState(0);
       ui.poll();
       expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps reading a silent open stream after its own read answered', async () => {
+    vi.useFakeTimers();
+    try {
+      const ui = liveWebPanel();
+      const fetch = vi.fn(async () => ({
+        ok: true,
+        json: async () => overviewPayload(1, 1),
+      }));
+      Object.assign(ui.context, { fetch });
+      ui.emit(overviewPayload(1, 1));
+      ui.setStreamState(1);
+      for (const tick of [1, 2]) {
+        await vi.advanceTimersByTimeAsync(tick === 1 ? 30_000 : 15_000);
+        ui.poll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetch).toHaveBeenCalledTimes(tick);
+      }
     } finally {
       vi.useRealTimers();
     }

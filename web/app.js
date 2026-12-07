@@ -104,6 +104,9 @@ let overview = null;
 let overviewStale = false;
 let overviewReceivedAt = 0;
 let lastOverviewAt = 0;
+// When the event stream itself last delivered; the panel's own reads do not
+// count, so a stream that stalls while open keeps being read.
+let lastStreamAt = 0;
 let overviewInstanceId;
 let overviewInstanceGeneration = 0;
 let overviewDeliveryRevision = -1;
@@ -1142,14 +1145,20 @@ function startLiveUpdates() {
   eventSource.onmessage = (event) => {
     try {
       const next = JSON.parse(event.data);
-      if (acceptOverview(next)) render();
+      if (acceptOverview(next)) {
+        lastStreamAt = Date.now();
+        render();
+      }
     } catch {
       setLiveStatus('Ogiltig liveuppdatering', 'warn');
     }
   };
   eventSource.addEventListener('heartbeat', (event) => {
     try {
-      if (acceptHeartbeat(JSON.parse(event.data))) render();
+      if (acceptHeartbeat(JSON.parse(event.data))) {
+        lastStreamAt = Date.now();
+        render();
+      }
     } catch {
       setLiveStatus('Ogiltig liveuppdatering', 'warn');
     }
@@ -1170,8 +1179,8 @@ function startLiveUpdates() {
     // no read of its own; one that stalls while open is read on the next tick.
     if (
       eventSource?.readyState === EventSource.OPEN &&
-      lastOverviewAt &&
-      Date.now() - lastOverviewAt < 20000
+      lastStreamAt &&
+      Date.now() - lastStreamAt < 20000
     )
       return;
     void refreshOverview();
