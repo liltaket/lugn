@@ -5,11 +5,21 @@ import type { Lamp15Transport } from '../adapters/lamp15.js';
 /**
  * The directed broadcast address of every IPv4 interface that is up, plus
  * the limited broadcast, for finding the lamp when its address is unknown.
+ *
+ * Listing interfaces needs a netlink socket, which the hardened service
+ * (`RestrictAddressFamilies`) does not have: `networkInterfaces()` then
+ * throws, and the limited broadcast alone has to do.
  */
 export function ipv4BroadcastAddresses(
-  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+  read: typeof networkInterfaces = networkInterfaces,
 ): string[] {
   const addresses = new Set<string>(['255.255.255.255']);
+  let interfaces: ReturnType<typeof networkInterfaces>;
+  try {
+    interfaces = read();
+  } catch {
+    return [...addresses];
+  }
   for (const entries of Object.values(interfaces))
     for (const entry of entries ?? []) {
       if (entry.family !== 'IPv4' || entry.internal) continue;

@@ -533,7 +533,7 @@ describe('lamp15 native lighting', () => {
 describe('ipv4BroadcastAddresses', () => {
   it('lists the limited and every directed IPv4 broadcast', () => {
     expect(
-      ipv4BroadcastAddresses({
+      ipv4BroadcastAddresses(() => ({
         lo: [
           {
             address: '127.0.0.1',
@@ -573,7 +573,18 @@ describe('ipv4BroadcastAddresses', () => {
             cidr: '10.8.1.5/22',
           },
         ],
-      }),
+      })),
     ).toEqual(['255.255.255.255', '192.0.2.255', '10.8.3.255']);
+  });
+
+  it('falls back to the limited broadcast where interfaces cannot be listed', () => {
+    // The hardened service has no netlink socket, so this call throws there.
+    expect(
+      ipv4BroadcastAddresses(() => {
+        throw new Error(
+          'uv_interface_addresses returned Unknown system error 97',
+        );
+      }),
+    ).toEqual(['255.255.255.255']);
   });
 });
