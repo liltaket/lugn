@@ -96,7 +96,31 @@ struct Cell {
     /// Weighted linear colour per pixel and mean pixel weight, per bin.
     sum: Vec<C3>,
     sal: Vec<f32>,
+    /// The same for the spark pixels (see `analyse`).
+    spark_sum: Vec<C3>,
+    spark_sal: Vec<f32>,
     t: f64,
+}
+
+/// The deep part per bin and top-band pixel: weighted colour (`num`) and pixel
+/// weight (`den`), and the same for the spark pixels.
+#[derive(Clone, Debug)]
+pub struct DeepPart {
+    pub num: Vec<C3>,
+    pub den: Vec<f32>,
+    pub spark_num: Vec<C3>,
+    pub spark_den: Vec<f32>,
+}
+
+impl Default for DeepPart {
+    fn default() -> Self {
+        DeepPart {
+            num: vec![[0.0; 3]; BINS],
+            den: vec![0.0; BINS],
+            spark_num: vec![[0.0; 3]; BINS],
+            spark_den: vec![0.0; BINS],
+        }
+    }
 }
 
 /// Cells read so far for the current plan.
@@ -180,10 +204,14 @@ impl Deep {
             let cell = slot.get_or_insert_with(|| Cell {
                 sum: vec![[0.0; 3]; BINS],
                 sal: vec![0.0; BINS],
+                spark_sum: vec![[0.0; 3]; BINS],
+                spark_sal: vec![0.0; BINS],
                 t,
             });
             cell.sum.fill([0.0; 3]);
             cell.sal.fill(0.0);
+            cell.spark_sum.fill([0.0; 3]);
+            cell.spark_sal.fill(0.0);
             self.mass.fill(0.0);
             // About 8 rows of each cell, evenly weighted.
             let y_step = (s.height / 8).max(1);
@@ -195,12 +223,15 @@ impl Deep {
                 &mut cell.sum,
                 &mut cell.sal,
                 &mut self.mass,
+                (p.spark_gain > 0.0).then_some((&mut cell.spark_sum[..], &mut cell.spark_sal[..])),
             );
             for b in 0..BINS {
                 let m = self.mass[b];
                 if m > 0.0 {
                     cell.sum[b] = cell.sum[b].map(|v| v / m);
                     cell.sal[b] /= m;
+                    cell.spark_sum[b] = cell.spark_sum[b].map(|v| v / m);
+                    cell.spark_sal[b] /= m;
                 }
             }
             cell.t = t;
@@ -209,9 +240,9 @@ impl Deep {
         self.us = t0.elapsed().as_secs_f32() * 1e6;
     }
 
-    /// The deep part per top-band pixel and bin: weighted colour into `num`,
-    /// pixel weight into `den` (0 where no cell counts), given the top's `fill`
-    /// (0 dark .. 1 lit).
+    /// The deep part per top-band pixel and bin into `out`: weighted colour,
+    /// pixel weight (0 where no cell counts) and the same for the spark pixels,
+    /// given the top's `fill` (0 dark .. 1 lit).
     /// Per bin, cells read before `since[bin]` (the top changed sharply there, or
     /// the whole scene cut) are left out; the cells that are left stand in for the
     /// whole range, so the deep share does not depend on how many were read yet.
@@ -223,11 +254,12 @@ impl Deep {
         since: &[f64],
         p: &Params,
         fill: &[f32],
-        num_out: &mut [C3],
-        den_out: &mut [f32],
+        out: &mut DeepPart,
     ) {
-        num_out.fill([0.0; 3]);
-        den_out.fill(0.0);
+        out.num.fill([0.0; 3]);
+        out.den.fill(0.0);
+        out.spark_num.fill([0.0; 3]);
+        out.spark_den.fill(0.0);
         if self.plan.as_ref() != Some(plan) {
             return;
         }
@@ -247,14 +279,17 @@ impl Deep {
             return;
         }
         let all: f32 = (0..k).map(fall).sum();
-        for b in 0..BINS.min(num_out.len()) {
+        for b in 0..BINS {
             let (mut num, mut den, mut have) = ([0f32; 3], 0f32, 0f32);
+            let (mut snum, mut sden) = ([0f32; 3], 0f32);
             for &(r, cell) in &cells {
                 if cell.sal[b] > 0.0 && cell.t >= since[b] {
                     for ch in 0..3 {
                         num[ch] += r * cell.sum[b][ch];
+                        snum[ch] += r * cell.spark_sum[b][ch];
                     }
                     den += r * cell.sal[b];
+                    sden += r * cell.spark_sal[b];
                     have += r;
                 }
             }
@@ -263,8 +298,10 @@ impl Deep {
             }
             let gain = p.lower_weight * (LIT_KEEP + (1.0 - LIT_KEEP) * (1.0 - fill[b]));
             let g = gain * DEEP_MASS / k as f32 * all / have;
-            num_out[b] = num.map(|v| v * g);
-            den_out[b] = den * g;
+            out.num[b] = num.map(|v| v * g);
+            out.den[b] = den * g;
+            out.spark_num[b] = snum.map(|v| v * g);
+            out.spark_den[b] = sden * g;
         }
     }
 }

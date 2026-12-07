@@ -391,7 +391,7 @@ const USAGE: &str = "usage: lugn-ambilight --ip <bar ip> [--target bar|wled] [--
            [--max-bright 100] [--off-after 1.5] [--spread 1] [--mode solid|zones]
   output:  [--proto drgb8|drgb16] [--quality fast|full] [--flip (reverses the profile's flip)]
   profile: [--profile FILE] [--no-profile]   (default ~/.config/lugn-ambilight/profile.json; SIGHUP re-reads)
-  capture: [--box auto|full] [--depth 0.55] [--max-rows 192] [--probe-hz 1] [--probe-slow-s 8]
+  capture: [--box auto|full] [--depth 0.82] [--max-rows 192] [--probe-hz 1] [--probe-slow-s 8]
            [--lower-weight 1] [--deep-slices 3] [--slice-rows 48] [--deep-hz 10] [--capture-hz HZ]
            [--screen-width PX --screen-height PX] [--source screen|pattern:NAME|sim:SCENE]
            [--preview DIR|auto]  (writes DIR/preview.png + preview.json while DIR/want is fresh)

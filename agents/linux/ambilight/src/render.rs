@@ -3,7 +3,10 @@
 //! wire order only here). Runs at the output rate, independent of capture.
 
 use crate::analyse::Measurement;
-use crate::color::{C3, FW_GAMMA8, clip_hue, mix, oklab_to_lin, smoothstep};
+use crate::color::{
+    C3, FW_GAMMA8, clip_hue, lin_to_oklab, luminance, max3, mix, oklab_to_lin, oklab_to_lin_gamut,
+    smoothstep,
+};
 use crate::config::{Params, Profile, Proto, Quality};
 use crate::geometry::{Sampler, layout_for};
 use crate::temporal::{Dark, Temporal};
@@ -37,6 +40,7 @@ pub struct Renderer {
     samples: Vec<C3>,
     wall: Option<Wall>,
     graded: Vec<C3>,
+    boosted: Vec<C3>,
     targets: Vec<C3>,
     solved: Vec<C3>,
     /// Final linear LED levels (0..1 = wire 0..255), after calibration and dark
@@ -61,6 +65,7 @@ impl Renderer {
             samples: Vec::with_capacity(leds),
             wall: None,
             graded: Vec::new(),
+            boosted: Vec::new(),
             targets: vec![[0.0; 3]; leds],
             solved: vec![[0.0; 3]; leds],
             out: vec![[0.0; 3]; leds],
@@ -152,7 +157,8 @@ impl Renderer {
         };
     }
 
-    /// Lightness curve (black level), local contrast, saturation; to linear.
+    /// Lightness curve (black level), local contrast, saturation, vibrance and
+    /// pastel dimming; to linear; local boost.
     fn grade(&mut self) {
         let p = &self.params;
         let prof = &self.profile;
@@ -182,14 +188,31 @@ impl Renderer {
                 let b = curve(z[(i + 1).min(n - 1)][0]);
                 0.5 * (a + b)
             };
-            let l2 = (l + p.contrast * (l - neighbours)).clamp(0.0, 1.0);
+            let mut l2 = (l + p.contrast * (l - neighbours)).clamp(0.0, 1.0);
             let c = z[i][1].hypot(z[i][2]);
             // Saturation only where there is colour; grey stays grey.
-            let f = 1.0 + (sat - 1.0) * smoothstep(0.01, 0.05, c);
+            let mut f = 1.0 + (sat - 1.0) * smoothstep(0.01, 0.05, c);
+            // Pale and light (haze, pastel sky): more chroma and a little less
+            // light, so the wall shows the tint instead of white. True grey and
+            // white (chroma under 0.008) are left alone.
+            let tinted = smoothstep(0.008, 0.03, c);
+            if p.vibrance > 0.0 {
+                f *= 1.0
+                    + p.vibrance
+                        * tinted
+                        * (1.0 - smoothstep(0.06, 0.14, c))
+                        * smoothstep(0.45, 0.70, z[i][0]);
+            }
+            if p.pastel_dim > 0.0 {
+                l2 -= p.pastel_dim
+                    * tinted
+                    * (1.0 - smoothstep(0.05, 0.14, c * f))
+                    * (l2 - 0.55).max(0.0);
+            }
             // Keep the colour's saturation when its lightness moved.
             let k = if z[i][0] > 1e-4 { l2 / z[i][0] } else { 0.0 };
             let ok = [l2, z[i][1] * f * k.min(4.0), z[i][2] * f * k.min(4.0)];
-            self.graded[i] = clip_hue(oklab_to_lin(ok));
+            self.graded[i] = clip_hue(oklab_to_lin_gamut(ok));
         }
         if p.spread < 1.0 && n > 0 {
             let mean = mean_of(&self.graded);
@@ -197,17 +220,8 @@ impl Renderer {
                 *g = mix(mean, *g, p.spread);
             }
         }
-        // The wall mixes the whole bar together, so push each LED away from the
-        // mean. The bounds keep a dim LED from being switched off or blown up.
         if prof.local_boost > 1.0 && !prof.bypass && !p.solid && n > 0 {
-            let mean = mean_of(&self.graded);
-            for g in &mut self.graded {
-                let own = *g;
-                *g = [0, 1, 2].map(|k| {
-                    (mean[k] + prof.local_boost * (own[k] - mean[k]))
-                        .clamp(0.5 * own[k], (2.0 * own[k] + 0.02).min(1.0))
-                });
-            }
+            local_boost(&mut self.graded, &mut self.boosted, prof.local_boost);
         }
     }
 
@@ -275,6 +289,57 @@ impl Renderer {
     pub fn zone_linear(&self) -> Vec<C3> {
         self.temporal.y2.iter().map(|c| oklab_to_lin(*c)).collect()
     }
+}
+
+/// The wall mixes the whole bar together, so each LED is pushed away from the
+/// bar's mean colour (`boost` times its distance, in Oklab), but only along its own
+/// hue: its lightness moves (within what half to double its light allows) and its
+/// chroma may grow up to sqrt(`boost`) times, while its saturation never drops, so
+/// no LED turns towards white or towards another hue. Then the whole bar is scaled
+/// so its mean luminance - what the blurred wall shows - stays as it was (a scale
+/// turns no hue). Black stays black, grey stays grey.
+pub fn local_boost(graded: &mut [C3], scratch: &mut Vec<C3>, boost: f32) {
+    let mean = mean_of(graded);
+    let mo = lin_to_oklab(mean);
+    scratch.clear();
+    for own in graded.iter() {
+        scratch.push(boost_one(*own, mo, boost));
+    }
+    let after = mean_of(scratch);
+    let k = if luminance(after) > 1e-9 {
+        luminance(mean) / luminance(after)
+    } else {
+        1.0
+    };
+    for (g, b) in graded.iter_mut().zip(scratch.iter()) {
+        *g = clip_hue(b.map(|v| v * k));
+    }
+}
+
+fn boost_one(own: C3, mo: C3, boost: f32) -> C3 {
+    if max3(own) <= 1e-6 {
+        return own;
+    }
+    let o = lin_to_oklab(own);
+    // Oklab lightness is about the cube root of light: half to double the light.
+    let l = (mo[0] + boost * (o[0] - mo[0])).clamp(0.7937 * o[0], (1.26 * o[0] + 0.02).min(1.0));
+    let c = o[1].hypot(o[2]);
+    let (a, b) = if c > 1e-4 {
+        let u = [o[1] / c, o[2] / c];
+        let pushed = [
+            mo[1] + boost * (o[1] - mo[1]),
+            mo[2] + boost * (o[2] - mo[2]),
+        ];
+        // Saturation (chroma per lightness) never drops, and chroma grows at
+        // most sqrt(boost) times beyond what the lightness change brings.
+        let s = l / o[0];
+        let lo = c * s;
+        let along = (pushed[0] * u[0] + pushed[1] * u[1]).clamp(lo, lo.max(boost.sqrt() * c));
+        (u[0] * along, u[1] * along)
+    } else {
+        (o[1], o[2])
+    };
+    clip_hue(oklab_to_lin_gamut([l, a, b]))
 }
 
 fn mean_of(c: &[C3]) -> C3 {
@@ -507,15 +572,118 @@ mod tests {
         let plain = r.out.clone();
         r.profile.local_boost = 1.8;
         r.render(0.1, 0.016);
-        assert!(r.out[5][0] > plain[5][0] && r.out[5][2] < plain[5][2]);
-        assert!(r.out[30][2] > plain[30][2] && r.out[30][0] < plain[30][0]);
-        assert!(r.out[39].iter().all(|v| *v < 0.001), "black stays black");
+        // Both sides more colourful, each in its own hue; black stays black.
+        for i in [5, 30] {
+            let (a, b) = (lin_to_oklab(plain[i]), lin_to_oklab(r.out[i]));
+            assert!(chroma(b) > 1.03 * chroma(a), "LED {i}: {a:?} -> {b:?}");
+            assert!(hue_diff(a, b) < 1.0, "LED {i}: {a:?} -> {b:?}");
+        }
+        assert!(r.out[39].iter().all(|v| *v < 1e-5), "black stays black");
 
         r.profile.local_boost = 1.0;
         r.profile.balance = 0.25;
         r.render(0.12, 0.016);
         assert!((r.out[0][0] - 0.75 * plain[0][0]).abs() < 0.01);
         assert!((r.out[37][2] - plain[37][2] * (1.0 - 0.25 * 2.0 / 39.0)).abs() < 0.01);
+    }
+
+    fn chroma(c: C3) -> f32 {
+        c[1].hypot(c[2])
+    }
+
+    fn hue_diff(a: C3, b: C3) -> f32 {
+        let d = (b[2].atan2(b[1]) - a[2].atan2(a[1]))
+            .to_degrees()
+            .rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    #[test]
+    fn local_boost_never_turns_a_pale_led_white_and_keeps_the_mean() {
+        // A pale blue LED next to a saturated blue bar: pushing it away from the
+        // mean per channel made it warm white (1, 1, 0.92).
+        let mut g = vec![[0.30, 0.60, 0.90]; 40];
+        g[20] = [0.85, 0.90, 0.91];
+        g[30] = [0.0; 3];
+        g[35] = [0.4, 0.4, 0.4];
+        let before = g.clone();
+        let mean = mean_of(&g);
+        local_boost(&mut g, &mut Vec::new(), 1.7);
+        let (a, b) = (lin_to_oklab(before[20]), lin_to_oklab(g[20]));
+        assert!(hue_diff(a, b) < 1.0, "{:?} -> {:?}", before[20], g[20]);
+        assert!(
+            chroma(b) / b[0] >= chroma(a) / a[0] - 1e-4,
+            "{:?} -> {:?}",
+            before[20],
+            g[20]
+        );
+        assert!(g[20][2] > g[20][0], "still blue, not warm: {:?}", g[20]);
+        assert_eq!(g[30], [0.0; 3], "black stays black");
+        assert!(
+            chroma(lin_to_oklab(g[35])) < 1e-3,
+            "grey stays grey: {:?}",
+            g[35]
+        );
+        let after = mean_of(&g);
+        assert!((luminance(after) - luminance(mean)).abs() < 0.01 * luminance(mean));
+        assert!(crate::color::dist(lin_to_oklab(after), lin_to_oklab(mean)) < 0.02);
+    }
+
+    /// Steady output (no time filter) for one sample per LED.
+    fn steady(p: Params, samples: &[C3]) -> Vec<C3> {
+        let p = Params {
+            attack_ms: 0.0,
+            release_ms: 0.0,
+            slow_ms: 0.0,
+            smooth_ms: 0.0,
+            contrast: 0.0,
+            ..p
+        };
+        let prof = Profile {
+            psf_width: 0.0,
+            ..Profile::default()
+        };
+        let mut r = Renderer::new(p, prof, samples.len(), false);
+        for k in 0..5 {
+            r.observe(f64::from(k) * 0.016, samples);
+            r.render(f64::from(k) * 0.016, 0.016);
+        }
+        r.out
+    }
+
+    #[test]
+    fn pale_light_colours_gain_chroma_and_lose_light_but_grey_and_white_do_not() {
+        let plain = Params {
+            vibrance: 0.0,
+            pastel_dim: 0.0,
+            ..Params::default()
+        };
+        // A pale sky (Oklab L ~0.87, chroma ~0.04).
+        let sky = vec![[0.55, 0.65, 0.80]; 40];
+        let (a, b) = (
+            lin_to_oklab(steady(plain.clone(), &sky)[10]),
+            lin_to_oklab(steady(Params::default(), &sky)[10]),
+        );
+        assert!(chroma(b) > 1.3 * chroma(a), "{a:?} -> {b:?}");
+        assert!(b[0] < a[0] - 0.02, "{a:?} -> {b:?}");
+        assert!(hue_diff(a, b) < 2.0, "{a:?} -> {b:?}");
+        // Saturated colours are not touched.
+        let red = vec![[0.8, 0.05, 0.02]; 40];
+        assert_eq!(steady(plain.clone(), &red), steady(Params::default(), &red));
+        // White, grey and black come out exactly as without the rule.
+        for c in [[1.0; 3], [0.9; 3], [0.2; 3], [0.01; 3], [0.0; 3]] {
+            let z = vec![c; 40];
+            assert_eq!(
+                steady(plain.clone(), &z),
+                steady(Params::default(), &z),
+                "{c:?}"
+            );
+        }
+        assert!(
+            steady(Params::default(), &[[0.0; 3]; 40])
+                .iter()
+                .all(|c| c.iter().all(|v| *v < 1e-5))
+        );
     }
 
     #[test]

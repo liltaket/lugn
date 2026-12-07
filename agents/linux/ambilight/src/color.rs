@@ -57,6 +57,29 @@ pub fn oklab_to_lin(c: C3) -> C3 {
     ]
 }
 
+/// Like `oklab_to_lin`, but a colour outside the displayable range (a negative
+/// channel) loses chroma at its own lightness and hue until it fits, instead of
+/// having that channel cut off (which turns its hue).
+pub fn oklab_to_lin_gamut(c: C3) -> C3 {
+    let lin = oklab_to_lin(c);
+    if lin.iter().all(|v| *v >= 0.0) || c[0] <= 0.0 {
+        return lin;
+    }
+    let (mut lo, mut hi) = (0f32, 1f32);
+    for _ in 0..12 {
+        let k = 0.5 * (lo + hi);
+        if oklab_to_lin([c[0], c[1] * k, c[2] * k])
+            .iter()
+            .all(|v| *v >= 0.0)
+        {
+            lo = k;
+        } else {
+            hi = k;
+        }
+    }
+    oklab_to_lin([c[0], c[1] * lo, c[2] * lo]).map(|v| v.max(0.0))
+}
+
 pub fn luminance(c: C3) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }

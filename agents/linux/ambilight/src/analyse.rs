@@ -8,10 +8,16 @@
 //! saturated and bright pixels weigh more, so a fire on a dull background reads as
 //! fire. Small highlights much brighter than their neighbourhood (text, subtitles,
 //! a lamp in a dark scene) are winsorised, saturated ones twice as loosely.
+//!
+//! Sparks: bright, saturated pixels are also summed on their own (grey ones not
+//! at all). Where a bin's neighbourhood is dark they are added with extra weight
+//! (`spark_gain`, falling with the square of the neighbourhood's luminance, at
+//! most `spark_share` of the bin), so a small coloured light in a dark scene is
+//! not drowned by the black around it.
 
 use crate::color::{C3, lin_to_oklab, luminance, smoothstep, srgb_lut};
 use crate::config::{Params, Profile, Quality};
-use crate::deep::{Deep, Plan};
+use crate::deep::{Deep, DeepPart, Plan};
 use crate::probe::PicBox;
 use std::time::Instant;
 
@@ -61,10 +67,13 @@ impl Measurement {
     }
 }
 
-/// Pixel weight tables (by byte spread max-min and by brightest byte).
+/// Pixel weight tables (by byte spread max-min and by brightest byte), and the
+/// spark weight's two factors.
 pub struct Weights {
     chroma: [f32; 256],
     bright: [f32; 256],
+    spark_bright: [f32; 256],
+    spark_chroma: [f32; 256],
 }
 
 impl Weights {
@@ -72,26 +81,114 @@ impl Weights {
         Weights {
             chroma: std::array::from_fn(|d| chroma_weight * d as f32 / 255.0),
             bright: std::array::from_fn(|v| 1.0 + bright_weight * v as f32 / 255.0),
+            spark_bright: std::array::from_fn(|v| (v as f32 / 255.0).powi(2)),
+            // Exactly 0 up to a spread of 24: grey pixels are never sparks.
+            spark_chroma: std::array::from_fn(|d| smoothstep(24.0, 96.0, d as f32)),
+        }
+    }
+
+    /// Spark weight of a pixel by its brightest byte and its byte spread.
+    pub fn spark(&self, hi: u8, spread: u8) -> f32 {
+        self.spark_bright[usize::from(hi)] * self.spark_chroma[usize::from(spread)]
+    }
+}
+
+/// Per-bin sums of the spark pixels: weighted linear colour and weight.
+#[derive(Clone, Debug, Default)]
+pub struct Sparks {
+    pub sum: Vec<C3>,
+    pub weight: Vec<f32>,
+}
+
+impl Sparks {
+    pub fn clear(&mut self) {
+        self.sum.clear();
+        self.sum.resize(BINS, [0.0; 3]);
+        self.weight.clear();
+        self.weight.resize(BINS, 0.0);
+    }
+}
+
+/// Fills `m.sum`/`m.weight` from a band whose top row is the picture's top edge
+/// (highlights capped, sparks added).
+pub fn accumulate(s: &Strip, p: &Params, w: &Weights, m: &mut Measurement) {
+    let mut mass = vec![0.0; BINS];
+    let mut sparks = Sparks::default();
+    accumulate_top(s, p, w, m, &mut mass, &mut sparks);
+    let mut add = Sparks::default();
+    if finish_bins(m, &sparks, p, &mut Box::new(BinStats::default()), &mut add) {
+        add_to(m, &add);
+    }
+}
+
+/// Adds per-bin colour sums and weights to `m`.
+fn add_to(m: &mut Measurement, add: &Sparks) {
+    for i in 0..BINS {
+        let a = add.sum[i];
+        let su = &mut m.sum[i];
+        su[0] += a[0];
+        su[1] += a[1];
+        su[2] += a[2];
+        m.weight[i] += add.weight[i];
+    }
+}
+
+/// Per-bin luminance and neighbourhood median (scratch of `finish_bins`).
+pub struct BinStats {
+    lum: [f32; BINS],
+    median: [f32; BINS],
+}
+
+impl Default for BinStats {
+    fn default() -> Self {
+        BinStats {
+            lum: [0.0; BINS],
+            median: [0.0; BINS],
         }
     }
 }
 
-/// Fills `m.sum`/`m.weight` from a band whose top row is the picture's top edge.
-pub fn accumulate(s: &Strip, p: &Params, w: &Weights, m: &mut Measurement) {
-    let mut mass = vec![0.0; BINS];
-    accumulate_top(s, p, w, m, &mut mass);
-    if p.highlight_cap > 0.0 {
-        cap_grey_highlights(m, p.highlight_cap);
+/// Highlight cap on the finished bins, and what the sparks would add into `add`
+/// (false: sparks are off and `add` is untouched).
+fn finish_bins(
+    m: &mut Measurement,
+    sparks: &Sparks,
+    p: &Params,
+    st: &mut BinStats,
+    add: &mut Sparks,
+) -> bool {
+    let want_sparks = p.spark_gain > 0.0 && p.spark_share > 0.0 && p.spark_dark > 0.0;
+    if p.highlight_cap <= 0.0 && !want_sparks {
+        return false;
     }
+    // Capping only lowers bins above their neighbourhood's median, never below
+    // it, so the medians hold for both steps.
+    neighbourhood_medians(m, st);
+    if p.highlight_cap > 0.0 {
+        cap_grey_highlights(m, p.highlight_cap, st);
+    }
+    if want_sparks {
+        spark_part(m, sparks, p, &st.median, add);
+    }
+    want_sparks
 }
 
-/// The top band into `m` (cleared) and the weighted pixel count per bin into `mass`.
-fn accumulate_top(s: &Strip, p: &Params, w: &Weights, m: &mut Measurement, mass: &mut [f32]) {
+/// The top band into `m` (cleared), the weighted pixel count per bin into `mass`
+/// and the spark pixels into `sparks` (cleared; left at 0 when sparks are off).
+fn accumulate_top(
+    s: &Strip,
+    p: &Params,
+    w: &Weights,
+    m: &mut Measurement,
+    mass: &mut [f32],
+    sparks: &mut Sparks,
+) {
     m.sum.clear();
     m.sum.resize(BINS, [0.0; 3]);
     m.weight.clear();
     m.weight.resize(BINS, 0.0);
     mass.fill(0.0);
+    sparks.clear();
     let x_step = match p.quality {
         Quality::Fast => 4,
         Quality::Full => 2,
@@ -108,12 +205,14 @@ fn accumulate_top(s: &Strip, p: &Params, w: &Weights, m: &mut Measurement, mass:
         &mut m.sum,
         &mut m.weight,
         mass,
+        (p.spark_gain > 0.0).then_some((&mut sparks.sum[..], &mut sparks.weight[..])),
     );
 }
 
 /// Adds rows `(y, row weight)` of `s` to per-bin sums: `sum` += weighted linear
 /// colour, `weight` += pixel weights, `mass` += pixels read (all times the row
-/// weight).
+/// weight); with `spark`, the same for the spark weights into (sum, weight).
+#[allow(clippy::too_many_arguments)]
 pub fn accumulate_rows(
     s: &Strip,
     rows: impl Iterator<Item = (usize, f32)>,
@@ -122,10 +221,30 @@ pub fn accumulate_rows(
     sum: &mut [C3],
     weight: &mut [f32],
     mass: &mut [f32],
+    spark: Option<(&mut [C3], &mut [f32])>,
 ) {
     if s.width == 0 || s.height == 0 || s.screen_width == 0 {
         return;
     }
+    match spark {
+        Some((ss, sw)) => rows_into::<true>(s, rows, x_step, w, sum, weight, mass, ss, sw),
+        None => rows_into::<false>(s, rows, x_step, w, sum, weight, mass, &mut [], &mut []),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn rows_into<const SPARK: bool>(
+    s: &Strip,
+    rows: impl Iterator<Item = (usize, f32)>,
+    x_step: usize,
+    w: &Weights,
+    sum: &mut [C3],
+    weight: &mut [f32],
+    mass: &mut [f32],
+    spark_sum: &mut [C3],
+    spark_weight: &mut [f32],
+) {
     let lut = srgb_lut();
     for (y, rw) in rows {
         if y >= s.height {
@@ -140,17 +259,30 @@ pub fn accumulate_rows(
                 .div_ceil(BINS)
                 .min(s.x0 + s.width);
             let (mut acc, mut wsum, mut n) = ([0f32; 3], 0f32, 0f32);
+            let (mut sacc, mut ssum) = ([0f32; 3], 0f32);
             while x < s.width && s.x0 + x < bin_end {
                 let px = &row[x * 4..x * 4 + 3];
                 let (b, g, r) = (px[0], px[1], px[2]);
                 let hi = r.max(g).max(b);
                 let lo = r.min(g).min(b);
                 let wt = w.bright[usize::from(hi)] + w.chroma[usize::from(hi - lo)];
-                acc[0] += wt * lut[usize::from(r)];
-                acc[1] += wt * lut[usize::from(g)];
-                acc[2] += wt * lut[usize::from(b)];
+                let lin = [
+                    lut[usize::from(r)],
+                    lut[usize::from(g)],
+                    lut[usize::from(b)],
+                ];
+                acc[0] += wt * lin[0];
+                acc[1] += wt * lin[1];
+                acc[2] += wt * lin[2];
                 wsum += wt;
                 n += 1.0;
+                if SPARK {
+                    let ws = w.spark(hi, hi - lo);
+                    sacc[0] += ws * lin[0];
+                    sacc[1] += ws * lin[1];
+                    sacc[2] += ws * lin[2];
+                    ssum += ws;
+                }
                 x += x_step;
             }
             let su = &mut sum[bin];
@@ -159,39 +291,60 @@ pub fn accumulate_rows(
             su[2] += rw * acc[2];
             weight[bin] += rw * wsum;
             mass[bin] += rw * n;
+            if SPARK {
+                let ss = &mut spark_sum[bin];
+                ss[0] += rw * sacc[0];
+                ss[1] += rw * sacc[1];
+                ss[2] += rw * sacc[2];
+                spark_weight[bin] += rw * ssum;
+            }
         }
     }
+}
+
+/// Per bin its luminance and the median luminance of the bins within +-12 that
+/// have pixels (both -1 for a bin without pixels).
+fn neighbourhood_medians(m: &Measurement, st: &mut BinStats) {
+    for (i, l) in st.lum.iter_mut().enumerate() {
+        *l = if m.weight[i] > 0.0 {
+            luminance(m.mean(i))
+        } else {
+            -1.0
+        };
+    }
+    let mut near = [0f32; 25];
+    for i in 0..BINS {
+        st.median[i] = -1.0;
+        if st.lum[i] < 0.0 {
+            continue;
+        }
+        let part = neighbours(&st.lum, i, &mut near);
+        st.median[i] = part[part.len() / 2];
+    }
+}
+
+/// The luminances within +-12 bins of `i` that have pixels, sorted.
+fn neighbours<'a>(lums: &[f32; BINS], i: usize, near: &'a mut [f32; 25]) -> &'a [f32] {
+    let mut k = 0;
+    for &l in &lums[i.saturating_sub(12)..(i + 13).min(BINS)] {
+        if l >= 0.0 {
+            near[k] = l;
+            k += 1;
+        }
+    }
+    let part = &mut near[..k];
+    part.sort_unstable_by(f32::total_cmp);
+    part
 }
 
 /// A grey bin brighter than `cap` x the median luminance of its neighbourhood
 /// (+-12 bins) counts only up to that level; a saturated one is compared with the
 /// upper quartile and allowed twice as far.
-fn cap_grey_highlights(m: &mut Measurement, cap: f32) {
-    let lums: Vec<f32> = (0..BINS)
-        .map(|i| {
-            if m.weight[i] > 0.0 {
-                luminance(m.mean(i))
-            } else {
-                -1.0
-            }
-        })
-        .collect();
+fn cap_grey_highlights(m: &mut Measurement, cap: f32, st: &BinStats) {
     let mut near = [0f32; 25];
     for i in 0..BINS {
-        if lums[i] <= 0.0 {
-            continue;
-        }
-        let mut k = 0;
-        for &l in &lums[i.saturating_sub(12)..(i + 13).min(BINS)] {
-            if l >= 0.0 {
-                near[k] = l;
-                k += 1;
-            }
-        }
-        let part = &mut near[..k];
-        part.sort_unstable_by(f32::total_cmp);
-        let median = part[k / 2];
-        if lums[i] <= median * cap {
+        let (lum, median) = (st.lum[i], st.median[i]);
+        if lum <= 0.0 || lum <= median * cap {
             continue;
         }
         // Saturated highlights are measured against the upper quartile (an object
@@ -199,14 +352,47 @@ fn cap_grey_highlights(m: &mut Measurement, cap: f32) {
         // out twice as far as grey ones.
         let c = lin_to_oklab(m.mean(i));
         let s = smoothstep(0.04, 0.12, c[1].hypot(c[2]));
-        let reference = median + (part[k * 3 / 4] - median) * s;
+        let reference = if s > 0.0 {
+            let part = neighbours(&st.lum, i, &mut near);
+            median + (part[part.len() * 3 / 4] - median) * s
+        } else {
+            median
+        };
         let limit = (reference * cap * (1.0 + s)).max(reference + 0.01);
-        if lums[i] > limit {
-            let k = limit / lums[i];
+        if lum > limit {
+            let k = limit / lum;
             m.sum[i] = m.sum[i].map(|v| v * k);
         }
     }
 }
+
+/// What the spark pixels add to their bins (into `add`): weight `spark_gain x
+/// (spark_dark / (median + spark_dark))^2` per unit of spark weight, at most
+/// `spark_share` of the bin's resulting weight. In a lit neighbourhood that is
+/// next to nothing.
+fn spark_part(m: &Measurement, sparks: &Sparks, p: &Params, medians: &[f32], add: &mut Sparks) {
+    add.clear();
+    let share = p.spark_share.min(0.9);
+    let most = share / (1.0 - share);
+    for i in 0..BINS {
+        let sw = sparks.weight[i];
+        if sw <= 0.0 || m.weight[i] <= 0.0 || medians[i] < 0.0 {
+            continue;
+        }
+        let dark = p.spark_dark / (medians[i] + p.spark_dark);
+        let k = p.spark_gain * dark * dark;
+        let wsp = (k * sw).min(most * m.weight[i]);
+        let f = wsp / sw;
+        add.sum[i] = sparks.sum[i].map(|v| v * f);
+        add.weight[i] = wsp;
+    }
+}
+
+/// A spark's extra weight builds up over this time constant and fades over
+/// `SPARK_FALL_S`, so a glint that jumps around does not make the light jump
+/// with it, while a small light that stays shows.
+pub const SPARK_RISE_S: f32 = 0.5;
+pub const SPARK_FALL_S: f32 = 0.1;
 
 /// The band to capture under a picture box: its x-range, from its top edge,
 /// `depth` of its height (at least 8, at most `max_rows` rows).
@@ -284,11 +470,16 @@ pub struct Eye {
     pub changed_t: Vec<f64>,
     deep_wanted: bool,
     /// The deep part per bin (per top pixel), raw and smoothed in time.
-    deep_num: Vec<C3>,
-    deep_den: Vec<f32>,
-    deep_num_s: Vec<C3>,
-    deep_den_s: Vec<f32>,
+    deep: DeepPart,
+    deep_s: DeepPart,
     deep_t: Option<f64>,
+    /// Spark pixels of the top band plus the deep part, what they would add now
+    /// and what they add (smoothed in time).
+    sparks: Sparks,
+    spark_add: Sparks,
+    spark_add_s: Sparks,
+    spark_t: Option<f64>,
+    stats: Box<BinStats>,
 }
 
 /// Linear luminance at which the top counts as half lit (about sRGB 48).
@@ -318,11 +509,14 @@ impl Eye {
             cut_t: f64::NEG_INFINITY,
             changed_t: vec![f64::NEG_INFINITY; BINS],
             deep_wanted: false,
-            deep_num: vec![[0.0; 3]; BINS],
-            deep_den: vec![0.0; BINS],
-            deep_num_s: vec![[0.0; 3]; BINS],
-            deep_den_s: vec![0.0; BINS],
+            deep: DeepPart::default(),
+            deep_s: DeepPart::default(),
             deep_t: None,
+            sparks: Sparks::default(),
+            spark_add: Sparks::default(),
+            spark_add_s: Sparks::default(),
+            spark_t: None,
+            stats: Box::default(),
         }
     }
 
@@ -412,19 +606,18 @@ impl Eye {
             x0: band.0 as usize,
             screen_width: s.screen_width,
         };
-        accumulate_top(&inner, p, &self.weights, &mut self.m, &mut self.mass);
+        accumulate_top(
+            &inner,
+            p,
+            &self.weights,
+            &mut self.m,
+            &mut self.mass,
+            &mut self.sparks,
+        );
         self.update_fill(t);
         self.check_cut(t, p);
         if let (Some(deep), Some(plan)) = (deep, self.deep_plan(p, prof)) {
-            deep.merge(
-                &plan,
-                t,
-                &self.changed_t,
-                p,
-                &self.fill,
-                &mut self.deep_num,
-                &mut self.deep_den,
-            );
+            deep.merge(&plan, t, &self.changed_t, p, &self.fill, &mut self.deep);
             let sweep_s = if deep.whole {
                 0.0
             } else {
@@ -434,8 +627,17 @@ impl Eye {
         } else {
             self.deep_t = None;
         }
-        if p.highlight_cap > 0.0 {
-            cap_grey_highlights(&mut self.m, p.highlight_cap);
+        if finish_bins(
+            &mut self.m,
+            &self.sparks,
+            p,
+            &mut self.stats,
+            &mut self.spark_add,
+        ) {
+            self.smooth_sparks(t);
+            add_to(&mut self.m, &self.spark_add_s);
+        } else {
+            self.spark_t = None;
         }
         let now = signs(s, ox, oy, &inner, p.bar_threshold);
         match self.reference {
@@ -461,6 +663,33 @@ impl Eye {
 }
 
 impl Eye {
+    /// The sparks' share follows `spark_add` with `SPARK_RISE_S` / `SPARK_FALL_S`
+    /// (by weight; the colour moves with it). After a scene cut it starts over.
+    fn smooth_sparks(&mut self, t: f64) {
+        let dt = match self.spark_t {
+            Some(t0) if t > t0 && self.cut_t < t => (t - t0) as f32,
+            Some(_) if self.cut_t < t => 0.0,
+            _ => f32::INFINITY,
+        };
+        self.spark_t = Some(t);
+        let (want, s) = (&self.spark_add, &mut self.spark_add_s);
+        if s.weight.len() != BINS {
+            s.clear();
+        }
+        for b in 0..BINS {
+            let tau = if want.weight[b] >= s.weight[b] {
+                SPARK_RISE_S
+            } else {
+                SPARK_FALL_S
+            };
+            let a = 1.0 - (-dt / tau).exp();
+            for ch in 0..3 {
+                s.sum[b][ch] += a * (want.sum[b][ch] - s.sum[b][ch]);
+            }
+            s.weight[b] += a * (want.weight[b] - s.weight[b]);
+        }
+    }
+
     /// Adds the deep part, smoothed over half a sweep of the cells (`sweep_s`) so
     /// cells refreshed at different times do not make a moving thing wobble. A bin
     /// whose deep part was just dropped (sharp change) starts over at once.
@@ -471,26 +700,34 @@ impl Eye {
             None => 1.0,
         };
         self.deep_t = Some(t);
+        let (raw, s) = (&self.deep, &mut self.deep_s);
         for b in 0..BINS {
-            if self.deep_den[b] <= 0.0 {
-                self.deep_num_s[b] = [0.0; 3];
-                self.deep_den_s[b] = 0.0;
-            } else if self.deep_den_s[b] <= 0.0 {
-                self.deep_num_s[b] = self.deep_num[b];
-                self.deep_den_s[b] = self.deep_den[b];
+            if raw.den[b] <= 0.0 {
+                s.num[b] = [0.0; 3];
+                s.den[b] = 0.0;
+                s.spark_num[b] = [0.0; 3];
+                s.spark_den[b] = 0.0;
+            } else if s.den[b] <= 0.0 {
+                s.num[b] = raw.num[b];
+                s.den[b] = raw.den[b];
+                s.spark_num[b] = raw.spark_num[b];
+                s.spark_den[b] = raw.spark_den[b];
             } else {
                 for ch in 0..3 {
-                    self.deep_num_s[b][ch] +=
-                        alpha * (self.deep_num[b][ch] - self.deep_num_s[b][ch]);
+                    s.num[b][ch] += alpha * (raw.num[b][ch] - s.num[b][ch]);
+                    s.spark_num[b][ch] += alpha * (raw.spark_num[b][ch] - s.spark_num[b][ch]);
                 }
-                self.deep_den_s[b] += alpha * (self.deep_den[b] - self.deep_den_s[b]);
+                s.den[b] += alpha * (raw.den[b] - s.den[b]);
+                s.spark_den[b] += alpha * (raw.spark_den[b] - s.spark_den[b]);
             }
             let m = self.mass[b];
             if m > 0.0 && self.m.weight[b] > 0.0 {
                 for ch in 0..3 {
-                    self.m.sum[b][ch] += self.deep_num_s[b][ch] * m;
+                    self.m.sum[b][ch] += s.num[b][ch] * m;
+                    self.sparks.sum[b][ch] += s.spark_num[b][ch] * m;
                 }
-                self.m.weight[b] += self.deep_den_s[b] * m;
+                self.m.weight[b] += s.den[b] * m;
+                self.sparks.weight[b] += s.spark_den[b] * m;
             }
         }
     }
@@ -603,6 +840,7 @@ fn signs(s: &Strip, ox: usize, oy: usize, inner: &Strip, threshold: u8) -> Signs
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deep::Plan;
 
     fn strip_of(width: usize, height: usize, f: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
         let mut v = Vec::with_capacity(width * height * 4);
@@ -655,6 +893,174 @@ mod tests {
         let text = luminance(m.mean(200));
         let around = luminance(m.mean(190));
         assert!(text < 4.0 * around + 0.011, "{text} vs {around}");
+    }
+
+    fn measure(
+        w: usize,
+        h: usize,
+        p: &Params,
+        light: impl Fn(usize, usize) -> [u8; 3],
+    ) -> Measurement {
+        let data = strip_of(w, h, light);
+        let s = Strip {
+            data: &data,
+            stride: w * 4,
+            width: w,
+            height: h,
+            x0: 0,
+            screen_width: w,
+        };
+        let mut m = Measurement::default();
+        accumulate(
+            &s,
+            p,
+            &Weights::new(p.chroma_weight, p.bright_weight),
+            &mut m,
+        );
+        m
+    }
+
+    #[test]
+    fn a_small_coloured_light_in_the_dark_counts_and_a_grey_one_gains_nothing() {
+        let (w, h) = (2560, 40);
+        let on = Params::default();
+        let off = Params {
+            spark_gain: 0.0,
+            ..Params::default()
+        };
+        // An 8 x 8 px orange lamp in bin 100 on near-black.
+        let scene = |col: [u8; 3], bg: u8| {
+            move |x: usize, y: usize| {
+                if (1000..1008).contains(&x) && (10..18).contains(&y) {
+                    col
+                } else {
+                    [bg, bg, bg + 1]
+                }
+            }
+        };
+        let lamp = [255, 150, 40];
+        let (a, b) = (
+            measure(w, h, &off, scene(lamp, 6)).mean(100),
+            measure(w, h, &on, scene(lamp, 6)).mean(100),
+        );
+        assert!(luminance(b) > 3.0 * luminance(a), "{a:?} -> {b:?}");
+        let c = lin_to_oklab(b);
+        assert!(c[1].hypot(c[2]) > 0.08, "orange, not grey: {c:?}");
+        // At most `spark_share` of the bin: the background still counts.
+        let only = crate::color::srgb_to_linear(150.0 / 255.0);
+        assert!(b[1] < 0.5 * only, "{b:?}");
+        // A white light of the same size: exactly as without sparks.
+        let (a, b) = (
+            measure(w, h, &off, scene([235, 235, 235], 6)),
+            measure(w, h, &on, scene([235, 235, 235], 6)),
+        );
+        assert_eq!((a.sum, a.weight), (b.sum, b.weight));
+        // In a lit neighbourhood the lamp gains next to nothing.
+        let (a, b) = (
+            measure(w, h, &off, scene(lamp, 120)).mean(100),
+            measure(w, h, &on, scene(lamp, 120)).mean(100),
+        );
+        assert!(luminance(b) < 1.02 * luminance(a), "{a:?} -> {b:?}");
+        // Black stays black.
+        let black = measure(w, h, &on, |_, _| [0, 0, 0]);
+        assert!(black.sum.iter().flatten().all(|v| *v == 0.0));
+    }
+
+    /// One capture as the client takes it (`deep_live`), of a `w` x `h` screen
+    /// that is all picture.
+    fn live_capture(
+        w: u32,
+        h: u32,
+        p: &Params,
+        px: impl Fn(usize, usize) -> [u8; 3],
+    ) -> Measurement {
+        let data = strip_of(w as usize, h as usize, px);
+        let prof = Profile::default();
+        let mut eye = Eye::new(w, h);
+        eye.set_picture(PicBox::full(w, h));
+        let mut deep = Deep::new();
+        let (band, area) = eye.band(p, &prof);
+        let stride = w as usize * 4;
+        let at = |x: u32, y: u32| &data[y as usize * stride + x as usize * 4..];
+        if let Some(plan) = eye.deep_plan(p, &prof) {
+            let cells: Vec<Strip> = deep
+                .all_areas(plan)
+                .into_iter()
+                .map(|(x, y, cw, ch)| Strip {
+                    data: at(x, y),
+                    stride,
+                    width: cw as usize,
+                    height: ch as usize,
+                    x0: x as usize,
+                    screen_width: w as usize,
+                })
+                .collect();
+            deep.update(&cells, 0.0, p);
+        }
+        let s = Strip {
+            data: at(area.0, area.1),
+            stride,
+            width: area.2 as usize,
+            height: area.3 as usize,
+            x0: area.0 as usize,
+            screen_width: w as usize,
+        };
+        eye.measure(&s, area, band, 0.0, p, &prof, Some(&deep))
+            .clone()
+    }
+
+    #[test]
+    fn subtitles_at_92_to_97_percent_change_nothing() {
+        let (w, h) = (1280u32, 720u32);
+        let p = Params::default();
+        let film = |x: usize, y: usize| [(20 + x % 40) as u8, 30, (40 + y % 50) as u8];
+        let plain = live_capture(w, h, &p, film);
+        let with_text = live_capture(w, h, &p, |x, y| {
+            let v = y as f32 / h as f32;
+            if (0.92..0.97).contains(&v) && (400..880).contains(&x) && x % 3 != 0 {
+                [250, 250, 250]
+            } else {
+                film(x, y)
+            }
+        });
+        assert_eq!(plain.sum, with_text.sum);
+        assert_eq!(plain.weight, with_text.weight);
+        // The deepest row read is above them, even for subtitles from 85 %.
+        let plan = Plan::new(PicBox::full(w, h), &p).unwrap();
+        assert!(plan.y1 as f32 <= 0.85 * h as f32, "{plan:?}");
+    }
+
+    #[test]
+    fn a_small_light_alone_in_a_black_scene_opens_the_dark_gate() {
+        use crate::render::Renderer;
+        let (w, h) = (1280u32, 360u32);
+        let lit = |p: &Params| {
+            let m = live_capture(w, h, p, |x, y| {
+                if (500..506).contains(&x) && (140..146).contains(&y) {
+                    [210, 40, 25]
+                } else {
+                    [0, 0, 0]
+                }
+            });
+            let mut r = Renderer::new(p.clone(), Profile::default(), 40, false);
+            for k in 0..120 {
+                let t = f64::from(k) / 30.0;
+                let mut m = m.clone();
+                m.t = t;
+                r.observe_measurement(&m);
+                r.render(t, if k == 0 { 0.0 } else { 1.0 / 30.0 });
+            }
+            r.dark.env
+        };
+        assert_eq!(
+            lit(&Params {
+                spark_gain: 0.0,
+                ..Params::default()
+            }),
+            0.0,
+            "without sparks the red light is lost in the black"
+        );
+        assert_eq!(lit(&Params::default()), 1.0);
     }
 
     #[test]

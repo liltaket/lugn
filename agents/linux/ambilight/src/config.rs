@@ -62,6 +62,19 @@ pub struct Params {
     /// Grey bins brighter than this many times their neighbourhood's median
     /// luminance are clipped to it (text, subtitles); 0 = off.
     pub highlight_cap: f32,
+    /// Small coloured lights in dark surroundings ("sparks"): extra weight of
+    /// bright, saturated pixels where the neighbourhood is dark (0 = off).
+    pub spark_gain: f32,
+    /// Most share of a bin's weight the sparks may take (0..0.9).
+    pub spark_share: f32,
+    /// Linear luminance at which the neighbourhood counts as half dark for sparks
+    /// (the spark weight falls with the square of it).
+    pub spark_dark: f32,
+    /// Extra chroma for pale, light colours (pastel, haze), never for grey (0 = off).
+    pub vibrance: f32,
+    /// Dims light pale colours so a pale sky does not turn into white wall light
+    /// (0 = off).
+    pub pastel_dim: f32,
     /// Saturation boost (Oklab chroma factor; near-grey colours are left alone).
     pub sat: f32,
     /// Local contrast between neighbouring LEDs (lightness).
@@ -129,16 +142,21 @@ impl Default for Params {
     fn default() -> Self {
         let mut p = Params {
             preset: String::new(),
-            depth: 0.55,
+            depth: 0.82,
             max_rows: 192,
             lower_weight: 1.0,
-            deep_slices: 3,
+            deep_slices: 4,
             slice_rows: 48,
             deep_hz: 10.0,
             deep_live: true,
             chroma_weight: 4.0,
             bright_weight: 2.0,
             highlight_cap: 4.0,
+            spark_gain: 40.0,
+            spark_share: 0.2,
+            spark_dark: 0.01,
+            vibrance: 0.6,
+            pastel_dim: 0.35,
             sat: 1.2,
             contrast: 0.2,
             spread: 1.0,
@@ -256,6 +274,11 @@ impl Params {
             "chroma_weight" => self.chroma_weight = ranged(0.0, 20.0)?,
             "bright_weight" => self.bright_weight = ranged(0.0, 20.0)?,
             "highlight_cap" => self.highlight_cap = ranged(0.0, 100.0)?,
+            "spark_gain" => self.spark_gain = ranged(0.0, 400.0)?,
+            "spark_share" => self.spark_share = ranged(0.0, 0.9)?,
+            "spark_dark" => self.spark_dark = ranged(0.0, 1.0)?,
+            "vibrance" => self.vibrance = ranged(0.0, 3.0)?,
+            "pastel_dim" => self.pastel_dim = ranged(0.0, 1.0)?,
             "sat" => self.sat = ranged(0.0, 3.0)?,
             "contrast" => self.contrast = ranged(0.0, 2.0)?,
             "spread" => self.spread = ranged(0.0, 1.0)?,
@@ -336,6 +359,9 @@ impl Params {
             "lower_weight": r4(self.lower_weight), "deep_slices": self.deep_slices,
             "slice_rows": self.slice_rows, "deep_hz": r4(self.deep_hz),
             "deep_live": u8::from(self.deep_live),
+            "spark_gain": r4(self.spark_gain), "spark_share": r4(self.spark_share),
+            "spark_dark": r4(self.spark_dark), "vibrance": r4(self.vibrance),
+            "pastel_dim": r4(self.pastel_dim),
         });
         if let (Some(o), Value::Object(d)) = (v.as_object_mut(), deep) {
             o.extend(d);
@@ -621,6 +647,12 @@ mod tests {
         // Old keys are accepted.
         assert!(p.merge_json(&json!({"zones": 16, "row_decay": 4})).is_ok());
         assert!(p.merge_json(&json!({"nope": 1})).is_err());
+        // The colour features each turn off with 0.
+        p.merge_json(&json!({"spark_gain": 0, "spark_share": 0, "spark_dark": 0,
+            "vibrance": 0, "pastel_dim": 0}))
+            .unwrap();
+        assert_eq!((p.spark_gain, p.vibrance, p.pastel_dim), (0.0, 0.0, 0.0));
+        assert!(p.merge_json(&json!({"spark_share": 0.95})).is_err());
         assert!(p.apply_preset("disco").is_err());
         let round = {
             let mut q = Params::default();

@@ -129,6 +129,33 @@ python3 -B -m unittest discover -s web -v     # discovery, auto mode, per-preset
 The Python tests need neither the bar nor Lugn (discovery runs against a responder on
 127.0.0.1).
 
+### Replaying real frames
+
+`examples/replay.rs` runs the real analysis and render path (one grab with the deep
+rows, as the client takes it) on raw frames and prints the LED colours, one JSON line
+per frame, so two builds can be compared on the same pictures:
+
+```sh
+cargo run --release --example replay -- --size 3657x1029 --box 599,0,3057,1029 \
+    --profile profile.json [--set key=value ...] [--sequence] frames/*.bgrx
+```
+
+A frame is `width x height` BGRX pixels without a header (what KWin hands the client).
+Without `--sequence` every frame is shown in steady state (time filter off, dark fade
+settled); with it the frames are one clip at 30 captures/s through the preset's
+filter. No frames are kept in this repository.
+
+On 111 stills of a 2.39:1 film (3657 x 1029 logical screen, the calibrated profile with
+`local_boost` 1.7) this version against the previous one: bar-mean Oklab chroma
+median 0.077 -> 0.096, hue of the bar mean against the picture's mean median 10 -> 8
+degrees, pale bright frames (24) showing near-white light 2 -> 0, mean wall luminance
+0.18 -> 0.16; the boost turned 873 of 4297 lit LEDs by more than 15 degrees of hue, now
+none. A 40 px orange lamp pasted into frames dimmed to a tenth changes the brightest
+LED by 22 -> 69 wire steps at 10 % of the height and 0 -> 49 at 70 %; a white one of
+the same size by 4 wire steps as before (now also at 70 %). A light drifting 1 px per frame through the
+filter moves an LED by at most 0.006 deltaE per output frame. Analysis per capture
+0.48 -> 0.85 ms (the longer reach about 0.2 ms, sparks about 0.15 ms).
+
 ## Why the first prototype blinked
 
 `ambisim` replays the prototype's loop exactly (`src/legacy.rs`, as the web UI ran it:
@@ -237,7 +264,7 @@ deep thread (own D-Bus connection)                           | -> flip -> packet
   (at start, with `--box full`, if a probe grab fails, and after `static_s` without any
   candidate).
 - **Band and bins** (`src/analyse.rs`): the top band is the box's width, from its top
-  edge, `depth` (0.55) of its height deep but at most `max_rows` (192) rows; 48 rows of
+  edge, `depth` (0.82) of its height deep but at most `max_rows` (192) rows; 48 rows of
   it are read, every 2nd column (`fast`: 4th). Rows weigh `exp(-y / (0.4 x band))`. The
   screen width is cut into 256 fixed bins (screen coordinates). Each pixel weighs
   `1 + bright_weight x max/255 + chroma_weight x (max-min)/255` (2 and 4), so saturated and
@@ -245,15 +272,27 @@ deep thread (own D-Bus connection)                           | -> flip -> packet
   the median of its +-12-bin neighbourhood is clipped (text, subtitles); a saturated one
   is compared with the upper quartile and allowed twice as far, so a fire wider than a
   third of that neighbourhood is never clipped.
+- **Sparks** (`src/analyse.rs`): small coloured lights in a dark scene (a lamp, a lit
+  window, eyes) would otherwise drown in the black around them. Each pixel also gets a
+  spark weight `(max/255)^2 x smoothstep(24, 96, max-min)`, exactly 0 for grey and white
+  pixels; these are summed per bin, in the top band and the deep cells alike. After
+  the highlight cap they are added to their bin with `spark_gain` (40) x
+  `(spark_dark / (median + spark_dark))^2` per unit of spark weight (`spark_dark` 0.01,
+  the median luminance of +-12 bins), at most `spark_share` (0.2) of the bin's weight.
+  In a lit neighbourhood that is next to nothing. The added weight builds up over
+  0.5 s and fades over 0.1 s, so glints jumping around do not make the light jump while
+  a light that stays shows. A red light of 16 x 16 px alone on a black screen now
+  keeps the bar on (before it stayed dark).
 - **Further down** (`src/deep.rs`): by default (`deep_live`) these rows are read in the
   same grab as the top band, so something moving there is as quick as at the top. With
   `--set deep_live=0` they are read in slices instead, which costs less but lags by
   most of a second; the rest of this point describes that. From the end of the top band to `depth` of the
-  picture (192 to 792 on a 1440-high picture) the picture is cut into contiguous cells,
-  `deep_slices` (3) per round x as many phases as it takes to keep a cell at most
-  `slice_rows` (48) high - 15 cells of 40 rows there. A thread of its own grabs one
-  round at `deep_hz` (10/s): 3 cells spread over the whole range (one KWin call each);
-  the next round the cells one further down, so after 5 rounds (0.5 s) every row has
+  picture (192 to 1181 on a 1440-high picture; subtitles sit from about 85 % down, so
+  they are never read) the picture is cut into contiguous cells,
+  `deep_slices` (4) per round x as many phases as it takes to keep a cell at most
+  `slice_rows` (48) high - 24 cells of 41 rows there. A thread of its own grabs one
+  round at `deep_hz` (10/s): 4 cells spread over the whole range (one KWin call each);
+  the next round the cells one further down, so after 6 rounds (0.6 s) every row has
   been read and nothing falls between slices. Each cell keeps per bin its weighted
   colour and pixel weight per pixel. They are added to the top band's bins with a
   weight that falls with depth (1 under the top band to 0.4 at the bottom; all cells
@@ -293,7 +332,13 @@ deep thread (own D-Bus connection)                           | -> flip -> packet
   50 ms. Black frames keep being sent, so the stream never times out while running.
 - **Grade**: shadow cut-off (a quarter of `profile.black_level`, soft knee), local contrast
   between neighbouring LEDs (`contrast`), saturation (`sat` x `profile.saturation`, only
-  where there is colour, so grey stays grey), in Oklab, then back to linear light.
+  where there is colour, so grey stays grey), in Oklab. Pale, light colours (haze, a
+  pastel sky: Oklab chroma under about 0.14, lightness over 0.45) get up to
+  `1 + vibrance` (0.6) times the chroma and lose some light above lightness 0.55
+  (`pastel_dim` 0.35), so the wall shows the tint instead of turning into a white lamp;
+  colours under chroma 0.008 (white, grey) are left exactly as they are. Back to
+  linear light, a colour outside the LEDs' range loses chroma at its own hue instead of
+  having a channel cut off. Then `profile.local_boost` (see Calibration).
 - **Wall solver** (`src/wall.rs`, `--quality full`): each LED lights a Gaussian patch of
   wall, sigma `psf_width` LED pitches (0-6), at the LEDs' physical positions, so the gap
   is modelled and nothing is smoothed across it. LED values solve
@@ -336,9 +381,9 @@ native firmware is per LED.
 | `--profile FILE` / `--no-profile`                     | `~/.config/lugn-ambilight/profile.json` | calibration                                                                                                                                                                                                 |
 | `--source screen\|pattern:NAME\|sim:SCENE`            | screen                                  | synthetic picture instead of KWin                                                                                                                                                                           |
 | `--box auto\|full`                                    | auto                                    | picture detection, or always the whole screen (calibration patches)                                                                                                                                         |
-| `--depth` / `--max-rows`                              | 0.55 / 192                              | how far down the picture is read (fraction of its height) / most rows of the top band                                                                                                                       |
+| `--depth` / `--max-rows`                              | 0.82 / 192                              | how far down the picture is read (fraction of its height) / most rows of the top band                                                                                                                       |
 | `--lower-weight`                                      | 1                                       | how much the picture below the top band counts (0 = top band only, up to 3)                                                                                                                                 |
-| `--deep-slices` / `--slice-rows` / `--deep-hz`        | 3 / 48 / 10                             | KWin calls per deep round / most rows per cell / rounds per second (0 = off)                                                                                                                                |
+| `--deep-slices` / `--slice-rows` / `--deep-hz`        | 4 / 48 / 10                             | KWin calls per deep round / most rows per cell / rounds per second (0 = off)                                                                                                                                |
 | `--probe-hz`                                          | 1                                       | probes per second while the box is decided or the band sees a change (0 = no detection)                                                                                                                     |
 | `--probe-slow-s`                                      | 8                                       | seconds between probes while the picture holds still                                                                                                                                                        |
 | `--screen-width` / `--screen-height`                  | xrandr                                  | logical size of the primary output                                                                                                                                                                          |
@@ -405,8 +450,11 @@ is rejected and the previous profile stays in use.
 `gain` (0-4), `saturation` multiplies the preset (0-3), `chroma_boost` (0-2),
 `psf_width` wall spread in LED pitches (0 = no wall model; larger values from old
 profiles are clamped to 6), `local_boost` (1-3) pushes each LED away from the bar's
-mean colour so left and right stay apart after the wall has mixed them (each channel
-stays within half to double its own value; 1 = off), `balance` (-0.5 to 0.5) dims
+mean colour so left and right stay apart after the wall has mixed them, in Oklab and
+only along the LED's own hue: its lightness moves (within half to double its light),
+its chroma grows at most `sqrt(local_boost)` times and its saturation never drops, so
+no LED turns white or towards another hue; then the whole bar is scaled back to its
+mean luminance (1 = off), `balance` (-0.5 to 0.5) dims
 towards the left end when positive and the right end when negative, for a wall that
 reflects one side less, `flip` = the wire order is right to left (true for this bar),
 geometry in mm (see Pipeline; the gap is a starting guess - check it with `marker`),
@@ -489,6 +537,9 @@ logical screen reached the wall about 0.2 s after the screen (0.74 s sliced), fo
 runs them one after the other), `deep ... ms` the time of one round's 3 calls. If it
 costs too much: `--deep-hz 5` (0.5 s per sweep of a 1440-high picture becomes 1 s),
 `--deep-slices 2`, or `--lower-weight 0` (top band only, as before).
+
+With `depth` 0.82 the live grab is about 50 % taller than with the earlier 0.55 (on a
+1440-high picture 1181 rows instead of 792); its cost was not measured live yet.
 
 Each grab reads into a buffer of the right size reused across captures, through a
 1 MiB pipe (fewer copies and wake-ups). Analysis, filter and render allocate nothing
