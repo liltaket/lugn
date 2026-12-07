@@ -55,23 +55,29 @@ async function setup() {
     engine.dispose();
   });
   // node:http, which leaves the body as it came over the wire.
-  return (path: string, acceptEncoding?: string) =>
-    new Promise<{ headers: IncomingHttpHeaders; body: Buffer }>(
+  return (
+    path: string,
+    acceptEncoding?: string,
+    extra: Record<string, string> = {},
+  ) =>
+    new Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }>(
       (resolve, reject) => {
         request(
           {
             host: '127.0.0.1',
             port,
             path: `/k/${token}${path}`,
-            headers: acceptEncoding
-              ? { 'accept-encoding': acceptEncoding }
-              : {},
+            headers: {
+              ...(acceptEncoding ? { 'accept-encoding': acceptEncoding } : {}),
+              ...extra,
+            },
           },
           (response) => {
             const chunks: Buffer[] = [];
             response.on('data', (chunk: Buffer) => chunks.push(chunk));
             response.on('end', () =>
               resolve({
+                status: response.statusCode ?? 0,
                 headers: response.headers,
                 body: Buffer.concat(chunks),
               }),
@@ -99,7 +105,7 @@ describe('Hub page files', () => {
       );
       for (const response of [plain, packed]) {
         expect(response.headers.vary).toBe('accept-encoding');
-        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.headers['cache-control']).toBe('no-cache');
       }
     }
     expect((await get('/display.css')).body.toString()).toBe(
@@ -122,6 +128,37 @@ describe('Hub page files', () => {
     expect((await unpacked()).equals(original)).toBe(true);
   });
 
+  it('are revalidated on reload and not resent while unchanged', async () => {
+    const get = await setup();
+    const url = new URL('../src/ui/hub-history.js', import.meta.url);
+    for (const encoding of [undefined, 'gzip']) {
+      const first = await get('/hub-history.js', encoding);
+      const tag = first.headers.etag!;
+      expect(tag).toMatch(/^"[\w-]+"$/);
+      const again = await get('/hub-history.js', encoding, {
+        'if-none-match': tag,
+      });
+      expect(again.status).toBe(304);
+      expect(again.body.byteLength).toBe(0);
+      expect(again.headers.etag).toBe(tag);
+      // A UI-only update under a running server is sent in full.
+      reads.override = {
+        url: url.pathname,
+        body: Buffer.from('// changed\n'),
+      };
+      const changed = await get('/hub-history.js', encoding, {
+        'if-none-match': tag,
+      });
+      reads.override = undefined;
+      expect(changed.status).toBe(200);
+      expect(changed.headers.etag).not.toBe(tag);
+    }
+    // The compressed and plain bodies are different representations.
+    expect((await get('/hub-history.js', 'gzip')).headers.etag).not.toBe(
+      (await get('/hub-history.js')).headers.etag,
+    );
+  });
+
   it('stay plain when gzip is refused or not offered', async () => {
     const get = await setup();
     for (const encoding of ['br', 'gzip;q=0', 'gzip; q=0.0, deflate'])
@@ -135,10 +172,21 @@ describe('Hub page files', () => {
     ).toBe('gzip');
   });
 
-  it('leave state responses uncompressed', async () => {
+  it('compress the state reply only for a client that accepts gzip', async () => {
     const get = await setup();
-    const state = await get('/display-api/state', 'gzip');
-    expect(state.headers['content-encoding']).toBeUndefined();
-    expect(JSON.parse(state.body.toString())).toHaveProperty('state');
+    const packed = await get('/display-api/state', 'gzip');
+    expect(packed.headers['content-encoding']).toBe('gzip');
+    expect(packed.headers.vary).toBe('accept-encoding');
+    expect(Number(packed.headers['content-length'])).toBe(
+      packed.body.byteLength,
+    );
+    const state = JSON.parse(gunzipSync(packed.body).toString()) as object;
+    expect(state).toHaveProperty('state');
+    expect(packed.body.byteLength).toBeLessThan(
+      JSON.stringify(state).length / 2,
+    );
+    const plain = await get('/display-api/state');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(JSON.parse(plain.body.toString())).toHaveProperty('state');
   });
 });

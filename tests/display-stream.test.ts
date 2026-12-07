@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { request, type IncomingMessage } from 'node:http';
+import { createGunzip } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MusicPlaybackPolicySnapshot } from '../src/application/music-automation.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
@@ -126,10 +128,10 @@ async function setup(streaming = true, music = false, computerAudio = false) {
 
 describe('secret-path Hub state stream', () => {
   /** A Hub that has stopped reading, with Lugn still having news for it. */
-  async function slowHub() {
+  async function slowHub(headers: Record<string, string> = {}) {
     const { base, engine } = await setup(true, true);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const get = request(`${base}/events`, resolve);
+      const get = request(`${base}/events`, { headers }, resolve);
       get.on('error', reject);
       get.end();
     });
@@ -201,6 +203,47 @@ describe('secret-path Hub state stream', () => {
       log.mockRestore();
     }
   });
+
+  it('closes a compressed stream that takes nothing for too long', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { response, publish } = await slowHub({
+        'accept-encoding': 'gzip',
+      });
+      expect(response.headers['content-encoding']).toBe('gzip');
+      // Random text does not compress, so it fills the socket buffers too.
+      await publish(randomBytes(6_000_000).toString('base64'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining('display stream closed hub=bed by=stalled'),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('holds news back from a slow Hub on a compressed stream and then sends the latest', async () => {
+    const { response, publish } = await slowHub({ 'accept-encoding': 'gzip' });
+    // Repeats lie beyond the deflate window, so each message stays as large.
+    const noise = randomBytes(150_000).toString('base64');
+    for (let i = 0; i < 40; i += 1) await publish(`${i}-${noise}`);
+    let received = '';
+    await new Promise<void>((resolve, reject) => {
+      const unpacked = response.pipe(createGunzip());
+      unpacked.setEncoding('utf8');
+      unpacked.on('data', (chunk: string) => {
+        received += chunk;
+        if (received.includes('"39-') && received.endsWith('\n\n')) resolve();
+      });
+      response.on('close', () => reject(new Error('Stream was closed')));
+    });
+    expect(response.destroyed).toBe(false);
+    expect(received.match(/^data: /gm)!.length).toBeLessThan(40);
+  }, 20_000);
 
   it('closes a stream that takes nothing for too long, and says why', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -562,6 +605,110 @@ describe('secret-path Hub state stream', () => {
     const fallback = await setup(false);
     expect((await fetch(`${fallback.base}/events`)).status).toBe(503);
     expect((await fetch(`${fallback.base}/state`)).status).toBe(200);
+  });
+});
+
+describe('compressed Hub state stream', () => {
+  /** node:http leaves the body as it came over the wire. */
+  async function raw(base: string, headers: Record<string, string>) {
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const get = request(`${base}/events`, { headers }, resolve);
+      get.on('error', reject);
+      get.end();
+    });
+    cleanups.push(async () => {
+      response.destroy();
+    });
+    return response;
+  }
+
+  /** Reads whole events as the bytes arrive, decoding them on the way. */
+  function events(response: IncomingMessage, packed: boolean) {
+    const chunks: Buffer[] = [];
+    response.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const decoded = packed ? response.pipe(createGunzip()) : response;
+    const text = new TextDecoder();
+    let buffer = '';
+    const waiting: Array<() => void> = [];
+    decoded.on('data', (chunk: Buffer) => {
+      buffer += text.decode(chunk, { stream: true });
+      for (const wake of waiting.splice(0)) wake();
+    });
+    return {
+      /** The raw bytes so far. */
+      wire: () => Buffer.concat(chunks),
+      next: async () => {
+        while (!buffer.includes('\n\n'))
+          await new Promise<void>((resolve) => waiting.push(resolve));
+        const end = buffer.indexOf('\n\n');
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return JSON.parse(
+          frame
+            .split('\n')
+            .find((line) => line.startsWith('data: '))!
+            .slice(6),
+        ) as { heartbeat?: boolean; state: { revision: number } } & Record<
+          string,
+          unknown
+        >;
+      },
+    };
+  }
+
+  it('flushes every event and heartbeat so each decodes before the next is written', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { base, engine } = await setup();
+      const response = await raw(base, { 'accept-encoding': 'gzip, deflate' });
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(response.headers['content-type']).toContain('text/event-stream');
+      const stream = events(response, true);
+      // Nothing else is published, so the first event decodes on its own.
+      const first = await stream.next();
+      expect(first.state.revision).toBe(engine.state.revision);
+      // A sync flush ends every message on the wire.
+      expect(stream.wire().subarray(-4)).toEqual(
+        Buffer.from([0x00, 0x00, 0xff, 0xff]),
+      );
+      const firstBytes = stream.wire().byteLength;
+      await engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'occupied',
+        personCount: 2,
+      });
+      const update = await stream.next();
+      expect(
+        (update.state as unknown as { presence: { personCount: number } })
+          .presence.personCount,
+      ).toBe(2);
+      // The second snapshot reuses the first as its dictionary.
+      expect(stream.wire().byteLength - firstBytes).toBeLessThan(
+        firstBytes / 4,
+      );
+      vi.advanceTimersByTime(5_000);
+      const beat = await stream.next();
+      expect(beat.heartbeat).toBe(true);
+      expect(stream.wire().subarray(-4)).toEqual(
+        Buffer.from([0x00, 0x00, 0xff, 0xff]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays plain for a client that does not ask for gzip', async () => {
+    const { base, engine } = await setup();
+    for (const headers of [{}, { 'accept-encoding': 'gzip;q=0, br' }]) {
+      const response = await raw(base, headers);
+      expect(response.headers['content-encoding']).toBeUndefined();
+      const stream = events(response, false);
+      expect((await stream.next()).state.revision).toBe(engine.state.revision);
+      expect(stream.wire().toString().startsWith('id: ')).toBe(true);
+      response.destroy();
+      // The server lets go of the stream once the client has gone.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   });
 });
 

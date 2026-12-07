@@ -35,8 +35,17 @@ or who set each property. Of the music commands it keeps those pending, the
 latest request to each player and any read-back newer than the player's last
 observation, and of each player's decisions the latest eight. A page that needs
 more must widen `src/runtime/display-state.ts`. Page files are sent
-gzip-compressed to a client that accepts it, still read from disk on every
-request and never cached.
+gzip-compressed to a client that accepts it and are still read from disk on
+every request. They carry a content hash as `ETag` with `Cache-Control:
+no-cache`, so a reload asks for every file again but an unchanged file comes
+back as `304 Not Modified` instead of in full.
+
+To a client that accepts gzip the stream and the state reply are sent
+compressed too; others get them as plain text. The stream keeps one deflate
+context for the whole connection and flushes after every message and
+heartbeat, so each one decodes as it arrives and a snapshot that differs
+little from the one before costs a few hundred bytes instead of the whole
+snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
