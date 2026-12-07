@@ -476,6 +476,31 @@ describe('dynamic lighting controller', () => {
   });
 
   describe('adaptive scene', () => {
+    it('does not let a slow instant lamp delay the others', async () => {
+      const f = await fixture({ glide: { instant: ['lighting.desk'] } });
+      f.computer('desktop');
+      await f.engine.activateScene('scene.adaptive', user);
+      for (let i = 0; i < 20; i++) await f.advance(500);
+      const dispatch = f.adapter.dispatch.bind(f.adapter);
+      vi.spyOn(f.adapter, 'dispatch').mockImplementation((command) => {
+        f.adapter.feedbackDelayMs =
+          command.target === 'lighting.desk' ? 8_000 : 0;
+        return dispatch(command);
+      });
+      const sent = f.adapter.dispatched.length;
+      f.computer('video', { fullscreen: true });
+      // Settle, then a fade's worth of time, all before the desk lamp answers.
+      for (let i = 0; i < 22; i++) await f.advance(500);
+      expect(
+        new Set(f.adapter.dispatched.slice(sent).map((c) => c.target)),
+      ).toEqual(new Set(targets));
+      expect(f.desired('lighting.ceiling').power).toBe(false);
+      // A newer look reaches the slow lamp once it has answered.
+      f.computer('desktop');
+      for (let i = 0; i < 30; i++) await f.advance(500);
+      expect(f.desired('lighting.desk').power).toBe(true);
+    });
+
     it('goes into a film on its own settle time, with instant lamps off first', async () => {
       const f = await fixture({
         cinemaSettleMs: 1500,

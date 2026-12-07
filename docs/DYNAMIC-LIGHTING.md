@@ -77,7 +77,7 @@ Optional tuning (defaults shown):
 | `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                                         |
 | `cinemaSettleMs`      | settle   | Shorter or longer `settleMs` for going into a film or game only.                                                |
 | `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                            |
-| `cinemaLevels`        | `{}`     | Own film and game brightness per lamp (1–30 %), e.g. `{"lighting.table": 2}`.                                   |
+| `cinemaLevels`        | `{}`     | Own brightness (1–30 %) for a lamp that is on in a film or game, e.g. `{"lighting.table": 2}`.                  |
 | `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                                  |
 | `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                              |
 | `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                               |
@@ -295,7 +295,8 @@ protocols changed.
 `"glide": { "enabled": false }` returns to setting the final look at once.
 `"glide": { "instant": ["lighting.desk"] }` does so for the listed lamps only,
 for a bulb that answers too slowly to follow a fade. They are commanded before
-the other lamps, spaced by `stepMs`.
+the other lamps, which do not wait for them to answer. Two commands to such a
+lamp are at least `stepMs` apart instead of `minChangeIntervalMs`.
 
 ## Game covers in Dynamisk
 
@@ -338,7 +339,8 @@ the cover colours at the desk level.
   lamps back, until a scene is selected again.
   Selecting Musik or Dynamisk again starts them afresh.
 - Choosing any other scene stops the mode at once.
-- Commands to one lamp are spaced by `minChangeIntervalMs`, and white
+- Commands to one lamp are spaced by `minChangeIntervalMs` (fade steps and
+  `glide.instant` lamps by `stepMs`), and white
   temperatures are sent per lamp so one lamp's white never retunes the others.
 - Each change of decision is logged once as
   `[lugn] dynamic lighting (adaptive): cinema — fullscreen_media`.

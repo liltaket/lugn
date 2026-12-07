@@ -133,6 +133,8 @@ export class DynamicLightingController {
   private readonly finishing = new Set<string>();
   /** The situation just changed because a person plainly began something else. */
   private urgent = false;
+  /** Instant lamps with a command still on its way. */
+  private readonly instantInFlight = new Set<string>();
   /** Lamps that may still hold a value this controller put there. */
   private readonly driven = new Set<string>();
   private wake: TimerHandle | undefined;
@@ -455,7 +457,7 @@ export class DynamicLightingController {
     }
 
     const instant = new Set(config.glide.instant);
-    // Instant lamps first: they must not wait for the other lamps' commands.
+    // Instant lamps go first so they do not wait for the other lamps.
     const ordered = [...entries].sort(
       ([a], [b]) => Number(instant.has(b)) - Number(instant.has(a)),
     );
@@ -521,20 +523,16 @@ export class DynamicLightingController {
         this.armWake(stepMs - since);
         continue;
       }
+      if (instant.has(target)) {
+        // At most one command per lamp; its completion asks again.
+        if (this.instantInFlight.has(target)) continue;
+        this.lastSentAt.set(target, now);
+        this.sendInstant(target, wanted, plan.reason);
+        continue;
+      }
       this.lastSentAt.set(target, now);
       try {
-        // Target scope: one lamp's white must not retune the rest of the scene.
-        await engine.setLighting(
-          target,
-          wanted,
-          {
-            actor,
-            source: 'dynamic-lighting',
-            reason: `Dynamic lighting: ${plan.reason}`,
-          },
-          undefined,
-          'target',
-        );
+        await this.send(target, wanted, plan.reason);
         this.applied.set(target, wanted);
         this.driven.add(target);
         if (!gliding) this.finishing.delete(target);
@@ -551,6 +549,51 @@ export class DynamicLightingController {
       }
     }
     this.status.heldByUser = held;
+  }
+
+  private send(
+    target: string,
+    values: LightingValues,
+    reason: string,
+  ): Promise<unknown> {
+    // Target scope: one lamp's white must not retune the rest of the scene.
+    return this.options.engine.setLighting(
+      target,
+      values,
+      {
+        actor,
+        source: 'dynamic-lighting',
+        reason: `Dynamic lighting: ${reason}`,
+      },
+      undefined,
+      'target',
+    );
+  }
+
+  /**
+   * Sends an instant lamp its look without holding up the pass: a slow bulb
+   * must not delay the others' fades. The value is recorded up front, so
+   * whatever forgets what was sent (a scene, an empty room) also forgets this.
+   */
+  private sendInstant(
+    target: string,
+    values: LightingValues,
+    reason: string,
+  ): void {
+    this.instantInFlight.add(target);
+    this.applied.set(target, values);
+    this.driven.add(target);
+    void this.send(target, values, reason).then(
+      () => {
+        this.instantInFlight.delete(target);
+        this.observe();
+      },
+      () => {
+        // Held or unavailable lamps keep their state; the next change retries.
+        this.instantInFlight.delete(target);
+        if (this.applied.get(target) === values) this.applied.delete(target);
+      },
+    );
   }
 
   /**
