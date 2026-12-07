@@ -1080,7 +1080,8 @@ function acceptOverview(next) {
 }
 
 // The stream leaves out snapshots that only move counters and clocks; its
-// heartbeat brings those forward. Returns whether anything shown changed.
+// heartbeat brings those forward. Returns whether it was accepted; the caller
+// then renders, so texts that count time keep moving in a quiet room.
 function acceptHeartbeat(beat) {
   if (
     !overview ||
@@ -1091,10 +1092,6 @@ function acceptHeartbeat(beat) {
     beat.state.revision < overview.state.revision
   )
     return false;
-  const changed =
-    overviewStale ||
-    beat.state.revision !== overview.state.revision ||
-    beat.state.updatedAt !== overview.state.updatedAt;
   overviewDeliveryRevision = beat.deliveryRevision;
   overview.state.revision = beat.state.revision;
   if (Number.isFinite(beat.state.updatedAt))
@@ -1104,7 +1101,7 @@ function acceptHeartbeat(beat) {
   overviewStale = false;
   overviewReceivedAt = Date.now();
   lastOverviewAt = Date.now();
-  return changed;
+  return true;
 }
 
 async function fetchOverview() {
@@ -1169,8 +1166,14 @@ function startLiveUpdates() {
       overviewStale = true;
       if (overview) render();
     }
-    // An open stream that still delivers needs no read of its own.
-    if (eventSource?.readyState === EventSource.OPEN && !overviewStale) return;
+    // An open stream that delivered a snapshot or heartbeat within 20 s needs
+    // no read of its own; one that stalls while open is read on the next tick.
+    if (
+      eventSource?.readyState === EventSource.OPEN &&
+      lastOverviewAt &&
+      Date.now() - lastOverviewAt < 20000
+    )
+      return;
     void refreshOverview();
   }, 15000);
 }

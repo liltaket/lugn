@@ -94,10 +94,11 @@ something besides counters and clocks (`deliveryRevision`, `generatedAt`,
 `revision`, `updatedAt`, `evaluatedAt`) changed; otherwise its 15-second
 heartbeat is a named `heartbeat` event carrying just `instanceId`,
 `deliveryRevision`, `generatedAt` and `state.revision`/`state.updatedAt`, which
-the panel applies to its last snapshot. While the stream is open and has
-delivered within 30 seconds, the panel does not read the overview on its
-15-second timer; a closed, reconnecting or silent stream falls back to that
-read.
+the panel applies to its last snapshot and redraws, so texts that count time
+keep moving. While the stream is open and has delivered a snapshot or
+heartbeat within 20 seconds, the panel does not read the overview on its
+15-second timer; a closed or reconnecting stream, or one that has stalled
+while open, falls back to that read on the next tick.
 
 The web panel also manages lighting presets. Each preset has a separate edit
 button; the inline editor provides a name, inclusion checkbox and 0–100% slider

@@ -479,8 +479,15 @@ describe('web music observation labels', () => {
         generatedAt: 5_000 + delivery,
         state: { revision, updatedAt: 4_000 + revision },
       });
+    runInContext(
+      'var renders = 0; render = () => { renders += 1; }',
+      ui.context,
+    );
     beat('runtime-a', 14, 12);
     expect(runInContext('overview.state.revision', ui.context)).toBe(12);
+    // Every accepted heartbeat redraws, so texts that count time keep moving.
+    beat('runtime-a', 14, 12);
+    expect(runInContext('renders', ui.context)).toBe(2);
     expect(runInContext('overview.state.updatedAt', ui.context)).toBe(4_012);
     expect(runInContext('overview.generatedAt', ui.context)).toBe(5_014);
     // Only the counters move: what the panel draws stays the last snapshot.
@@ -510,21 +517,22 @@ describe('web music observation labels', () => {
       ui.setStreamState(1);
       ui.poll();
       expect(fetch).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(20_000);
+      vi.advanceTimersByTime(15_000);
       ui.beat({
         instanceId: 'runtime-a',
         deliveryRevision: 2,
         generatedAt: 0,
         state: { revision: 1 },
       });
-      vi.advanceTimersByTime(20_000);
-      ui.poll();
-      expect(fetch).not.toHaveBeenCalled();
-      // Silent for over 30 s: the snapshot is stale and is read again.
       vi.advanceTimersByTime(15_000);
       ui.poll();
+      expect(fetch).not.toHaveBeenCalled();
+      // Open but silent for over 20 s: read at this tick, before the
+      // snapshot counts as stale.
+      vi.advanceTimersByTime(6_000);
+      ui.poll();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(runInContext('overviewStale', ui.context)).toBe(true);
+      expect(runInContext('overviewStale', ui.context)).toBe(false);
       // A closed or reconnecting stream is backed by the read as before.
       ui.emit(overviewPayload(2, 3));
       ui.setStreamState(0);
