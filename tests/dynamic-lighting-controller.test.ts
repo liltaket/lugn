@@ -86,6 +86,8 @@ async function fixture(
     glide?: Record<string, unknown> | false;
     viewing?: Record<string, unknown>;
     gameColors?: Record<string, string>;
+    cinemaSettleMs?: number;
+    cinemaLevels?: Record<string, number>;
   } = {},
 ) {
   const clock = new FakeClock(Date.parse(over.at ?? '2026-11-22T11:00:00Z'));
@@ -129,6 +131,10 @@ async function fixture(
       glide: over.glide ? over.glide : { enabled: false },
       ...(over.viewing ? { viewing: over.viewing } : {}),
       ...(over.gameColors ? { gameColors: over.gameColors } : {}),
+      ...(over.cinemaSettleMs === undefined
+        ? {}
+        : { cinemaSettleMs: over.cinemaSettleMs }),
+      ...(over.cinemaLevels ? { cinemaLevels: over.cinemaLevels } : {}),
     }),
     idleBlockers: () => ({ blockers: listed.blockers, ignored: [] }),
     onDecision: (message) => decisions.push(message),
@@ -470,6 +476,38 @@ describe('dynamic lighting controller', () => {
   });
 
   describe('adaptive scene', () => {
+    it('goes into a film on its own settle time, with instant lamps off first', async () => {
+      const f = await fixture({
+        cinemaSettleMs: 1500,
+        cinemaLevels: { 'lighting.strip': 2 },
+        glide: { instant: ['lighting.desk'] },
+      });
+      f.computer('desktop');
+      await f.engine.activateScene('scene.adaptive', user);
+      for (let i = 0; i < 20; i++) await f.advance(500);
+      expect(f.desired('lighting.desk').power).toBe(true);
+      const sent = f.adapter.dispatched.length;
+      f.computer('video', { fullscreen: true });
+      await f.advance(1400);
+      expect(f.adapter.dispatched.length).toBe(sent);
+      await f.advance(100);
+      expect(f.adapter.dispatched[sent]).toMatchObject({
+        target: 'lighting.desk',
+        values: { power: false },
+      });
+      // The others still fade.
+      expect(f.desired('lighting.ceiling').power).toBe(true);
+      for (let i = 0; i < 20; i++) await f.advance(500);
+      expect(f.desired('lighting.strip').brightness).toBe(2);
+      // Leaving the film waits the ordinary settle time.
+      f.computer('desktop');
+      await f.advance(3900);
+      expect(f.desired('lighting.desk').power).toBe(false);
+      await f.advance(200);
+      expect(f.desired('lighting.desk')).toMatchObject({ power: true });
+      expect(f.desired('lighting.desk').brightness).toBeGreaterThan(50);
+    });
+
     it('dims for full-screen video only after the situation settles', async () => {
       const f = await fixture();
       f.computer('desktop');

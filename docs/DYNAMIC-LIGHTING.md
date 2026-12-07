@@ -75,7 +75,9 @@ Optional tuning (defaults shown):
 | `computerDeviceId`    | only one | Computer in `mqtt.computers` whose activity is used.                                                            |
 | `idleAfterMs`         | `300000` | Idle time before the desk counts as empty (30 s–1 h).                                                           |
 | `settleMs`            | `4000`   | How long a new situation must hold before lamps follow.                                                         |
+| `cinemaSettleMs`      | settle   | Shorter or longer `settleMs` for going into a film or game only.                                                |
 | `cinemaBrightness`    | `6`      | Accent brightness during full-screen video or games.                                                            |
+| `cinemaLevels`        | `{}`     | Own film and game brightness per lamp (1–30 %), e.g. `{"lighting.table": 2}`.                                   |
 | `musicBrightness`     | `70`     | Accent brightness when the music colours lead.                                                                  |
 | `minChangeIntervalMs` | `5000`   | Shortest spacing between two commands to one lamp.                                                              |
 | `gameCovers`          | `true`   | Let a Steam game's cover colour the accent lamps.                                                               |
@@ -291,6 +293,9 @@ protocols changed.
   gets about a dozen commands), and nothing at all in a steady room.
 
 `"glide": { "enabled": false }` returns to setting the final look at once.
+`"glide": { "instant": ["lighting.desk"] }` does so for the listed lamps only,
+for a bulb that answers too slowly to follow a fade. They are commanded before
+the other lamps, spaced by `stepMs`.
 
 ## Game covers in Dynamisk
 
