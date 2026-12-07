@@ -33,7 +33,11 @@ function openPeers(host: LingeringHost): string[] {
   try {
     return (host._getActiveHandles?.() ?? []).flatMap((handle) =>
       handle instanceof Socket && handle.remoteAddress
-        ? [`${handle.remoteAddress}:${handle.remotePort}`]
+        ? [
+            handle.remoteAddress.includes(':')
+              ? `[${handle.remoteAddress}]:${handle.remotePort}`
+              : `${handle.remoteAddress}:${handle.remotePort}`,
+          ]
         : [],
     );
   } catch {
