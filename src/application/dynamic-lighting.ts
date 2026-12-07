@@ -285,7 +285,11 @@ export class DynamicLightingController {
         // the room waits. A paused video or the search for the next one keeps
         // it; another page or application releases it after a few seconds.
         hold = this.holdFor(this.committed, raw, inputs.computer);
-        const settleAt = this.candidate.since + config.settleMs;
+        const settleAt =
+          this.candidate.since +
+          (raw.situation === 'cinema'
+            ? (config.cinemaSettleMs ?? config.settleMs)
+            : config.settleMs);
         const commitAt = Math.max(
           settleAt,
           hold ? now + hold.remainingMs : settleAt,
@@ -458,7 +462,7 @@ export class DynamicLightingController {
       return;
     }
 
-    const glideOn = config.glide.enabled;
+    const instant = new Set(config.glide.instant);
     const generation = this.generation;
     for (const [target, planned] of entries) {
       if (this.disposed) return;
@@ -478,7 +482,8 @@ export class DynamicLightingController {
       // A new goal starts a new glide from where the lamp is right now, which
       // is how a half-finished fade turns round without a jump.
       let glide = this.glides.get(target);
-      if (glideOn && !sameDynamicValues(this.goals.get(target), goal)) {
+      const fades = config.glide.enabled && !instant.has(target);
+      if (fades && !sameDynamicValues(this.goals.get(target), goal)) {
         const current = this.currentLook(target, now, state);
         glide =
           makeGlide(
@@ -501,7 +506,9 @@ export class DynamicLightingController {
       // About a dozen steps to a fade, never closer together than `stepMs`.
       const stepMs = glide
         ? Math.max(config.glide.stepMs, Math.ceil(glide.durationMs / 12))
-        : config.minChangeIntervalMs;
+        : instant.has(target)
+          ? config.glide.stepMs
+          : config.minChangeIntervalMs;
       if (gliding) this.armWake(stepMs);
       // The last step of a fade is the exact look, not one within a lamp's
       // tolerance, so the lamp ends precisely where a snap would have put it.

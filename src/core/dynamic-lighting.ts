@@ -127,6 +127,11 @@ const DynamicGlideSchema = z
     colorMs: z.number().int().min(0).max(30_000).default(2_000),
     /** Shortest spacing of the steps sent to one lamp while it fades (a fade has about a dozen). */
     stepMs: z.number().int().min(250).max(10_000).default(400),
+    /**
+     * Lamps that go straight to a new look instead of fading, for bulbs that
+     * answer too slowly to follow a path.
+     */
+    instant: z.array(SemanticLightingIdSchema).default([]),
   })
   .strict();
 export type DynamicGlideConfig = z.output<typeof DynamicGlideSchema>;
@@ -144,8 +149,14 @@ export const DynamicLightingConfigSchema = z
     idleAfterMs: z.number().int().min(30_000).max(3_600_000).default(300_000),
     /** A new situation must hold this long before lamps follow it. */
     settleMs: z.number().int().min(0).max(60_000).default(4_000),
+    /** Settle time when the new situation is a film or game; default: `settleMs`. */
+    cinemaSettleMs: z.number().int().min(0).max(60_000).optional(),
     /** Accent brightness while a full-screen video or game is showing. */
     cinemaBrightness: z.number().int().min(1).max(30).default(6),
+    /** Lamps with a film and game brightness of their own. */
+    cinemaLevels: z
+      .record(SemanticLightingIdSchema, z.number().int().min(1).max(30))
+      .default({}),
     /** Accent brightness while music colours are the main light. */
     musicBrightness: z.number().int().min(10).max(100).default(70),
     /** Lowest spacing between two commands to the same lamp. */
@@ -182,6 +193,17 @@ export const DynamicLightingConfigSchema = z
             code: 'custom',
             path: [key, 'targets', target],
             message: 'A brightness share needs a lamp with a dynamic role',
+          });
+    for (const [path, targets] of [
+      [['cinemaLevels'], Object.keys(config.cinemaLevels)],
+      [['glide', 'instant'], config.glide.instant],
+    ] as const)
+      for (const target of targets)
+        if (!Object.hasOwn(config.targets, target))
+          context.addIssue({
+            code: 'custom',
+            path: [...path],
+            message: `${target} needs a dynamic role`,
           });
   })
   .transform(({ morning, ...config }) => ({
@@ -452,17 +474,20 @@ export function planDynamicLighting(
           ? 'Full-screen video or game is showing; accent lamps follow the artwork at cinema brightness'
           : 'Accent lamps follow the artwork of the playing track',
       ],
-      targets: accentTargets(
-        roles,
-        colours,
-        cinema
-          ? Math.min(config.musicBrightness, config.cinemaBrightness)
-          : config.musicBrightness,
-        {
-          power: true,
-          brightness: cinema ? Math.min(25, config.cinemaBrightness) : 25,
-          colorTemperature: cinema ? 2200 : 2700,
-        },
+      targets: withCinemaLevels(
+        accentTargets(
+          roles,
+          colours,
+          cinema
+            ? Math.min(config.musicBrightness, config.cinemaBrightness)
+            : config.musicBrightness,
+          {
+            power: true,
+            brightness: cinema ? Math.min(25, config.cinemaBrightness) : 25,
+            colorTemperature: cinema ? 2200 : 2700,
+          },
+        ),
+        cinema ? config.cinemaLevels : {},
       ),
     };
   }
@@ -558,8 +583,28 @@ export function adaptivePlan(
         : []),
       ...(depth > 0 ? [DAY_EVIDENCE] : []),
     ],
-    targets,
+    targets:
+      situation === 'cinema'
+        ? withCinemaLevels(targets, config.cinemaLevels)
+        : targets,
   };
+}
+
+/** Gives the lamps that are on their own film brightness, where one is set. */
+function withCinemaLevels(
+  targets: Record<string, DynamicTargetPlan>,
+  levels: Readonly<Record<string, number>>,
+): Record<string, DynamicTargetPlan> {
+  return Object.fromEntries(
+    Object.entries(targets).map(([target, values]) => {
+      const brightness = levels[target];
+      return brightness === undefined ||
+        values === 'release' ||
+        values.power === false
+        ? [target, values]
+        : [target, { ...values, brightness }];
+    }),
+  );
 }
 
 /**
