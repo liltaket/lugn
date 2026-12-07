@@ -1228,11 +1228,14 @@ async function invokeCapability(capability, input, actionKey) {
     // An open stream brings the change, usually before this response. Without
     // one the overview is read at once; if the stream has brought nothing
     // since the request two seconds after the response, it is read then.
+    // Neither read holds the buttons.
     if (!eventSource || eventSource.readyState !== EventSource.OPEN)
-      await refreshOverview();
+      void refreshOverview();
     else if (overviewSnapshots === snapshotsBefore)
       window.setTimeout(() => {
-        if (overviewSnapshots === snapshotsBefore) void refreshOverview();
+        // Logged out meanwhile: no read.
+        if (eventSource && overviewSnapshots === snapshotsBefore)
+          void refreshOverview();
       }, 2000);
   } catch (error) {
     if (error instanceof SessionExpiredError) {

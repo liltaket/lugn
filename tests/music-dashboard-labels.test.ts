@@ -452,15 +452,15 @@ describe('web music observation labels', () => {
         const reads = () =>
           fetch.mock.calls.filter(([url]) => url.endsWith('/overview')).length;
         const fetch = vi.fn(async (url: string) => {
-          if (!url.endsWith('/overview') && during)
+          // A read that never answers: the action must not wait for it.
+          if (url.endsWith('/overview'))
+            return new Promise<never>(() => undefined);
+          if (during)
             runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
           return {
             ok: true,
             status: 200,
-            json: async () =>
-              url.endsWith('/overview')
-                ? overviewPayload(3, 3)
-                : { sceneRevision: 2 },
+            json: async () => ({ sceneRevision: 2 }),
           };
         });
         Object.assign(ui.context, {
