@@ -651,6 +651,45 @@ describe('persistent dashboard presets', () => {
     expect(restored.find((scene) => scene.id === gone.id)).toEqual(gone);
   });
 
+  it('still ignores a file whose entry for an unconfigured light is invalid', async () => {
+    const { path } = await fixture();
+    const text = `${JSON.stringify({
+      version: 1,
+      scenes: [
+        {
+          id: 'scene.custom_broken',
+          name: 'Trasig',
+          lighting: {
+            'lighting.wled': {
+              power: true,
+              brightness: 50,
+              colorTemperature: 2700,
+            },
+            'lighting.reading': {},
+          },
+        },
+      ],
+      deletedSceneIds: [],
+    })}\n`;
+    await writeFile(path, text);
+    for (const ids of [deviceIds, [...deviceIds, 'lighting.reading']]) {
+      const warnings: string[] = [];
+      const store = new ScenePresetStore({
+        filePath: path,
+        deviceIds: ids,
+        onWarning: (message) => warnings.push(message),
+      });
+      // The same answer whether the light is configured or not.
+      expect(await store.load(withRoomPresets([], ids))).toEqual(
+        withRoomPresets([], ids),
+      );
+      expect(warnings).toEqual([
+        'Lugn saved scene presets could not be read; using configured presets.',
+      ]);
+    }
+    expect(await readFile(path, 'utf8')).toBe(text);
+  });
+
   it('restores an active saved preset when another preset names a removed light', async () => {
     const { directory, path } = await fixture();
     const active = {

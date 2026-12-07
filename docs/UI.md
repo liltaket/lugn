@@ -104,8 +104,8 @@ naming the preset and the light; a preset left with no configured light is not
 offered. The file itself is not rewritten for this, and saving other presets
 keeps those entries, so a light that is configured again is back in its
 presets. Editing or deleting such a preset stores only what the editor shows.
-A file that is unreadable or invalid in any other way is still ignored as a
-whole, and preset saving stays off until it is fixed, so it is never replaced
+A file that is unreadable or invalid in any other way, including an invalid
+entry for a light that is not configured, is still ignored as a whole, and preset saving stays off until it is fixed, so it is never replaced
 by the fallback presets. Edits require a web session, same-origin request and CSRF token;
 stale edits are rejected instead of overwriting newer changes. **Helt släckt**
 remains a protected system action; the configured automation default can be

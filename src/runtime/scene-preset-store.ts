@@ -111,10 +111,10 @@ export class ScenePresetStore {
         throw new Error('Invalid scene IDs');
       for (const scene of parsed.scenes) {
         if (scene.id === 'scene.all_off') throw new Error('Protected preset');
-        // A light removed from the configuration only leaves that light out;
-        // the rest of the preset must still be valid.
-        const usable = this.configuredPart(scene).scene;
-        if (usable) this.validateTargets(usable);
+        // A light removed from the configuration is only left out when the
+        // preset is loaded; every entry, that one included, must be valid, so
+        // the file still loads once the light is configured again.
+        this.validateTargets(scene, { allowUnconfigured: true });
       }
       this.data = {
         ...parsed,
@@ -284,11 +284,17 @@ export class ScenePresetStore {
       throw new ScenePresetError(409, 'scene_changed');
   }
 
-  private validateTargets(scene: LightingScene): void {
+  private validateTargets(
+    scene: LightingScene,
+    options: { allowUnconfigured?: boolean } = {},
+  ): void {
     const targets = Object.keys(scene.lighting);
     if (targets.length === 0)
       throw new ScenePresetError(400, 'scene_lighting_required');
-    if (targets.some((id) => !this.options.deviceIds.includes(id)))
+    if (
+      options.allowUnconfigured !== true &&
+      targets.some((id) => !this.options.deviceIds.includes(id))
+    )
       throw new ScenePresetError(400, 'target_not_configured');
     if (
       Object.values(scene.lighting).some(
