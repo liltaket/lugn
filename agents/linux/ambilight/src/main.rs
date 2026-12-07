@@ -179,7 +179,7 @@ impl Screen {
         let (width, height) = match (width, height) {
             (Some(w), Some(h)) => (w, h),
             (w, h) => {
-                let (pw, ph) = primary_size().context(
+                let (pw, ph) = primary_size(&conn).context(
                     "could not read the screen size; pass --screen-width and --screen-height",
                 )?;
                 (w.unwrap_or(pw), h.unwrap_or(ph))
@@ -261,23 +261,82 @@ impl Screen {
     }
 }
 
-/// Logical size of the primary output (Xwayland reports it through RandR as
-/// `... connected primary 5120x1440+0+0 ...`).
-fn primary_size() -> Result<(u32, u32)> {
+/// Logical size of the primary output: the coordinates `CaptureArea` takes.
+///
+/// RandR only names the output. Under Xwayland's native scaling it reports the
+/// panel's pixels (5120 wide at a 1.4 scale instead of 3657), and asking for those
+/// reads black beyond the screen's edge. So the size comes from KWin itself, by
+/// capturing that output once.
+fn primary_size(conn: &Connection) -> Result<(u32, u32)> {
     let out = std::process::Command::new("xrandr")
         .arg("--current")
         .output()?;
-    String::from_utf8_lossy(&out.stdout)
+    let randr = String::from_utf8_lossy(&out.stdout);
+    let (name, randr_size) =
+        primary_output(&randr).context("no primary output in xrandr output")?;
+    match output_capture_size(conn, name) {
+        Ok(size) => Ok(size),
+        Err(error) => {
+            eprintln!("could not ask KWin for the size of {name} ({error}); using RandR's");
+            Ok(randr_size)
+        }
+    }
+}
+
+/// Name and size from a `DP-1 connected primary 5120x1440+0+0 ...` line.
+fn primary_output(randr: &str) -> Option<(&str, (u32, u32))> {
+    let (name, rest) = randr
         .lines()
-        .find(|l| l.contains(" connected primary "))
-        .and_then(|l| l.split(" connected primary ").nth(1))
-        .and_then(|rest| {
-            let geo = rest.split_whitespace().next()?;
-            let (w, rest) = geo.split_once('x')?;
-            let h = rest.split('+').next()?;
-            Some((w.parse().ok()?, h.parse().ok()?))
-        })
-        .context("no primary output in xrandr output")
+        .find_map(|l| l.split_once(" connected primary "))?;
+    let geometry = rest.split_whitespace().next()?;
+    let (w, rest) = geometry.split_once('x')?;
+    let h = rest.split('+').next()?;
+    Some((name, (w.parse().ok()?, h.parse().ok()?)))
+}
+
+fn output_capture_size(conn: &Connection, output: &str) -> Result<(u32, u32)> {
+    let (mut read, write) = std::io::pipe()?;
+    let drain = std::thread::spawn(move || std::io::copy(&mut read, &mut std::io::sink()));
+    let fd: OwnedFd = write.into();
+    let options: HashMap<&str, ZValue> = HashMap::new();
+    let body = conn.call_method(
+        Some("org.kde.KWin"),
+        "/org/kde/KWin/ScreenShot2",
+        Some("org.kde.KWin.ScreenShot2"),
+        "CaptureScreen",
+        &(output, options, Fd::from(&fd)),
+    );
+    drop(fd);
+    drain
+        .join()
+        .map_err(|_| anyhow::anyhow!("pipe reader panicked"))??;
+    let result: HashMap<String, OwnedValue> = body?.body().deserialize()?;
+    let get = |key: &str| -> Result<u32> {
+        let value = result
+            .get(key)
+            .with_context(|| format!("no {key}"))?
+            .clone();
+        u32::try_from(value).map_err(|e| anyhow::anyhow!("bad {key}: {e}"))
+    };
+    let size = (get("width")?, get("height")?);
+    if size.0 == 0 || size.1 == 0 {
+        bail!("empty capture");
+    }
+    Ok(size)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::primary_output;
+
+    #[test]
+    fn primary_output_line() {
+        let randr = "Screen 0: minimum 16 x 16\n\
+            HDMI-1 connected 1920x1080+5120+0 (normal) 0mm x 0mm\n\
+            DP-1 connected primary 5120x1440+0+0 (normal left) 1193mm x 336mm\n";
+        assert_eq!(primary_output(randr), Some(("DP-1", (5120, 1440))));
+        assert_eq!(primary_output("DP-1 disconnected\n"), None);
+    }
 }
 
 /// Where the colours go.
@@ -878,11 +937,23 @@ fn capture_loop(
             }
         }
         let (band, area) = eye.band(p, &profile);
-        *shared.deep_plan.lock().expect("deep plan lock") = eye.deep_plan(p, &profile);
+        let plan = eye.deep_plan(p, &profile);
+        // Live: this capture also takes the deep rows, and the slice thread idles.
+        let live = plan.filter(|_| p.deep_live);
+        *shared.deep_plan.lock().expect("deep plan lock") = plan.filter(|_| !p.deep_live);
+        let wanted = match live {
+            Some(plan) => (
+                area.0,
+                area.1,
+                area.2,
+                plan.y1.saturating_sub(area.1).max(area.3),
+            ),
+            None => area,
+        };
         let probing = shared.probing.load(Ordering::Relaxed);
         let deeping = shared.deep_grabbing.load(Ordering::Relaxed);
         let t0 = Instant::now();
-        let g = match grab_area(o, screen.as_ref(), size, area, t, frame, &mut buf) {
+        let g = match grab_area(o, screen.as_ref(), size, wanted, t, frame, &mut buf) {
             Ok(g) => {
                 failures = 0;
                 g
@@ -906,12 +977,28 @@ fn capture_loop(
             data: &g.data,
             stride: g.stride,
             width: g.width,
-            height: g.height,
+            height: g.height.min(area.3 as usize),
             x0: area.0 as usize,
             screen_width: size.0 as usize,
         };
         let m = {
-            let deep = shared.deep.lock().expect("deep lock");
+            let mut deep = shared.deep.lock().expect("deep lock");
+            if let Some(plan) = live {
+                let cells: Vec<Strip> = deep
+                    .all_areas(plan)
+                    .into_iter()
+                    .map(|(x, y, w, h)| Strip {
+                        data: &g.data
+                            [(y - wanted.1) as usize * g.stride + (x - wanted.0) as usize * 4..],
+                        stride: g.stride,
+                        width: w as usize,
+                        height: h as usize,
+                        x0: x as usize,
+                        screen_width: size.0 as usize,
+                    })
+                    .collect();
+                deep.update(&cells, t, p);
+            }
             eye.measure(&strip, area, band, t, p, &profile, Some(&deep))
                 .clone()
         };

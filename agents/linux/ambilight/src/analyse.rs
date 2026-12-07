@@ -425,7 +425,12 @@ impl Eye {
                 &mut self.deep_num,
                 &mut self.deep_den,
             );
-            self.add_deep(t, plan.phases as f32 / p.deep_hz.max(0.1));
+            let sweep_s = if deep.whole {
+                0.0
+            } else {
+                plan.phases as f32 / p.deep_hz.max(0.1)
+            };
+            self.add_deep(t, sweep_s);
         } else {
             self.deep_t = None;
         }

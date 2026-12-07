@@ -64,6 +64,7 @@ PSF_MAX = 6  # wider wall spread smears the whole bar into one colour (src/confi
 PROFILE_SPEC = {
     "white": ("rgb", 0, 2), "transfer": ("rgb", 0.2, 5), "gain": ("float", 0, 4),
     "saturation": ("float", 0, 3), "chroma_boost": ("float", 0, 2), "psf_width": ("float", 0, PSF_MAX),
+    "local_boost": ("float", 1, 3), "balance": ("float", -0.5, 0.5),
     "flip": ("bool",), "crop_left": ("float", 0, 0.45), "crop_right": ("float", 0, 0.45),
     "skip_top": ("int", 0, 400), "black_level": ("float", 0, 0.5), "matrix": ("matrix", -2, 2),
     "bypass": ("bool",), "screen_mm": ("pair", 50, 5000), "bar_span_mm": ("float", 50, 3000),
@@ -71,7 +72,7 @@ PROFILE_SPEC = {
     "mapping": (["auto", "physical", "fit"],), "window_overlap": ("float", 0, 3),
 }
 PROFILE_DEFAULTS = {"white": [1, 1, 1], "transfer": [1, 1, 1], "gain": 1, "saturation": 1,
-                    "chroma_boost": 0.5, "psf_width": 1.5, "flip": True, "crop_left": 0, "crop_right": 0,
+                    "chroma_boost": 0.5, "psf_width": 1.5, "local_boost": 1, "balance": 0, "flip": True, "crop_left": 0, "crop_right": 0,
                     "skip_top": 0, "black_level": 0, "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                     "bypass": False, "screen_mm": [1193, 336], "bar_span_mm": 496, "bar_gap_mm": 80,
                     "bar_offset_mm": 0, "mapping": "auto", "window_overlap": 0.5}
@@ -823,6 +824,8 @@ const PROF=[['white.0','White gain R',0,2,0.01,'Red share of white. Lower it if 
  ['saturation','Saturation',0,3,0.01,'How colourful the light is; 1 = as on screen. Part of your calibration.'],
  ['chroma_boost','Colour rescue',0,2,0.01,'How much colour is put back where neighbouring LEDs blend on the wall (0 = none).'],
  ['psf_width','Wall spread (LED spacings)',0,6,0.1,'How far one LED lights the wall, in LED spacings; corrects for blending. 0 = off. Above 3 the colours run together.'],
+ ['local_boost','Keep sides apart',1,3,0.05,'The wall blends the whole bar together. Above 1 each LED is pushed away from the average colour, so left and right stay apart. 1 = off.'],
+ ['balance','Left/right balance',-0.5,0.5,0.01,'If one side of the wall looks darker (a picture hanging there): above 0 dims towards the left end, below 0 towards the right end.'],
  ['black_level','Shadow cut-off',0,0.5,0.005,'How dark the screen must be to give no light. Keep near 0; raise it only if dark scenes glow. (Works gently: 0.2 now is a quarter of the old effect.)'],
  ['bar_span_mm','LED span (mm)',50,3000,1,'From the centre of the first LED to the centre of the last one.'],
  ['bar_gap_mm','Middle gap (mm)',0,500,1,'Centre to centre across the mount, between the left and right halves of the LEDs. 0 = evenly spaced.'],

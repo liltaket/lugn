@@ -51,6 +51,10 @@ pub struct Params {
     pub slice_rows: u32,
     /// Deep rounds per second (its own thread; 0 = top band only).
     pub deep_hz: f32,
+    /// Read the rows below the top band with every capture, in the same grab, so
+    /// movement there is as quick as at the top. Off: slices at `deep_hz`, which
+    /// costs less and lags by most of a second.
+    pub deep_live: bool,
     /// Extra weight of saturated pixels (by byte spread) in a window (0 = plain mean).
     pub chroma_weight: f32,
     /// Extra weight of bright pixels (by brightest byte).
@@ -131,6 +135,7 @@ impl Default for Params {
             deep_slices: 3,
             slice_rows: 48,
             deep_hz: 10.0,
+            deep_live: true,
             chroma_weight: 4.0,
             bright_weight: 2.0,
             highlight_cap: 4.0,
@@ -246,6 +251,7 @@ impl Params {
             "deep_slices" => self.deep_slices = ranged(0.0, 8.0)? as u32,
             "slice_rows" => self.slice_rows = ranged(8.0, 720.0)? as u32,
             "deep_hz" => self.deep_hz = ranged(0.0, 30.0)?,
+            "deep_live" => self.deep_live = ranged(0.0, 1.0)? >= 0.5,
             "max_rows" => self.max_rows = ranged(8.0, 1440.0)? as u32,
             "chroma_weight" => self.chroma_weight = ranged(0.0, 20.0)?,
             "bright_weight" => self.bright_weight = ranged(0.0, 20.0)?,
@@ -329,6 +335,7 @@ impl Params {
         let deep = json!({
             "lower_weight": r4(self.lower_weight), "deep_slices": self.deep_slices,
             "slice_rows": self.slice_rows, "deep_hz": r4(self.deep_hz),
+            "deep_live": u8::from(self.deep_live),
         });
         if let (Some(o), Value::Object(d)) = (v.as_object_mut(), deep) {
             o.extend(d);
@@ -354,6 +361,12 @@ pub struct Profile {
     /// Width (sigma, in LED pitches) of one LED's light on the wall; 0 = no wall
     /// model. Larger values in old profiles are clamped to `PSF_MAX`.
     pub psf_width: f32,
+    /// How far each LED is pushed from the bar's mean colour, so that left and
+    /// right stay apart after the wall has mixed them (1 = off).
+    pub local_boost: f32,
+    /// Evens out a wall that reflects one side less: positive dims towards the
+    /// left end, negative towards the right end (0 = off).
+    pub balance: f32,
     /// LED order on the wire is right to left (true for this bar as mounted).
     pub flip: bool,
     /// Visible screen size, mm (xrandr reports it).
@@ -391,6 +404,8 @@ impl Default for Profile {
             saturation: 1.0,
             chroma_boost: 0.5,
             psf_width: 1.5,
+            local_boost: 1.0,
+            balance: 0.0,
             flip: true,
             screen_mm: [1193.0, 336.0],
             bar_span_mm: 496.0,
@@ -488,6 +503,12 @@ impl Profile {
         if let Some(x) = num("psf_width", 0.0, 100.0)? {
             p.psf_width = x.min(PSF_MAX);
         }
+        if let Some(x) = num("local_boost", 1.0, 3.0)? {
+            p.local_boost = x;
+        }
+        if let Some(x) = num("balance", -0.5, 0.5)? {
+            p.balance = x;
+        }
         if let Some(v) = obj.get("screen_mm").filter(|v| !v.is_null()) {
             let a = v.as_array().context("screen_mm must be [width, height]")?;
             let w = a.first().and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -571,6 +592,7 @@ impl Profile {
             "white": self.white.map(r4), "transfer": self.transfer.map(r4), "gain": r4(self.gain),
             "saturation": r4(self.saturation), "chroma_boost": r4(self.chroma_boost),
             "psf_width": r4(self.psf_width), "flip": self.flip,
+            "local_boost": r4(self.local_boost), "balance": r4(self.balance),
             "screen_mm": self.screen_mm.map(r4), "bar_span_mm": r4(self.bar_span_mm),
             "bar_gap_mm": r4(self.bar_gap_mm), "bar_offset_mm": r4(self.bar_offset_mm),
             "mapping": match self.mapping { Mapping::Auto => "auto", Mapping::Physical => "physical", Mapping::Fit => "fit" },

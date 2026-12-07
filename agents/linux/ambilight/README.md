@@ -245,7 +245,10 @@ deep thread (own D-Bus connection)                           | -> flip -> packet
   the median of its +-12-bin neighbourhood is clipped (text, subtitles); a saturated one
   is compared with the upper quartile and allowed twice as far, so a fire wider than a
   third of that neighbourhood is never clipped.
-- **Further down** (`src/deep.rs`): from the end of the top band to `depth` of the
+- **Further down** (`src/deep.rs`): by default (`deep_live`) these rows are read in the
+  same grab as the top band, so something moving there is as quick as at the top. With
+  `--set deep_live=0` they are read in slices instead, which costs less but lags by
+  most of a second; the rest of this point describes that. From the end of the top band to `depth` of the
   picture (192 to 792 on a 1440-high picture) the picture is cut into contiguous cells,
   `deep_slices` (3) per round x as many phases as it takes to keep a cell at most
   `slice_rows` (48) high - 15 cells of 40 rows there. A thread of its own grabs one
@@ -270,7 +273,8 @@ deep thread (own D-Bus connection)                           | -> flip -> packet
   pitch wide plus `window_overlap` (0.5). **physical**: the window is the picture right
   above the LED; the outermost LEDs also take in the picture beyond the bar's ends (a
   16:9 picture is 596 mm, the bar about 507), LEDs 19/20 reach to the middle of the gap.
-  **fit**: the whole picture is laid onto the bar. **auto** (default): physical when the
+  **fit**: every LED gets an equal share of the picture (the mount's gap takes none, so
+  something in the middle lights as many LEDs as anywhere else). **auto** (default): physical when the
   picture covers the bar and is at most 1.5x as wide (16:9 on this screen), fit for a
   wider picture (full 32:9: physical would show only the middle 42 %) or a window that
   does not cover the bar.
@@ -375,6 +379,8 @@ is rejected and the previous profile stays in use.
   "saturation": 1.0,
   "chroma_boost": 0.5,
   "psf_width": 1.5,
+  "local_boost": 1.0,
+  "balance": 0.0,
   "flip": true,
   "black_level": 0.0,
   "screen_mm": [1193, 336],
@@ -398,7 +404,11 @@ is rejected and the previous profile stays in use.
 `white` gains (0-2), `transfer` exponents per channel on linear LED levels (0.2-5),
 `gain` (0-4), `saturation` multiplies the preset (0-3), `chroma_boost` (0-2),
 `psf_width` wall spread in LED pitches (0 = no wall model; larger values from old
-profiles are clamped to 6), `flip` = the wire order is right to left (true for this bar),
+profiles are clamped to 6), `local_boost` (1-3) pushes each LED away from the bar's
+mean colour so left and right stay apart after the wall has mixed them (each channel
+stays within half to double its own value; 1 = off), `balance` (-0.5 to 0.5) dims
+towards the left end when positive and the right end when negative, for a wall that
+reflects one side less, `flip` = the wire order is right to left (true for this bar),
 geometry in mm (see Pipeline; the gap is a starting guess - check it with `marker`),
 `mapping` auto/physical/fit, `window_overlap` (0-3), `crop_*` screen fractions never used
 at the sides (0-0.45), `skip_top` rows never used at the top (a panel), `black_level`
@@ -471,7 +481,10 @@ Measured live (KWin, 5120 x 1440, 30 Hz) before the deep slices: band grab 8.7 m
 
 The top band stays at 30 captures/s in its own thread. The pipe copy is most of the
 client's CPU (the 118 MB/s of the top band gave the 4.9 %), so the slices should add
-about 1 % (expected total ~6 %), a single deep block about 5 %. In the stats line,
+about 1 % (expected total ~6 %), a single deep block about 5 %. These figures are for
+sliced reading (`deep_live=0`). Read live, a blue dot in the middle of a 3657 x 1029
+logical screen reached the wall about 0.2 s after the screen (0.74 s sliced), for a
+20 ms grab and about 16 % of one core. In the stats line,
 `during deep` is the band's grab time while a deep grab ran (higher than `grab`: KWin
 runs them one after the other), `deep ... ms` the time of one round's 3 calls. If it
 costs too much: `--deep-hz 5` (0.5 s per sweep of a 1440-high picture becomes 1 s),
@@ -521,9 +534,10 @@ Verified on the real device with a webcam (30 fps) pointed at the rear LEDs.
   once it played) or symmetric black bars. A full-screen video whose border area stays
   completely still for over a minute while only a rectangle of video shape inside it
   changes would be taken for a window.
-- The size of the primary output comes from `xrandr` (Xwayland); pass `--screen-width`
-  and `--screen-height` if it is unavailable. The mm sizes are profile values.
-- The deep part lags the top: a change only below the top band shows within 0.1-0.5 s
+- `xrandr` names the primary output and KWin gives its logical size, which is what
+  captures take (with fractional scaling Xwayland may report the panel's pixels). Pass
+  `--screen-width` and `--screen-height` to override. The mm sizes are profile values.
+- With `deep_live=0` the deep part lags the top: a change only below the top band shows within 0.1-0.5 s
   (one sweep), smoothed over another 0.25 s. A light moving down through the range
   shows a slow swell as it leaves the top band (the tests allow one), no flicker.
 - What the tests prove is the signal path (synthetic pictures, firmware model). How the

@@ -197,6 +197,18 @@ impl Renderer {
                 *g = mix(mean, *g, p.spread);
             }
         }
+        // The wall mixes the whole bar together, so push each LED away from the
+        // mean. The bounds keep a dim LED from being switched off or blown up.
+        if prof.local_boost > 1.0 && !prof.bypass && !p.solid && n > 0 {
+            let mean = mean_of(&self.graded);
+            for g in &mut self.graded {
+                let own = *g;
+                *g = [0, 1, 2].map(|k| {
+                    (mean[k] + prof.local_boost * (own[k] - mean[k]))
+                        .clamp(0.5 * own[k], (2.0 * own[k] + 0.02).min(1.0))
+                });
+            }
+        }
     }
 
     /// Graded samples are already one per LED; `solid` puts all at their mean.
@@ -220,7 +232,8 @@ impl Renderer {
     fn calibrate(&mut self) {
         let prof = &self.profile;
         let cap = self.params.max_bright / 100.0 * self.dark.env;
-        for (o, x) in self.out.iter_mut().zip(&self.solved) {
+        let last = self.out.len().saturating_sub(1).max(1) as f32;
+        for (i, (o, x)) in self.out.iter_mut().zip(&self.solved).enumerate() {
             let mut c = *x;
             if !prof.bypass {
                 let m = &prof.matrix;
@@ -241,7 +254,14 @@ impl Renderer {
             } else {
                 c = clip_hue(c);
             }
-            *o = [c[0] * cap, c[1] * cap, c[2] * cap];
+            // 0 at the left end, 1 at the right end.
+            let side = i as f32 / last;
+            let level = match prof.balance {
+                _ if prof.bypass => cap,
+                b if b >= 0.0 => cap * (1.0 - b * (1.0 - side)),
+                b => cap * (1.0 + b * side),
+            };
+            *o = [c[0] * level, c[1] * level, c[2] * level];
         }
     }
 
@@ -455,6 +475,47 @@ mod tests {
         r.profile.bypass = true;
         r.render(0.12, 0.016);
         assert!((r.out[5][1] - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn local_boost_parts_the_sides_and_balance_dims_one_end() {
+        let p = Params {
+            attack_ms: 0.0,
+            slow_ms: 0.0,
+            smooth_ms: 0.0,
+            release_ms: 0.0,
+            contrast: 0.0,
+            ..Params::default()
+        };
+        let prof = Profile {
+            psf_width: 0.0,
+            ..Profile::default()
+        };
+        let mut r = Renderer::new(p, prof, 40, false);
+        // Reddish on the left, bluish on the right, black in the last two zones.
+        let samples: Vec<C3> = (0..40)
+            .map(|i| match i {
+                0..=18 => [0.4, 0.1, 0.2],
+                19..=37 => [0.2, 0.1, 0.4],
+                _ => [0.0; 3],
+            })
+            .collect();
+        for k in 0..5 {
+            r.observe(k as f64 * 0.016, &samples);
+            r.render(k as f64 * 0.016, 0.016);
+        }
+        let plain = r.out.clone();
+        r.profile.local_boost = 1.8;
+        r.render(0.1, 0.016);
+        assert!(r.out[5][0] > plain[5][0] && r.out[5][2] < plain[5][2]);
+        assert!(r.out[30][2] > plain[30][2] && r.out[30][0] < plain[30][0]);
+        assert!(r.out[39].iter().all(|v| *v < 0.001), "black stays black");
+
+        r.profile.local_boost = 1.0;
+        r.profile.balance = 0.25;
+        r.render(0.12, 0.016);
+        assert!((r.out[0][0] - 0.75 * plain[0][0]).abs() < 0.01);
+        assert!((r.out[37][2] - plain[37][2] * (1.0 - 0.25 * 2.0 / 39.0)).abs() < 0.01);
     }
 
     #[test]

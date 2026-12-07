@@ -97,6 +97,18 @@ pub fn windows(
         Mapping::Auto => Mapping::Fit,
         m => m,
     };
+    if used == Mapping::Fit {
+        // Equal shares of the picture. The mount's gap is not part of it: mapping
+        // positions would squeeze a wide stretch of the middle into the two LEDs
+        // beside the mount, and something there would light a third as much.
+        let share = (pr - pl) / n as f32;
+        let half = share * (1.0 + overlap) / 2.0;
+        out.extend((0..n).map(|k| {
+            let c = pl + (k as f32 + 0.5) * share;
+            ((c - half).max(pl), (c + half).min(pr))
+        }));
+        return used;
+    }
     // Map bar coordinates to picture coordinates.
     let (scale, map) = match used {
         Mapping::Fit => {
@@ -307,6 +319,27 @@ mod tests {
         // A video window that does not cover the bar is fitted too.
         let used = windows(&l, (-525.0, -77.0), Mapping::Auto, 0.5, &mut w);
         assert_eq!(used, Mapping::Fit);
+    }
+
+    #[test]
+    fn a_fitted_picture_gives_every_led_the_same_share() {
+        let layout = Layout::new(40, 496.0, 80.0, 0.0);
+        let mut out = Vec::new();
+        windows(&layout, (-596.0, 596.0), Mapping::Fit, 0.1, &mut out);
+        assert_eq!((out[0].0, out[39].1), (-596.0, 596.0));
+        // Something 130 mm wide lights as many LEDs in the middle as to the side.
+        let lit = |at: f32| {
+            out.iter()
+                .filter(|(a, b)| *b > at - 65.0 && *a < at + 65.0)
+                .count()
+        };
+        assert!(
+            lit(0.0).abs_diff(lit(300.0)) <= 1,
+            "{} {}",
+            lit(0.0),
+            lit(300.0)
+        );
+        assert!(out.windows(2).all(|w| w[0].1 >= w[1].0), "no gaps");
     }
 
     #[test]

@@ -106,6 +106,8 @@ pub struct Deep {
     pub round: u64,
     /// The areas of the round in progress (or the last one).
     pub last: Vec<Rect>,
+    /// The last round refreshed every cell, so there is nothing to smooth over.
+    pub whole: bool,
     last_cells: Vec<u32>,
     weights: Weights,
     weights_key: (f32, f32),
@@ -127,6 +129,7 @@ impl Deep {
             cells: Vec::new(),
             round: 0,
             last: Vec::new(),
+            whole: false,
             last_cells: Vec::new(),
             weights: Weights::new(0.0, 0.0),
             weights_key: (-1.0, -1.0),
@@ -143,7 +146,18 @@ impl Deep {
             self.cells = vec![None; plan.cells() as usize];
             self.round = 0;
         }
+        self.whole = false;
         self.last_cells = plan.round_cells(self.round).collect();
+        self.last = self.last_cells.iter().map(|&c| plan.cell(c)).collect();
+        self.last.clone()
+    }
+
+    /// Like `next_areas`, but every cell at once: for a capture that already holds
+    /// the whole deep range.
+    pub fn all_areas(&mut self, plan: Plan) -> Vec<Rect> {
+        self.next_areas(plan);
+        self.whole = true;
+        self.last_cells = (0..plan.cells()).collect();
         self.last = self.last_cells.iter().map(|&c| plan.cell(c)).collect();
         self.last.clone()
     }
@@ -252,5 +266,28 @@ impl Deep {
             num_out[b] = num.map(|v| v * g);
             den_out[b] = den * g;
         }
+    }
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::*;
+
+    #[test]
+    fn one_capture_refreshes_the_whole_range_without_gaps() {
+        let params = Params::default();
+        let plan = Plan::new(PicBox::full(3657, 1029), &params).expect("deep rows");
+        let mut deep = Deep::new();
+        assert_eq!(deep.next_areas(plan).len(), plan.slices as usize);
+        assert!(!deep.whole);
+        let areas = deep.all_areas(plan);
+        assert!(deep.whole);
+        assert_eq!(areas.len(), plan.cells() as usize);
+        let mut next_row = plan.y0;
+        for (_, y, _, h) in areas {
+            assert_eq!(y, next_row);
+            next_row += h;
+        }
+        assert_eq!(next_row, plan.y1);
     }
 }
