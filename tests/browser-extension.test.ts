@@ -312,6 +312,86 @@ describe('browser extension: publisher', () => {
     expect(port.sent[port.sent.length - 1]).toMatchObject({ seq: 3 });
   });
 
+  it('posts the first change after a quiet spell at once and folds a burst into one trailing snapshot', async () => {
+    const f = publisherFixture();
+    f.publisher.start();
+    await f.advance(0);
+    await f.advance(1_000);
+    const port = f.ports[0]!;
+    const snapshots = () =>
+      port.sent.filter((message) => message['type'] === 'snapshot');
+    expect(snapshots()).toHaveLength(1);
+    const video = (state: WindowSnapshot['state'], audible: boolean) => [
+      {
+        id: 1,
+        focused: true,
+        state,
+        tabs: [
+          {
+            id: 10,
+            active: true,
+            audible,
+            url: 'https://www.youtube.com/watch?v=x',
+          },
+        ],
+      },
+    ];
+    // The first change after a quiet spell goes out without waiting.
+    f.setWindows(video('normal', false));
+    f.publisher.noteUrl(10);
+    await f.advance(0);
+    expect(snapshots()).toHaveLength(2);
+    // A storm of tab and window events inside the window: nothing yet, then
+    // one trailing snapshot with the final state.
+    f.setWindows(video('fullscreen', false));
+    f.publisher.noteChange();
+    await f.advance(40);
+    f.setWindows(video('normal', true));
+    f.publisher.noteChange();
+    f.publisher.noteTabActivated(10);
+    await f.advance(40);
+    f.setWindows(video('fullscreen', true));
+    f.publisher.noteChange();
+    await f.advance(100);
+    expect(snapshots()).toHaveLength(2);
+    await f.advance(70);
+    expect(snapshots()).toHaveLength(3);
+    expect(snapshots()[2]).toMatchObject({
+      windows: [{ state: 'fullscreen', tab: { audible: true } }],
+    });
+    // Nothing more until the keepalive.
+    await f.advance(5_000);
+    expect(snapshots()).toHaveLength(3);
+  });
+
+  it('does not let an unchanged event delay the next real change', async () => {
+    const f = publisherFixture();
+    f.publisher.start();
+    await f.advance(0);
+    await f.advance(1_000);
+    const port = f.ports[0]!;
+    const snapshots = () =>
+      port.sent.filter((message) => message['type'] === 'snapshot');
+    // A tab event that changes nothing (a page finished loading)...
+    f.publisher.noteChange();
+    await f.advance(50);
+    expect(snapshots()).toHaveLength(1);
+    // ...must not hold up the window state that changes right after it.
+    f.setWindows([
+      {
+        id: 1,
+        focused: true,
+        state: 'maximized',
+        tabs: [
+          { id: 10, active: true, audible: false, url: 'https://chatgpt.com/' },
+        ],
+      },
+    ]);
+    f.publisher.noteChange();
+    await f.advance(0);
+    expect(snapshots()).toHaveLength(2);
+  });
+
   it('keeps the keepalive going after the browser refuses one window query', async () => {
     const f = publisherFixture();
     f.publisher.start();
@@ -412,10 +492,17 @@ function contentScript(host: string) {
   vm.runInNewContext(source, sandbox);
   const run = (ms: number) => {
     now += ms;
-    for (const timer of timers.splice(0)) if (timer.at <= now) timer.fn();
+    // Timers that are not due yet stay; ones added while running wait a turn.
+    const due = timers.filter((timer) => timer.at <= now);
+    timers.splice(0, timers.length, ...timers.filter((t) => t.at > now));
+    for (const timer of due) timer.fn();
+  };
+  /** Dispatches a page event without letting any time pass. */
+  const fire = (type: string) => {
+    for (const fn of listeners.get(type) ?? []) fn({ type, target: video });
   };
   const emit = (type: string) => {
-    for (const fn of listeners.get(type) ?? []) fn({ type, target: video });
+    fire(type);
     run(150);
   };
   const last = () =>
@@ -427,6 +514,7 @@ function contentScript(host: string) {
     video,
     doc,
     emit,
+    fire,
     run,
     messages,
     last,
@@ -465,6 +553,50 @@ describe('browser extension: video page script', () => {
     page.emit('playing');
     expect(page.last()).toMatchObject({ state: 'playing' });
     expect(page.last()?.['changed_at_ms']).toEqual(expect.any(Number));
+  });
+
+  it('reports a pause at once and folds a next-video burst into one trailing message', () => {
+    const page = contentScript('www.youtube.com');
+    page.video.paused = false;
+    page.emit('playing');
+    page.run(1_000);
+    const before = page.messages.length;
+    // Pause after a quiet spell: posted with no time passing at all.
+    page.video.paused = true;
+    page.fire('pause');
+    expect(page.messages.length).toBe(before + 1);
+    expect(page.last()).toMatchObject({ state: 'paused' });
+    page.run(1_000);
+    // Play again: the first event is posted at once.
+    page.video.paused = false;
+    page.fire('play');
+    expect(page.messages.length).toBe(before + 2);
+    expect(page.last()).toMatchObject({ state: 'playing' });
+    page.run(1_000);
+    // The next video: YouTube's burst of player events within 100 ms gives the
+    // loading state at once and the final state once, at the end of the window.
+    // Loading a new source pauses the element.
+    page.video.paused = true;
+    page.fire('emptied');
+    expect(page.messages.length).toBe(before + 3);
+    expect(page.last()).toMatchObject({ state: 'loading' });
+    for (const type of ['loadstart', 'waiting', 'canplay', 'play']) {
+      page.run(10);
+      if (type === 'play') page.video.paused = false;
+      page.fire(type);
+    }
+    page.video.readyState = 2;
+    page.run(10);
+    page.fire('waiting');
+    page.video.readyState = 4;
+    page.run(10);
+    page.fire('playing');
+    expect(page.messages.length).toBe(before + 3);
+    page.run(40);
+    expect(page.messages.length).toBe(before + 4);
+    expect(page.last()).toMatchObject({ state: 'playing' });
+    page.run(1_000);
+    expect(page.messages.length).toBe(before + 4);
   });
 
   it('reports full screen and visibility, and sends nothing when nothing changed', () => {

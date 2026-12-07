@@ -139,6 +139,12 @@ know them. See the agent's
 - `visibleApplications`: windows on the current desktop that are not minimized,
   with how much of their screen is visible (0-100, in steps of 5). No captions.
 
+A play, pause, full-screen or tab change in the browser reaches Lugn without a
+deliberate delay: the extension sends the first change after a quiet spell at
+once and folds the rest of a burst into one trailing update (100 ms in the
+page, 250 ms in the extension), and the agent drops updates that repeat the
+last one. Flapping inside a burst is then absorbed by Dynamisk's settle time.
+
 A missing block means unknown. A browser block older than 60 s is ignored even if
 the agent still carries it (the extension refreshes it every 15 s). The data is
 advisory context for lighting: it changes nothing by itself, and the room's

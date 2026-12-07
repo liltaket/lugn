@@ -56,6 +56,8 @@ export class BrowserContextPublisher {
   private seq = 0;
   private lastKey = '';
   private lastSentAt = 0;
+  /** When a snapshot that differed from the one before was last posted. */
+  private lastChangeAt = -Infinity;
   private pending: unknown = null;
   private keepalive: unknown = null;
   private reconnect: unknown = null;
@@ -157,12 +159,25 @@ export class BrowserContextPublisher {
     this.backoff = Math.min(this.backoff * 2, RECONNECT_MAX_MS);
   }
 
+  /**
+   * Leading and trailing: the first change after a quiet spell is sent at once;
+   * further changes within `COALESCE_MS` of a posted change wait for the end of
+   * that window and go out as one snapshot of the final state.
+   */
   private schedule(): void {
     if (this.disposed || !this.port || this.pending !== null) return;
+    const wait = Math.min(
+      COALESCE_MS,
+      this.lastChangeAt + COALESCE_MS - this.env.now(),
+    );
+    if (wait <= 0) {
+      void this.send(false);
+      return;
+    }
     this.pending = this.env.setTimeout(() => {
       this.pending = null;
       void this.send(false);
-    }, COALESCE_MS);
+    }, wait);
   }
 
   private async send(force: boolean): Promise<void> {
@@ -184,6 +199,8 @@ export class BrowserContextPublisher {
         now - this.lastSentAt < KEEPALIVE_MS
       )
         return;
+      // A keepalive of an unchanged world does not open a window.
+      if (key !== this.lastKey) this.lastChangeAt = now;
       this.lastKey = key;
       this.lastSentAt = now;
       this.seq += 1;
