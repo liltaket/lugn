@@ -521,7 +521,14 @@ export class DynamicLightingController {
         continue;
       }
       this.lastSentAt.set(target, now);
-      this.send(target, wanted, plan.reason, !gliding, generation);
+      this.send(
+        target,
+        wanted,
+        plan.reason,
+        !gliding,
+        generation,
+        this.goals.get(target),
+      );
     }
     this.status.heldByUser = held;
   }
@@ -536,6 +543,7 @@ export class DynamicLightingController {
     reason: string,
     final: boolean,
     generation: number,
+    goal: LightingValues | undefined,
   ): void {
     this.inFlight.add(target);
     void this.options.engine
@@ -556,7 +564,8 @@ export class DynamicLightingController {
           if (generation !== this.generation) return;
           this.applied.set(target, wanted);
           this.driven.add(target);
-          if (final) this.finishing.delete(target);
+          if (final && this.goals.get(target) === goal)
+            this.finishing.delete(target);
         },
         // Held or unavailable lamps keep their state; the next change retries.
         () => undefined,

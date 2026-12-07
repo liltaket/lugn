@@ -1305,4 +1305,48 @@ describe('dynamic lighting controller glides', () => {
     // A fade of 4 s in steps of at least 0.4 s: about a dozen commands, not dozens.
     expect(sent.length).toBeLessThanOrEqual(14);
   });
+
+  it('ends exactly on a new look that arrives while the last step is on its way', async () => {
+    const f = await fixture({
+      glide: {
+        enabled: true,
+        darkenMs: 6000,
+        brightenMs: 4000,
+        quickMs: 1800,
+        colorMs: 2000,
+        stepMs: 400,
+      },
+    });
+    await f.engine.activateScene('scene.music', user);
+    const first: Rgb = [255, 40, 0];
+    const next: Rgb = [235, 70, 0];
+    f.palette.set(true, [[0, 60, 255]]);
+    for (let i = 0; i < 60; i++) await f.advance(100);
+    // The strip answers in 300 ms from here on.
+    let armed = false;
+    let lastStepSent = false;
+    const dispatch = f.adapter.dispatch.bind(f.adapter);
+    f.adapter.dispatch = async (command) => {
+      if (command.target === 'lighting.strip') {
+        if (
+          armed &&
+          JSON.stringify(command.values.rgb) === JSON.stringify(first)
+        )
+          lastStepSent = true;
+        armed = true;
+        await new Promise<void>((resolve) => f.clock.setTimeout(resolve, 300));
+      }
+      return dispatch(command);
+    };
+    f.palette.set(true, [first]);
+    for (let i = 0; i < 60 && !lastStepSent; i++) await f.advance(100);
+    expect(lastStepSent).toBe(true);
+    // The next track's colour arrives before the lamp has answered that step.
+    f.palette.set(true, [next]);
+    for (let i = 0; i < 60; i++) await f.advance(100);
+    const strip = f.adapter.dispatched.filter(
+      (c) => c.target === 'lighting.strip',
+    );
+    expect(strip.at(-1)!.values.rgb).toEqual(next);
+  });
 });
