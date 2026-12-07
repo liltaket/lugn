@@ -104,6 +104,9 @@ let overview = null;
 let overviewStale = false;
 let overviewReceivedAt = 0;
 let lastOverviewAt = 0;
+// When the event stream itself last delivered; the panel's own reads do not
+// count, so a stream that stalls while open keeps being read.
+let lastStreamAt = 0;
 let overviewInstanceId;
 let overviewInstanceGeneration = 0;
 let overviewDeliveryRevision = -1;
@@ -1079,6 +1082,31 @@ function acceptOverview(next) {
   return true;
 }
 
+// The stream leaves out snapshots that only move counters and clocks; its
+// heartbeat brings those forward. Returns whether it was accepted; the caller
+// then renders, so texts that count time keep moving in a quiet room.
+function acceptHeartbeat(beat) {
+  if (
+    !overview ||
+    beat?.instanceId !== overviewInstanceId ||
+    !Number.isInteger(beat.deliveryRevision) ||
+    beat.deliveryRevision < overviewDeliveryRevision ||
+    !Number.isInteger(beat.state?.revision) ||
+    beat.state.revision < overview.state.revision
+  )
+    return false;
+  overviewDeliveryRevision = beat.deliveryRevision;
+  overview.state.revision = beat.state.revision;
+  if (Number.isFinite(beat.state.updatedAt))
+    overview.state.updatedAt = beat.state.updatedAt;
+  if (Number.isFinite(beat.generatedAt))
+    overview.generatedAt = beat.generatedAt;
+  overviewStale = false;
+  overviewReceivedAt = Date.now();
+  lastOverviewAt = Date.now();
+  return true;
+}
+
 async function fetchOverview() {
   const readGeneration = overviewInstanceGeneration;
   const controller = new AbortController();
@@ -1117,11 +1145,24 @@ function startLiveUpdates() {
   eventSource.onmessage = (event) => {
     try {
       const next = JSON.parse(event.data);
-      if (acceptOverview(next)) render();
+      if (acceptOverview(next)) {
+        lastStreamAt = Date.now();
+        render();
+      }
     } catch {
       setLiveStatus('Ogiltig liveuppdatering', 'warn');
     }
   };
+  eventSource.addEventListener('heartbeat', (event) => {
+    try {
+      if (acceptHeartbeat(JSON.parse(event.data))) {
+        lastStreamAt = Date.now();
+        render();
+      }
+    } catch {
+      setLiveStatus('Ogiltig liveuppdatering', 'warn');
+    }
+  });
   eventSource.onerror = () => {
     if (eventSource?.readyState === EventSource.CLOSED) {
       setLiveStatus('Liveuppdatering stängd', 'bad');
@@ -1134,6 +1175,14 @@ function startLiveUpdates() {
       overviewStale = true;
       if (overview) render();
     }
+    // An open stream that delivered a snapshot or heartbeat within 20 s needs
+    // no read of its own; one that stalls while open is read on the next tick.
+    if (
+      eventSource?.readyState === EventSource.OPEN &&
+      lastStreamAt &&
+      Date.now() - lastStreamAt < 20000
+    )
+      return;
     void refreshOverview();
   }, 15000);
 }

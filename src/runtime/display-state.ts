@@ -178,6 +178,58 @@ function shownComputers(computer: RoomState['computer']) {
 }
 
 /**
+ * Desktop media can carry its cover inline (up to 32 KB each). The control
+ * panel loads covers from the artwork route and never reads these.
+ */
+export function withoutArtwork(computer: RoomState['computer']) {
+  const devices = Object.entries(computer.devices);
+  if (
+    !devices.some(([, device]) =>
+      device.observed.media?.some((media) => media.artwork),
+    )
+  )
+    return computer;
+  return {
+    ...computer,
+    devices: Object.fromEntries(
+      devices.map(([id, device]) => [
+        id,
+        {
+          ...device,
+          observed: {
+            ...device.observed,
+            media:
+              device.observed.media?.map((media) => {
+                const shown = { ...media };
+                delete shown.artwork;
+                return shown;
+              }) ?? null,
+          },
+        },
+      ]),
+    ),
+  };
+}
+
+/**
+ * Room state as the control panel reads it. The panel never reads the
+ * diagnostics and fast-path timing logs, the lighting command ledger, inline
+ * desktop covers or the room session. The logs, the ledger and the covers are
+ * most of the state, and the logs, the ledger and the session's last activity
+ * change on almost every publish (each presence report). Everything else,
+ * including the music ledger and lamp ownership, is passed through unchanged.
+ */
+export function panelState(state: RoomState) {
+  const { diagnostics, timings, commands, session, ...rest } = state;
+  // Named only to leave them out.
+  void diagnostics;
+  void timings;
+  void commands;
+  void session;
+  return { ...rest, computer: withoutArtwork(rest.computer) };
+}
+
+/**
  * The text of a payload without the fields that change on every publish and
  * mean nothing by themselves (counters and evaluation clocks). Two payloads
  * with the same key draw the same page.
