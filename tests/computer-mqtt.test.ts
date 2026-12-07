@@ -43,7 +43,7 @@ function fixture(name: string): Record<string, unknown> {
 const NOW = Number(fixture('state')['timestamp_ms']);
 const SESSION = String(fixture('state')['session_id']);
 const NEXT_SESSION = '123e4567-e89b-42d3-a456-426614174001';
-function setup() {
+function setup(maxAgeMs = 5_000) {
   const clock = new FakeClock(NOW);
   const subscriber = new Subscriber();
   const observations: ComputerObservation[] = [];
@@ -52,7 +52,7 @@ function setup() {
     (observation) => {
       observations.push(ComputerObservationSchema.parse(observation));
     },
-    { deviceId: 'desktop', maxAgeMs: 5_000, clock },
+    { deviceId: 'desktop', maxAgeMs, clock },
   );
   adapter.start();
   adapter.setBrokerConnected(true);
@@ -409,17 +409,80 @@ describe('ComputerMqttAdapter v1', () => {
     expect(last().observed.media?.[0]?.playback).toBe('stopped');
   });
 
-  it('requires a live state after retained startup and every broker reconnect', () => {
-    const { adapter, clock, state, availability, live, last, observations } =
-      setup();
-    availability();
-    state({}, true);
-    expect(last()).toMatchObject({
+  it('uses a recent retained snapshot at startup with matching online availability', () => {
+    // A restart: the broker replays the retained state and availability.
+    for (const order of ['availability first', 'state first'] as const) {
+      const { clock, state, availability, last } = setup();
+      clock.advanceBy(2_000);
+      if (order === 'availability first') availability();
+      state({ timestamp_ms: NOW }, true);
+      if (order === 'state first') availability();
+      expect(last()).toMatchObject({
+        availability: 'online',
+        freshness: 'fresh',
+        reason: 'live',
+        sequence: 1,
+        observedAt: NOW,
+        activity: { classification: 'desktop' },
+      });
+      // It expires as if it had arrived live: maxAgeMs after its source time.
+      clock.advanceBy(2_999);
+      expect(last().availability).toBe('online');
+      clock.advanceBy(1);
+      expect(last()).toMatchObject({
+        availability: 'unknown',
+        reason: 'stale',
+      });
+    }
+  });
+
+  it('keeps a retained snapshot as a cache when the agent missed a heartbeat or is offline', () => {
+    const late = setup(90_000);
+    late.availability();
+    // Older than one heartbeat interval (30 s) plus the 5 s clock allowance.
+    late.state({ timestamp_ms: NOW - 35_001 }, true);
+    expect(late.last()).toMatchObject({
       availability: 'unknown',
       reason: 'retained',
       observed: unknownComputerReadings(),
     });
-    state();
+    late.state({ sequence: 2, reason: 'heartbeat' });
+    expect(late.last()).toMatchObject({ availability: 'online', sequence: 2 });
+
+    const onTime = setup(90_000);
+    onTime.availability();
+    onTime.state({ timestamp_ms: NOW - 35_000 }, true);
+    expect(onTime.last()).toMatchObject({ availability: 'online' });
+
+    const expired = setup();
+    expired.availability();
+    expired.state({ timestamp_ms: NOW - 5_000 }, true);
+    expect(expired.last().availability).toBe('unknown');
+
+    for (const order of ['availability first', 'state first'] as const) {
+      const offline = setup();
+      if (order === 'availability first') offline.availability('offline');
+      offline.state({}, true);
+      if (order === 'state first') offline.availability('offline');
+      expect(offline.last()).toMatchObject({
+        availability: 'offline',
+        reason: 'offline',
+        observed: unknownComputerReadings(),
+      });
+    }
+
+    const unconfirmed = setup();
+    unconfirmed.state({}, true);
+    expect(unconfirmed.last()).toMatchObject({
+      availability: 'unknown',
+      observed: unknownComputerReadings(),
+    });
+  });
+
+  it('requires a live state after a broker reconnect replays a snapshot already seen', () => {
+    const { adapter, clock, state, availability, live, last, observations } =
+      setup();
+    live();
     expect(last().availability).toBe('online');
     adapter.setBrokerConnected(false);
     expect(last()).toMatchObject({
@@ -433,7 +496,7 @@ describe('ComputerMqttAdapter v1', () => {
     expect(observations).toHaveLength(count);
     adapter.setBrokerConnected(true);
     availability();
-    state({ sequence: 2 }, true);
+    state({}, true);
     expect(last().availability).toBe('unknown');
     state();
     expect(last().availability).toBe('unknown'); // QoS duplicate from old connection

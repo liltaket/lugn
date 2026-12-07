@@ -57,9 +57,13 @@ MQTT failure detection, not an immediate physical power/network event.
 The publisher queues online before state, but consumers must tolerate either
 arrival order across subscriptions. On a new online session, invalidate previous
 state. Offline for an older session must not invalidate a newer online session.
-On broker reconnect invalidate local liveness; wait for a new **non-retained**,
-fresh state and matching online availability. Retained state alone never proves
-liveness, even if recent. Availability itself may be retained.
+On broker reconnect invalidate local liveness; wait for a fresh state and
+matching online availability. Availability itself may be retained. A retained
+state may stand in for a live one only when the consumer holds no state yet, its
+session has not gone offline, and it is no older than its own
+`heartbeat_interval_ms` plus the future-skew allowance: a running publisher
+republishes at least once per heartbeat. Older retained state is a cache only
+and never proves liveness.
 
 Recommended consumer rules:
 
