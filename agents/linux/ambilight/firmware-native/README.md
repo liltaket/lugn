@@ -4,7 +4,7 @@ Custom ESP8266_RTOS_SDK firmware for the Yeelight LED Screen Light Bar Pro
 (`yeelink.light.lamp15`, YLTD003). It makes the bar a low-latency ambilight target:
 
 - **Rear:** 40 individually addressed WS2812 LEDs. They take WLED realtime packets
-  (DRGB/DNRGB/WARLS) and a 16-bit linear variant (DRGB16) on UDP 21324, with optional
+  (whole DRGB frames) and a 16-bit linear variant (DRGB16) on UDP 21324, with optional
   dithering, smoothing and a power limiter.
 - **Front:** the cold/warm white light, calibrated for colour temperature and for the dim
   end of the range.

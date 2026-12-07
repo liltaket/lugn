@@ -33,6 +33,7 @@
 #include "lamp_hw.h"
 #include "rear.h"
 #include "stream_arb.h"
+#include "stream_frame.h"
 #include "ws2812_hspi.h"
 
 #if __has_include("wifi_secrets.h")
@@ -45,12 +46,12 @@ static const char *TAG = "lamp15";
 
 #define FW_MAJOR            1
 #define FW_MINOR            0
-#define FW_PATCH            0
+#define FW_PATCH            1
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
 #define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH)
 
-#define WLED_UDP_PORT       21324   // WLED realtime: DRGB / DNRGB / WARLS (unchanged from 0.1.x)
+#define WLED_UDP_PORT       21324   // realtime frames: DRGB / DRGB16
 #define CTRL_UDP_PORT       21325   // compact binary control, see PROTOCOL.md
 // Site-specific addresses live in the optional, git-ignored main/local_config.h (see
 // local_config.example.h). Tracked defaults: none (beacon off, no preferred source).
@@ -943,84 +944,29 @@ static int udp_bind(uint16_t port)
     return sock;
 }
 
-#define PROTO_WARLS   1
-#define PROTO_DRGB    2
-#define PROTO_DNRGB   4
-#define PROTO_DRGB16  0x20
-
 enum { WLED_OK = 0, WLED_BAD_PROTO, WLED_BAD_SHORT };
 
 // One realtime packet into s_stream16. Legacy 8-bit values go through the 0.1.x gamma/cap
 // LUT (ws2812_hspi_legacy_map) exactly as before; DRGB16 values are taken as they are.
+// Only whole frames with a short timeout are accepted (stream_frame.h).
 static int parse_wled(const uint8_t *p, int n, uint8_t *timeout_s, uint8_t *kind)
 {
-    if (n < 2) {
-        return WLED_BAD_SHORT;
+    if (!stream_frame_ok(p, n, WS2812_NUM_LEDS)) {
+        bool ours = n >= 1 && (p[0] == STREAM_PROTO_DRGB || p[0] == STREAM_PROTO_DRGB16) &&
+                    !stream_frame_is_gs(p, n);
+        return ours ? WLED_BAD_SHORT : WLED_BAD_PROTO;
     }
-    uint8_t proto = p[0];
-    bool updated = false;
-    if (proto == PROTO_DRGB) {
-        // DRGB: [2, timeout, R0, G0, B0, ...]
-        size_t count = (size_t)(n - 2) / 3u;
-        if (count > WS2812_NUM_LEDS) count = WS2812_NUM_LEDS;
-        for (size_t i = 0; i < count * 3u; ++i) {
+    if (p[0] == STREAM_PROTO_DRGB) {
+        for (size_t i = 0; i < WS2812_NUM_LEDS * 3u; ++i) {
             s_stream16[i] = legacy16(p[2 + i]);
-        }
-        if (count > 0) {
-            if (count < WS2812_NUM_LEDS) {
-                memset(s_stream16 + count * 3u, 0, (WS2812_NUM_LEDS - count) * 3u * sizeof(uint16_t));
-            }
-            updated = true;
-        }
-        *kind = 0;
-    } else if (proto == PROTO_DRGB16) {
-        // DRGB16: [0x20, timeout, R0lo, R0hi, G0lo, G0hi, B0lo, B0hi, ...], linear light
-        size_t count = (size_t)(n - 2) / 6u;
-        if (count > WS2812_NUM_LEDS) count = WS2812_NUM_LEDS;
-        const uint8_t *q = p + 2;
-        for (size_t i = 0; i < count * 3u; ++i, q += 2) {
-            s_stream16[i] = (uint16_t)(q[0] | ((uint16_t)q[1] << 8));
-        }
-        if (count > 0) {
-            if (count < WS2812_NUM_LEDS) {
-                memset(s_stream16 + count * 3u, 0, (WS2812_NUM_LEDS - count) * 3u * sizeof(uint16_t));
-            }
-            updated = true;
-        }
-        *kind = 1;
-    } else if (proto == PROTO_DNRGB) {
-        if (n < 4) {
-            return WLED_BAD_SHORT;
-        }
-        // DNRGB: [4, timeout, start_hi, start_lo, R, G, B, ...]
-        uint16_t start = ((uint16_t)p[2] << 8) | p[3];
-        size_t count = (size_t)(n - 4) / 3u;
-        for (size_t i = 0; i < count; ++i) {
-            size_t idx = (size_t)start + i;
-            if (idx >= WS2812_NUM_LEDS) break;
-            for (size_t c = 0; c < 3u; ++c) {
-                s_stream16[idx * 3u + c] = legacy16(p[4 + i * 3u + c]);
-            }
-            updated = true;
-        }
-        *kind = 0;
-    } else if (proto == PROTO_WARLS) {
-        // WARLS: [1, timeout, idx, R, G, B, ...]
-        for (int off = 2; off + 3 < n; off += 4) {
-            uint8_t idx = p[off];
-            if (idx < WS2812_NUM_LEDS) {
-                for (int c = 0; c < 3; ++c) {
-                    s_stream16[idx * 3u + (size_t)c] = legacy16(p[off + 1 + c]);
-                }
-                updated = true;
-            }
         }
         *kind = 0;
     } else {
-        return WLED_BAD_PROTO;
-    }
-    if (!updated) {
-        return WLED_BAD_SHORT;
+        const uint8_t *q = p + 2;  // linear light
+        for (size_t i = 0; i < WS2812_NUM_LEDS * 3u; ++i, q += 2) {
+            s_stream16[i] = (uint16_t)(q[0] | ((uint16_t)q[1] << 8));
+        }
+        *kind = 1;
     }
     *timeout_s = p[1];
     return WLED_OK;
@@ -1071,10 +1017,9 @@ static void drain_wled(int sock, int64_t now)
         if (n < 0) {
             break;
         }
-        // Source arbitration before the packet touches the stream buffer (unknown
-        // protocols fall through to parse_wled and are counted as foreign there).
-        if (n >= 1 && (pkt[0] == PROTO_DRGB || pkt[0] == PROTO_DRGB16 || pkt[0] == PROTO_DNRGB ||
-                       pkt[0] == PROTO_WARLS)) {
+        // Source arbitration before the packet touches the stream buffer (anything that
+        // is not a frame falls through to parse_wled and is counted there).
+        if (stream_frame_ok(pkt, n, WS2812_NUM_LEDS)) {
             uint32_t src = from.sin_addr.s_addr;
             arb_result_t a = stream_arb_decide(live, owner, s_prefer_ip, src);
             if (a == ARB_IGNORE) {
@@ -1086,7 +1031,7 @@ static void drain_wled(int sock, int64_t now)
             }
             pending_owner = src;
         }
-        // Packets are applied in order (DNRGB/WARLS can be partial); only one frame is
+        // Packets are applied in order; only one frame is
         // rendered for the whole batch, so older frames are effectively dropped.
         int r = parse_wled(pkt, n, &timeout_s, &kind);
         if (r == WLED_OK) {
@@ -1127,8 +1072,7 @@ static void drain_wled(int sock, int64_t now)
     s_stream_live = true;
     s_stream_new = true;
     s_fb_active = false;
-    // 0 and 255: never time out (0.1.x behaviour, kept for the existing client).
-    s_stream_expire_us = (timeout_s == 0 || timeout_s == 255) ? 0 : now + (int64_t)timeout_s * 1000000;
+    s_stream_expire_us = now + (int64_t)timeout_s * 1000000;
 }
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }

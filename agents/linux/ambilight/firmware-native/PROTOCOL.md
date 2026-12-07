@@ -5,7 +5,7 @@ drive the lamp, as with the stock LAN protocol.
 
 | Port            | Use                                                                                                                              |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| UDP 21324       | Realtime pixels: WLED DRGB / DNRGB / WARLS (unchanged since 0.1.x) and DRGB16 (new in 0.3.0)                                     |
+| UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
 | UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.0.0 ip=… up=… confirmed=…` every 5 s |
@@ -42,9 +42,7 @@ music animation). The live stream belongs to one sender, its **owner**:
   before the lamp loop has ended it. The next sender then starts a new stream with the
   usual rules: e.g. the server's music stream resumes 2 s after the PC stops (the rear
   starts the 300 ms fallback fade at the timeout and the server's next frame replaces it).
-- A timeout byte of 0 or 255 (never expires) holds the source until an explicit end or a
-  preemption by the preferred source.
-- Unknown protocol bytes stay `udp.foreign`, never `ignored_source`. Port 21325 commands
+- Datagrams that are not frames (see below) stay `udp.foreign`, never `ignored_source`. Port 21325 commands
   (solid colour, front, profile, status) are accepted from anyone, as before; solid colours
   apply under the stream.
 - `/info` `back.src` (owner of the live stream, `0.0.0.0` when none) and `back.prefer`.
@@ -52,19 +50,24 @@ music animation). The live stream belongs to one sender, its **owner**:
 
 ## UDP 21324: realtime pixels
 
-| Byte | DRGB (proto 2)                                     | DRGB16 (proto 0x20, new)                                          |
-| ---- | -------------------------------------------------- | ----------------------------------------------------------------- |
-| 0    | `2`                                                | `0x20`                                                            |
-| 1    | timeout in seconds; `0` and `255` = never time out | same                                                              |
-| 2..  | R, G, B (8 bit) for LED 0, 1, …                    | R16, G16, B16 **little-endian** for LED 0, 1, … (6 bytes per LED) |
+| Byte | DRGB (proto 2)                  | DRGB16 (proto 0x20, new)                                          |
+| ---- | ------------------------------- | ----------------------------------------------------------------- |
+| 0    | `2`                             | `0x20`                                                            |
+| 1    | timeout in seconds, `1` to `10` | same                                                              |
+| 2..  | R, G, B (8 bit) for LED 0, 1, … | R16, G16, B16 **little-endian** for LED 0, 1, … (6 bytes per LED) |
 
-Up to 40 LEDs per packet (DRGB16: 2 + 40 × 6 = 242 bytes); missing LEDs are black.
-Also accepted, unchanged: DNRGB `[4, timeout, start_hi, start_lo, R, G, B, …]` and
-WARLS `[1, timeout, idx, R, G, B, idx, R, G, B, …]`.
+**A datagram lights the LEDs only if it is a whole frame (1.0.1):** exactly all 40 LEDs
+(DRGB 122 bytes, DRGB16 242 bytes) and a timeout of 1 to 10 seconds, so the light always
+ends by itself. Partial frames, DNRGB, WARLS and endless timeouts are no longer accepted.
 
-Note: real WLED treats timeout `0` as "leave realtime mode"; this firmware keeps the 0.1.x
-meaning (never time out). Packets queued while a frame is on the wire are applied in
-order and only the newest frame is shown.
+Port 21324 is WLED's, and other devices on a LAN broadcast their own protocols on it.
+Up to 1.0.0 such a datagram whose first byte happened to be a protocol number lit the
+rear with its bytes as colours, also with the rear switched off. One protocol seen doing
+this (`GS` at offset 2, its payload length at offset 4) is refused even at a frame size.
+Rejected datagrams are counted in `/diag` (`udp.foreign`, `udp.bad_wled_short`).
+
+Packets queued while a frame is on the wire are applied in order and only the newest
+frame is shown.
 
 ### What happens to the values
 
@@ -72,7 +75,7 @@ Every rear frame goes through one pipeline in a 16-bit domain that is **linear i
 WS2812 wire value** (65535 = wire 255):
 
 1. **Source mapping.**
-   - DRGB / DNRGB / WARLS and the solid colour: exactly as in 0.1.x/0.2.0, each 8-bit value
+   - DRGB and the solid colour: exactly as in 0.1.x/0.2.0, each 8-bit value
      passes the gamma 2.2 LUT capped at 230/255 (or, with `POST /back?gamma=0`, the linear
      ×230/255 map) and becomes `wire × 257`.
    - **DRGB16: no gamma, no LUT.** The value is linear light, 65535 = full wire value 255.
