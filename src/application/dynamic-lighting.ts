@@ -135,6 +135,13 @@ export class DynamicLightingController {
   private urgent = false;
   /** Lamps that may still hold a value this controller put there. */
   private readonly driven = new Set<string>();
+  /** Lamps with a command still on its way; each lamp has at most one. */
+  private readonly inFlight = new Set<string>();
+  /**
+   * Bumped whenever what was sent is forgotten (a scene selected, an empty
+   * room, a release), so a command that completes afterwards is not recorded.
+   */
+  private generation = 0;
   private wake: TimerHandle | undefined;
   private wakeAt: number | null = null;
   private running = false;
@@ -201,6 +208,7 @@ export class DynamicLightingController {
     }
     if (state.lighting.sceneRevision !== this.sceneRevision) {
       // A person (or routine) selected a scene: whatever we sent is superseded.
+      this.generation += 1;
       this.applied.clear();
       this.lastSentAt.clear();
       this.driven.clear();
@@ -318,7 +326,7 @@ export class DynamicLightingController {
         : {}),
     };
     this.log(kind, plan, hold, inputs.computer);
-    await this.apply(plan, sceneId!, state.lighting.sceneRevision);
+    await this.apply(plan);
     this.urgent = false;
   }
 
@@ -411,11 +419,7 @@ export class DynamicLightingController {
     ];
   }
 
-  private async apply(
-    plan: DynamicPlan,
-    sceneId: string,
-    revision: number,
-  ): Promise<void> {
+  private async apply(plan: DynamicPlan): Promise<void> {
     const { engine, clock, config } = this.options;
     const state = engine.state;
     const held: string[] = [];
@@ -424,6 +428,7 @@ export class DynamicLightingController {
     if (plan.situation === 'inactive') {
       // The room engine owns an empty room. Forget what was sent so the next
       // entry sends the current look again, rather than assuming it survived.
+      this.generation += 1;
       this.applied.clear();
       this.glides.clear();
       this.goals.clear();
@@ -435,6 +440,7 @@ export class DynamicLightingController {
       // Nothing to follow: return to the scene's own look, once.
       if (this.driven.size === 0) return;
       if (await this.releaseToScene()) {
+        this.generation += 1;
         this.applied.clear();
         this.lastSentAt.clear();
         this.glides.clear();
@@ -451,6 +457,7 @@ export class DynamicLightingController {
     }
 
     const glideOn = config.glide.enabled;
+    const generation = this.generation;
     for (const [target, planned] of entries) {
       if (this.disposed) return;
       if (planned === 'release') continue;
@@ -503,6 +510,9 @@ export class DynamicLightingController {
         !exactlySame(this.applied.get(target), goal);
       if (!exactFinal && sameDynamicValues(this.applied.get(target), wanted))
         continue;
+      // A lamp whose last command has not completed gets the next one when it
+      // has; its completion asks for a new evaluation.
+      if (this.inFlight.has(target)) continue;
       const since = now - (this.lastSentAt.get(target) ?? -Infinity);
       // Steps of a fade are spaced by the step length; other changes by the
       // ordinary minimum interval.
@@ -511,35 +521,50 @@ export class DynamicLightingController {
         continue;
       }
       this.lastSentAt.set(target, now);
-      try {
-        // Target scope: one lamp's white must not retune the rest of the scene.
-        await engine.setLighting(
-          target,
-          wanted,
-          {
-            actor,
-            source: 'dynamic-lighting',
-            reason: `Dynamic lighting: ${plan.reason}`,
-          },
-          undefined,
-          'target',
-        );
-        this.applied.set(target, wanted);
-        this.driven.add(target);
-        if (!gliding) this.finishing.delete(target);
-      } catch {
-        // Held or unavailable lamps keep their state; the next change retries.
-      }
-      // A person or scene change during the await supersedes the rest.
-      if (
-        engine.state.lighting.sceneRevision !== revision ||
-        engine.state.lighting.currentScene !== sceneId
-      ) {
-        this.rerun = true;
-        return;
-      }
+      this.send(target, wanted, plan.reason, !gliding, generation);
     }
     this.status.heldByUser = held;
+  }
+
+  /**
+   * Sends one lamp its value without waiting for it: lamps are independent,
+   * so a slow or unresponsive lamp never holds up the steps of the others.
+   */
+  private send(
+    target: string,
+    wanted: LightingValues,
+    reason: string,
+    final: boolean,
+    generation: number,
+  ): void {
+    this.inFlight.add(target);
+    void this.options.engine
+      .setLighting(
+        target,
+        wanted,
+        {
+          actor,
+          source: 'dynamic-lighting',
+          reason: `Dynamic lighting: ${reason}`,
+        },
+        undefined,
+        // Target scope: one lamp's white must not retune the rest of the scene.
+        'target',
+      )
+      .then(
+        () => {
+          if (generation !== this.generation) return;
+          this.applied.set(target, wanted);
+          this.driven.add(target);
+          if (final) this.finishing.delete(target);
+        },
+        // Held or unavailable lamps keep their state; the next change retries.
+        () => undefined,
+      )
+      .finally(() => {
+        this.inFlight.delete(target);
+        this.observe();
+      });
   }
 
   /**
@@ -723,6 +748,7 @@ export class DynamicLightingController {
   private reset(): void {
     if (this.status.mode === null && this.applied.size === 0) return;
     this.clearWake();
+    this.generation += 1;
     this.driven.clear();
     this.applied.clear();
     this.lastSentAt.clear();

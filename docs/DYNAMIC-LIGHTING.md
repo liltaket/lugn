@@ -286,6 +286,9 @@ protocols changed.
   scene, or Dynamisk again, discards every glide.
 - **Exact end:** the last step is the exact look, not one within a lamp's
   tolerance.
+- **Lamps are independent:** each lamp's steps go out on their own, one
+  command at a time per lamp. A lamp that answers slowly gets its next step
+  once it has answered and never holds up the fades of the others.
 - **Little traffic:** a glide sends nothing while the value would not visibly
   change, never more often than every `stepMs` (400 ms by default; a 6 s fade
   gets about a dozen commands), and nothing at all in a steady room.

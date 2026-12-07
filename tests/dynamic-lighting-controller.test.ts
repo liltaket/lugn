@@ -1259,6 +1259,41 @@ describe('dynamic lighting controller glides', () => {
     expect(f.controller.snapshot().mode).toBeNull();
   });
 
+  it('keeps fading the other lamps while one lamp does not answer', async () => {
+    const f = await fixture({ glide });
+    f.computer('desktop');
+    await f.engine.activateScene('scene.adaptive', user);
+    await f.advance(6 * SEC);
+    // The ceiling's next command is answered only after 10 s.
+    const dispatch = f.adapter.dispatch.bind(f.adapter);
+    let hung = false;
+    f.adapter.dispatch = async (command) => {
+      if (command.target === 'lighting.ceiling' && !hung) {
+        hung = true;
+        await new Promise<void>((resolve) =>
+          f.clock.setTimeout(resolve, 10 * SEC),
+        );
+      }
+      return dispatch(command);
+    };
+    f.computer('video', { fullscreen: true });
+    await f.advance(4 * SEC);
+    const before = f.adapter.dispatched.filter(
+      (command) => command.target === 'lighting.desk',
+    ).length;
+    const seen = await trace(f, 'lighting.desk', 6500);
+    const steps =
+      f.adapter.dispatched.filter(
+        (command) => command.target === 'lighting.desk',
+      ).length - before;
+    // The desk lamp fades in its usual steps and ends off on time.
+    expect(steps).toBeGreaterThanOrEqual(8);
+    expect(seen.at(-1)!.power).toBe(false);
+    // The ceiling catches up once its reply has come.
+    await f.advance(5 * SEC);
+    expect(f.desired('lighting.ceiling').power).toBe(false);
+  });
+
   it('sends no more than one command per step to a lamp while it fades', async () => {
     const f = await fixture({ glide });
     f.computer('desktop');
