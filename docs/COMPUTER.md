@@ -68,14 +68,24 @@ Online requires all of the following:
 
 - the broker connection is active;
 - online availability matches the snapshot's process session;
-- a live, non-retained snapshot has arrived since the last disconnect/offline;
+- a snapshot has arrived since the last disconnect/offline: a live one, or a
+  retained one at subscription (below);
 - its source timestamp is younger than `maxAgeMs` and at most 5 seconds ahead;
 - its sequence advances within that session.
 
 Availability and state may arrive in either order. Retained availability is
-accepted; retained state is only a cache and never establishes liveness. After
-a broker reconnect, the dashboard can remain unknown until the next live
-heartbeat. QoS duplicates and out-of-order state do not extend freshness.
+accepted. A retained snapshot counts only when it is no older than its own
+`heartbeat_interval_ms` plus 5 seconds, no snapshot is held yet, and its session
+is not offline: a running agent republishes at least once per heartbeat, so such
+a snapshot is its latest publication. It then expires exactly as if it had
+arrived live. This lets a Lugn restart use the desktop's state at once instead
+of showing it unavailable until the next heartbeat. An older retained snapshot
+stays a cache only, and a retained replay never extends a held snapshot. The
+same rule applies after a broker reconnect: a recent retained snapshot Lugn has
+not seen yet (the agent published it while Lugn was disconnected) counts at
+once, while one already seen live is not reused, so the dashboard then stays
+unknown until the next live heartbeat. QoS duplicates and out-of-order state do
+not extend freshness.
 Freshness expires using monotonic elapsed time, bounded by source timestamp age
 at receipt, so wall-clock changes after receipt cannot prolong a snapshot.
 
