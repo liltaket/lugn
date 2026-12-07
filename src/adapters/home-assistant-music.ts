@@ -1,5 +1,9 @@
 import type { HomeAssistantArtworkMetadata } from '../core/artwork.js';
 import { z } from 'zod';
+import {
+  mayNameEntity,
+  stateEntityId,
+} from './home-assistant-entity-filter.js';
 import { ComputerDeviceIdSchema } from '../core/computer.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -251,6 +255,9 @@ export class HomeAssistantMusicAdapter implements MusicAdapter {
     return this.normalizeState(target, state, 'home_assistant.status_read');
   }
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.semanticByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const target = this.semanticByEntity.get(result.data.entity_id);
@@ -363,6 +370,8 @@ export class HomeAssistantMusicAdapter implements MusicAdapter {
     return observation;
   }
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.semanticByEntity.has(id)))
+      return false;
     const envelope = EnvelopeSchema.safeParse(payload);
     const event = EventSchema.safeParse(payload);
     const result = EventDataSchema.safeParse(

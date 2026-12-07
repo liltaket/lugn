@@ -38,6 +38,9 @@ class Socket implements HomeAssistantSocket {
   }
   send(data: string): void {
     this.sent.push(data);
+    // Answer liveness pings like Home Assistant does.
+    const frame = JSON.parse(data) as { id?: number; type?: string };
+    if (frame.type === 'ping') this.receive({ id: frame.id, type: 'pong' });
   }
   close(): void {
     for (const listener of this.closes) listener();
@@ -114,6 +117,8 @@ function setup() {
       clock,
       reconnectDelayMs: 100,
       maxReconnectDelayMs: 100,
+      // The recovery scenario holds a reconnect handshake open for a minute.
+      handshakeTimeoutMs: 120_000,
       createSocket: (url) => {
         urls.push(url);
         const socket = new Socket();

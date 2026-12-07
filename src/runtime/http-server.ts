@@ -69,6 +69,7 @@ import {
   verifyClerkSessionToken,
 } from './clerk-auth.js';
 import { acceptsGzip } from './display-server.js';
+import { displayPayloadKey, panelState } from './display-state.js';
 
 const gzipAsset = promisify(gzip);
 const MAX_REQUEST_BYTES = 64 * 1024;
@@ -1375,7 +1376,11 @@ export class LugnHttpServer {
       'x-content-type-options': 'nosniff',
     });
     this.uiEventStreams.set(response, sessionId);
-    const send = (): void => {
+    // A publish that changes nothing the panel reads (only counters and
+    // clocks) is not sent. The heartbeat then carries just those counters, as
+    // a named event, so the panel can tell the stream is alive.
+    let lastKey: string | undefined;
+    const send = (heartbeat = false): void => {
       if (
         Date.now() >= expiresAt ||
         !this.uiSessions.has(sessionId) ||
@@ -1385,7 +1390,25 @@ export class LugnHttpServer {
         return;
       }
       if (response.writableNeedDrain) return;
-      response.write(`data: ${JSON.stringify(this.uiOverview())}\n\n`);
+      const overview = this.uiOverview();
+      const json = JSON.stringify(overview);
+      const key = displayPayloadKey(json);
+      if (key === lastKey) {
+        if (!heartbeat) return;
+        const beat = JSON.stringify({
+          instanceId: overview.instanceId,
+          deliveryRevision: overview.deliveryRevision,
+          generatedAt: overview.generatedAt,
+          state: {
+            revision: overview.state.revision,
+            updatedAt: overview.state.updatedAt,
+          },
+        });
+        response.write(`event: heartbeat\ndata: ${beat}\n\n`);
+        return;
+      }
+      lastKey = key;
+      response.write(`data: ${json}\n\n`);
     };
     send();
     let pendingUpdate: NodeJS.Immediate | undefined;
@@ -1402,7 +1425,7 @@ export class LugnHttpServer {
     const unsubscribeArtwork =
       this.options.artworkProvider?.subscribe?.(scheduleSend);
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
-    const heartbeat = setInterval(send, 15_000);
+    const heartbeat = setInterval(() => send(true), 15_000);
     const cleanup = (): void => {
       clearInterval(heartbeat);
       if (pendingUpdate) clearImmediate(pendingUpdate);
@@ -1471,7 +1494,7 @@ export class LugnHttpServer {
     deliveryRevision: number;
     generatedAt: number;
     musicObservationTrust: Record<string, boolean>;
-    state: LugnEngine['state'];
+    state: ReturnType<typeof panelState>;
     scenes: Array<
       LightingScene & {
         canEdit: boolean;
@@ -1515,7 +1538,8 @@ export class LugnHttpServer {
       generatedAt: Date.now(),
       musicObservationTrust:
         this.options.musicObservationTrustProvider?.() ?? {},
-      state: structuredClone(this.options.engine.state),
+      // Serialized at once by every caller, so it is not copied.
+      state: panelState(this.options.engine.state),
       goveeCapabilities: this.options.engine.goveeCapabilities,
       presetsEnabled: this.options.scenePresetStore !== undefined,
       musicSettings: this.options.engine.getMusicVolumeSettings(),

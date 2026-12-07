@@ -54,6 +54,7 @@ export class Stl27lMqttPresenceAdapter {
   private brokerConnected: boolean | undefined;
   private sensorOnline = false;
   private snapshot: Snapshot | undefined;
+  /** Monotonic receipt time: a wall-clock step must not stretch freshness. */
   private snapshotReceivedAt: number | undefined;
   private lastPresenceKey: string | undefined;
   private lastPreviewActive: boolean | undefined;
@@ -170,7 +171,7 @@ export class Stl27lMqttPresenceAdapter {
 
     this.snapshot = snapshot;
     if (metadata?.retain === false && this.brokerConnected === true) {
-      this.snapshotReceivedAt = this.clock.now();
+      this.snapshotReceivedAt = localReceivedMonotonicAt;
       this.scheduleExpiry();
     } else {
       // A retained packet only proves that the broker has cached a value.
@@ -251,7 +252,7 @@ export class Stl27lMqttPresenceAdapter {
       this.sensorOnline &&
       this.snapshot !== undefined &&
       this.snapshotReceivedAt !== undefined &&
-      this.clock.now() - this.snapshotReceivedAt < this.maxAgeMs;
+      this.clock.monotonicNow() - this.snapshotReceivedAt < this.maxAgeMs;
 
     if (!fresh || !this.snapshot || this.snapshot.quality !== 'CERTAIN') {
       this.emitPresence(
@@ -293,12 +294,12 @@ export class Stl27lMqttPresenceAdapter {
     if (this.snapshotReceivedAt === undefined) return;
 
     const expiresAt = this.snapshotReceivedAt + this.maxAgeMs;
-    const delay = Math.max(0, expiresAt - this.clock.now());
+    const delay = Math.max(0, expiresAt - this.clock.monotonicNow());
     this.expiryTimer = this.clock.setTimeout(() => {
       this.expiryTimer = undefined;
       if (
         this.snapshotReceivedAt !== undefined &&
-        this.clock.now() - this.snapshotReceivedAt >= this.maxAgeMs
+        this.clock.monotonicNow() - this.snapshotReceivedAt >= this.maxAgeMs
       ) {
         this.snapshotReceivedAt = undefined;
         this.recomputePresence();
