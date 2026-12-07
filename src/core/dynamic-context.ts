@@ -240,31 +240,38 @@ function coverageOf(
   let playing = false;
   const evidence: string[] = [];
   const videoStates = new Set<string>();
+  let videoWindows = 0;
   for (const window of browser?.windows ?? []) {
     const media = window.tab?.media;
     if (
       window.tab?.category === 'video' &&
       media &&
       window.state !== 'minimized'
-    )
+    ) {
       videoStates.add(media.state);
+      videoWindows += 1;
+    }
   }
+  const browserApps: typeof visible = [];
   for (const app of visible) {
     if (isGameClass(app.resourceClass)) {
       percent += app.sharePercent;
       windows += 1;
       playing = true;
       evidence.push(`game ${app.sharePercent} %`);
-    } else if (
-      name !== null &&
-      matchesBrowser(app, name) &&
-      videoStates.size > 0
-    ) {
-      percent += app.sharePercent;
-      windows += 1;
-      playing ||= videoStates.has('playing') || videoStates.has('buffering');
-      evidence.push(`video ${app.sharePercent} %`);
-    }
+    } else if (name !== null && matchesBrowser(app, name))
+      browserApps.push(app);
+  }
+  // The window list cannot say which browser window shows the video, so no
+  // more browser windows count than show one, and the smallest of them: a mail
+  // window beside a video window never makes the pair look like a cinema.
+  for (const app of [...browserApps]
+    .sort((left, right) => left.sharePercent - right.sharePercent)
+    .slice(0, videoWindows)) {
+    percent += app.sharePercent;
+    windows += 1;
+    playing ||= videoStates.has('playing') || videoStates.has('buffering');
+    evidence.push(`video ${app.sharePercent} %`);
   }
   return windows === 0
     ? null

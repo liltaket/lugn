@@ -334,6 +334,68 @@ describe('browser context', () => {
     expect(isTiledCinema(nothingPlays.coverage, config)).toBe(false);
   });
 
+  it('does not count a browser window without a video as a video window', () => {
+    const zenWindow = (share: number, active: boolean) => ({
+      id: 'zen',
+      resourceClass: 'zen',
+      fullscreen: false,
+      active,
+      sharePercent: share,
+    });
+    // Mail in one window, a video playing in another, side by side.
+    const mailAndVideo = browser([
+      { category: 'mail', page: null, media: null },
+      { media: 'playing', focused: false },
+    ]);
+    const twoWindows = browserContext(
+      {
+        browser: mailAndVideo,
+        visibleApplications: [zenWindow(50, true), zenWindow(50, false)],
+        activeApplication: zen,
+      },
+      NOW,
+      null,
+    );
+    expect(twoWindows.coverage).toMatchObject({ percent: 50, windows: 1 });
+    expect(isTiledCinema(twoWindows.coverage, config)).toBe(false);
+
+    // A game beside the browser, which also has a mail window open: only one
+    // browser window can be the video, and which one is unknown.
+    const game = {
+      id: 'steam_app_620',
+      resourceClass: 'steam_app_620',
+      fullscreen: false,
+      active: true,
+      sharePercent: 60,
+    };
+    const withGame = browserContext(
+      {
+        browser: mailAndVideo,
+        visibleApplications: [game, zenWindow(40, false), zenWindow(10, false)],
+        activeApplication: game,
+      },
+      NOW,
+      null,
+    );
+    expect(withGame.coverage).toMatchObject({ percent: 70, windows: 2 });
+    expect(isTiledCinema(withGame.coverage, config)).toBe(false);
+
+    // Two videos in two windows that fill the screen are still one cinema.
+    const twoVideos = browserContext(
+      {
+        browser: browser([
+          { media: 'playing' },
+          { media: 'playing', focused: false },
+        ]),
+        visibleApplications: [zenWindow(50, true), zenWindow(50, false)],
+        activeApplication: zen,
+      },
+      NOW,
+      null,
+    );
+    expect(isTiledCinema(twoVideos.coverage, config)).toBe(true);
+  });
+
   it('ignores a browser feed that has gone quiet', () => {
     const context = browserContext(
       {
