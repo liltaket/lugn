@@ -42,8 +42,20 @@ decisions the latest eight. A player's `observedAt` is only compared with those
 read-back times, so it is capped at the newest shown read-back time (0 with
 none): a player re-observing the same values sends no new snapshot. A page that
 needs more must widen `src/runtime/display-state.ts`. Page files are sent
-gzip-compressed to a client that accepts it, still read from disk on every
-request and never cached.
+gzip-compressed to a client that accepts it and are still read from disk on
+every request. They carry a content hash as `ETag` with `Cache-Control:
+no-cache`, so a reload asks for every file again but an unchanged file comes
+back as `304 Not Modified` instead of in full; the check comes before any
+compression. This replaces `no-store` on purpose: the files may now sit in the
+Hub's disk cache, but they are revalidated on every load, so an update on disk
+is picked up on the next reload as before.
+
+To a client that accepts gzip the stream and the state reply are sent
+compressed too; others get them as plain text. The stream keeps one deflate
+context for the whole connection and flushes after every message and
+heartbeat, so each one decodes as it arrives and a snapshot that differs
+little from the one before costs a few hundred bytes instead of the whole
+snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
