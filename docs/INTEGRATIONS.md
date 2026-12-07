@@ -27,8 +27,10 @@ once subscribed, makes one read-only `/api/states` query to seed configured
 observations; events that arrive meanwhile are held and applied after it.
 Startup subscribes first and waits up to 2 seconds for that query instead of
 making its own, so no change can fall between the snapshot and the
-subscription. Without a subscription by then, startup queries over REST alone
-and the connection queries again once it subscribes. Adapters check the entity
+subscription. Without a subscription by then, or when the connection or its
+query fails first, startup queries over REST alone, and a connection that
+subscribes later queries again. A query's answer is applied unless one that
+started later already has been. Adapters check the entity
 id of every state before validating it, so the thousands of states that belong
 to no configured entity cost almost nothing. Transport creation and HTTP fetch
 are injectable. Live state is time-dependent: query

@@ -262,6 +262,29 @@ describe('Home Assistant state query at startup', () => {
     );
   });
 
+  it('keeps a slow REST answer when the later connection query fails', async () => {
+    let queries = 0;
+    const runtime = await start({
+      homeAssistantSubscribeWaitMs: 20,
+      createHomeAssistantSocket: () => new AnsweringSocket(60),
+      homeAssistantFetch: async (input) => {
+        if (!String(input).endsWith('/api/states')) return Response.json([]);
+        queries += 1;
+        // The REST query goes out first and answers after the connection's
+        // own query has already failed.
+        if (queries > 1) return new Response('busy', { status: 503 });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return Response.json([phone('not_home', earlier)]);
+      },
+    });
+
+    expect(queries).toBe(2);
+    await vi.waitFor(
+      () => expect(runtime.engine.state.presence.home.state).toBe('away'),
+      { timeout: 500 },
+    );
+  });
+
   it('does not wait for a subscription when the connection fails', async () => {
     let queries = 0;
     const started = performance.now();
