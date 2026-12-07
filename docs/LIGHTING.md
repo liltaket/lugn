@@ -431,12 +431,16 @@ and WebSocket `call_service` frames also use the authenticated connection's
 context. Partial
 feedback from the final delivery attempt does not reset the retry budget;
 complete feedback can still confirm that attempt and clear degraded status.
-This applies only to an attempt the adapter accepted or that is still in
-flight. When delivery could not be confirmed (for example Home Assistant was
-unreachable during all three attempts), a later valid state that differs from
-the scene shows the light never changed: it counts as the device recovering
-and starts a fresh bounded convergence attempt, which sends the current scene
-again.
+One case counts as recovery instead: the adapter could not confirm delivery
+of the latest command (for example Home Assistant was unreachable), and the
+report shows every property that command would change still at the value
+observed before it was issued. The light did not move, so the report is not
+partial feedback; it starts a fresh bounded convergence attempt, which sends
+the current scene again. Any other value, including one between the old and
+new level, stays partial feedback for the pending command and never becomes a
+manual override. This recovery is granted once per light and scene revision
+until feedback confirms a command for that light, so an endpoint that fails
+every call cannot turn repeated unchanged reports into unbounded retries.
 
 ## Manual adjustment after scene application
 

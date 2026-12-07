@@ -891,9 +891,17 @@ export class LugnEngine {
   private readonly fastPathEventByCommand = new Map<string, string>();
   private readonly acceptedLightingCommandIds = new Set<string>();
   private readonly inFlightLightingCommandIds = new Set<string>();
-  // Pending commands whose adapter could not confirm delivery and for which no
-  // feedback has been attributed yet. They cannot be producing partial state.
-  private readonly undeliveredLightingCommandIds = new Set<string>();
+  // Pending commands whose adapter could not confirm delivery, with the
+  // values observed before they were issued. A later report of exactly those
+  // values shows the light never changed, which counts as a recovery.
+  private readonly undeliveredLightingCommands = new Map<
+    string,
+    { deliveryKey: string; observedBefore: LightingValues }
+  >();
+  // Delivery keys that already used that recovery; cleared when feedback
+  // confirms a command for the light, so an endpoint that keeps failing cannot
+  // grant unlimited retries.
+  private readonly undeliveredRecoveryKeys = new Set<string>();
   private readonly lightingTransportsInFlight = new Map<string, string>();
   private readonly fastPathMonotonicOrigins = new Map<string, number>();
   private readonly fastPathTimeoutTimers = new Map<string, TimerHandle>();
@@ -4446,6 +4454,7 @@ export class LugnEngine {
     )
       return;
     const deliveryKey = this.lightingDeliveryKey(revision, target);
+    const observedBefore = { ...this.requireDevice(target).observed };
     const deliveryAttempt =
       (this.lightingDeliveryAttempts.get(deliveryKey) ?? 0) + 1;
     this.lightingDeliveryAttempts.set(deliveryKey, deliveryAttempt);
@@ -4465,7 +4474,7 @@ export class LugnEngine {
         this.lightingFeedbackTimers.delete(command.id);
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
-        this.undeliveredLightingCommandIds.delete(command.id);
+        this.undeliveredLightingCommands.delete(command.id);
         if (
           !this.ledger.cancel(
             command.id,
@@ -4702,7 +4711,10 @@ export class LugnEngine {
       if (command.status === 'pending') {
         command.diagnosticReason =
           'Lighting adapter did not confirm delivery; the requested state may still have taken effect';
-        this.undeliveredLightingCommandIds.add(command.id);
+        this.undeliveredLightingCommands.set(command.id, {
+          deliveryKey,
+          observedBefore,
+        });
       }
       const currentIntent = this.isCurrentLightingDeliveryIntent(
         command,
@@ -4839,7 +4851,7 @@ export class LugnEngine {
     if (observation.commandId) {
       this.inFlightLightingCommandIds.delete(observation.commandId);
       this.acceptedLightingCommandIds.delete(observation.commandId);
-      this.undeliveredLightingCommandIds.delete(observation.commandId);
+      this.undeliveredLightingCommands.delete(observation.commandId);
     }
     if (observation.availability === 'unavailable') {
       // A new outage after a long-running healthy scene needs its own bounded
@@ -4904,9 +4916,6 @@ export class LugnEngine {
     const feedbackTime = this.clock.now();
     // Capture before attributing any properties: an ON echo can confirm power
     // while the same HA event still contains an intermediate brightness.
-    // A command whose delivery failed (for example while Home Assistant was
-    // down) is not producing intermediate state: a mismatching report then
-    // means the light never changed and counts as a recovery.
     const pendingHaProperties = new Set(
       observation.commandId === undefined &&
         observation.provenance?.actor.type === 'home_assistant'
@@ -4921,19 +4930,27 @@ export class LugnEngine {
             return (
               pending !== undefined &&
               pending.id === this.latestCommandId(observation.target) &&
-              !this.undeliveredLightingCommandIds.has(pending.id) &&
               feedbackTime - pending.issuedAt < this.convergenceTimeoutMs
             );
           })
         : [],
     );
+    const unchangedAfterUndelivered =
+      pendingHaProperties.size > 0 &&
+      this.reportsUnchangedAfterUndelivered(observation);
     const recovered =
       device.availability !== 'available' &&
       !(
         device.availability === 'degraded' &&
-        (pendingHaProperties.size > 0 ||
+        ((pendingHaProperties.size > 0 && !unchangedAfterUndelivered) ||
           this.enforcedLightingTargets.has(observation.target))
       );
+    if (recovered && unchangedAfterUndelivered) {
+      const latest = this.undeliveredLightingCommands.get(
+        this.latestCommandId(observation.target) ?? '',
+      );
+      if (latest) this.undeliveredRecoveryKeys.add(latest.deliveryKey);
+    }
     // Partial feedback for our final attempt is not an independent recovery
     // event: it must not grant another three deliveries or remove degradation.
     if (device.availability !== 'degraded' || recovered)
@@ -4998,7 +5015,21 @@ export class LugnEngine {
       if (command) {
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
-        this.undeliveredLightingCommandIds.delete(command.id);
+        // A value the light already had before the command proves nothing.
+        const undelivered = this.undeliveredLightingCommands.get(command.id);
+        if (
+          undelivered &&
+          !lightingFeedbackMatches(
+            property,
+            undelivered.observedBefore[property],
+            value,
+          )
+        )
+          this.undeliveredLightingCommands.delete(command.id);
+        if (command.status === 'confirmed')
+          this.undeliveredRecoveryKeys.delete(
+            this.lightingDeliveryKey(command.revision, observation.target),
+          );
       }
       const supersededCommand =
         !command &&
@@ -5659,9 +5690,9 @@ export class LugnEngine {
     for (const commandId of this.acceptedLightingCommandIds)
       if (!pendingLightingIds.has(commandId))
         this.acceptedLightingCommandIds.delete(commandId);
-    for (const commandId of this.undeliveredLightingCommandIds)
+    for (const commandId of this.undeliveredLightingCommands.keys())
       if (!pendingLightingIds.has(commandId))
-        this.undeliveredLightingCommandIds.delete(commandId);
+        this.undeliveredLightingCommands.delete(commandId);
     for (const [commandId, timer] of this.lightingFeedbackTimers) {
       if (!pendingLightingIds.has(commandId)) {
         this.clock.clearTimeout(timer);
@@ -5968,6 +5999,8 @@ export class LugnEngine {
     if (target === undefined) {
       this.lightingDeliveryAttempts.clear();
       this.exhaustedLightingDeliveryKeys.clear();
+      // A room-wide attempt is fresh; a per-light recovery keeps the limit.
+      this.undeliveredRecoveryKeys.clear();
       return;
     }
     for (const key of this.lightingDeliveryAttempts.keys()) {
@@ -5977,6 +6010,49 @@ export class LugnEngine {
       if (key.endsWith(`:${target}`))
         this.exhaustedLightingDeliveryKeys.delete(key);
     }
+  }
+
+  /**
+   * True when the latest command for the light could not be confirmed as
+   * delivered and the report shows every property that command would change
+   * still at its value from before the command: the light never moved, so
+   * the report is not partial feedback. Granted once per delivery key until
+   * feedback confirms a command for the light.
+   */
+  private reportsUnchangedAfterUndelivered(
+    observation: LightingObservation,
+  ): boolean {
+    const commandId = this.latestCommandId(observation.target);
+    if (commandId === undefined) return false;
+    const undelivered = this.undeliveredLightingCommands.get(commandId);
+    if (
+      !undelivered ||
+      this.undeliveredRecoveryKeys.has(undelivered.deliveryKey)
+    )
+      return false;
+    const command = this.ledger.records.find(
+      (record) => record.id === commandId,
+    );
+    if (!command || command.status !== 'pending') return false;
+    let reportedUnchanged = false;
+    for (const property of LightingProperties) {
+      const desired = command.desired[property];
+      const reported = observation.values[property];
+      const before = undelivered.observedBefore[property];
+      if (desired === undefined || reported === undefined) continue;
+      if (
+        before !== undefined &&
+        lightingFeedbackMatches(property, desired, before)
+      )
+        continue;
+      if (
+        before === undefined ||
+        !lightingFeedbackMatches(property, before, reported)
+      )
+        return false;
+      reportedUnchanged = true;
+    }
+    return reportedUnchanged;
   }
 
   private markLightingDeliveryExhausted(
