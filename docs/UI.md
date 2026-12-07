@@ -118,6 +118,14 @@ address, sound output). Saves use the same session, same-origin and CSRF checks
 and generation conflict detection. See
 [Computer integration](COMPUTER.md#fast-wiim-optical-switching).
 
+The panel's own files under `/ui/` are sent gzip-compressed when the browser
+accepts it (text only; fonts and images as they are), compressed once per
+version of a file. Each carries a weak `ETag` with `cache-control: no-cache`,
+so the browser keeps the file and asks each time; an unchanged file is a
+bodyless 304. Files are still read on every request, so an edit is served at
+once. The service worker does not change: it still fetches from the network
+and only falls back to its offline copies.
+
 ## Current Hub dashboard
 
 Lugn serves its own room dashboard for Nest Hubs. It is a custom Lugn page, not
