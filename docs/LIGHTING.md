@@ -431,6 +431,12 @@ and WebSocket `call_service` frames also use the authenticated connection's
 context. Partial
 feedback from the final delivery attempt does not reset the retry budget;
 complete feedback can still confirm that attempt and clear degraded status.
+This applies only to an attempt the adapter accepted or that is still in
+flight. When delivery could not be confirmed (for example Home Assistant was
+unreachable during all three attempts), a later valid state that differs from
+the scene shows the light never changed: it counts as the device recovering
+and starts a fresh bounded convergence attempt, which sends the current scene
+again.
 
 ## Manual adjustment after scene application
 

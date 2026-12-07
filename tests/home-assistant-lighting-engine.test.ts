@@ -189,4 +189,93 @@ describe('Home Assistant lighting feedback in the engine', () => {
     );
     engine.dispose();
   });
+
+  it.each([5_000, 20_000, 45_000, 90_000])(
+    'sends the current scene again when the light returns after a %i ms HA outage',
+    async (outageMs) => {
+      const clock = new FakeClock(1_000);
+      let haUp = true;
+      const bodies: unknown[] = [];
+      const adapter = new HomeAssistantLightingAdapter(
+        {
+          baseUrl: 'http://home-assistant.test:8123',
+          token: 'test-token',
+          entities: { 'lighting.desk': 'light.study_desk' },
+        },
+        async (_input, init) => {
+          if (!haUp) throw new TypeError('fetch failed');
+          bodies.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 200 });
+        },
+        clock,
+      );
+      const engine = new LugnEngine(clock, {
+        adapter,
+        deviceIds: ['lighting.desk'],
+        scenes: [
+          {
+            id: 'scene.a',
+            name: 'A',
+            lighting: { 'lighting.desk': { power: true, brightness: 20 } },
+          },
+          {
+            id: 'scene.b',
+            name: 'B',
+            lighting: { 'lighting.desk': { power: true, brightness: 60 } },
+          },
+        ],
+      });
+      const deskAt = (brightnessPct: number) => ({
+        event_type: 'state_changed' as const,
+        data: {
+          entity_id: 'light.study_desk',
+          new_state: {
+            entity_id: 'light.study_desk',
+            state: 'on',
+            last_updated: new Date(clock.now()).toISOString(),
+            attributes: { brightness: Math.round((brightnessPct * 255) / 100) },
+          },
+        },
+      });
+      const advance = async (ms: number, step: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += step) {
+          clock.advanceBy(step);
+          await flushMicrotasks();
+        }
+      };
+
+      await engine.activateScene('scene.a', user);
+      adapter.acceptStateChangedEvent(deskAt(20));
+      await flushMicrotasks();
+
+      // All three deliveries of scene B fail while HA is down.
+      haUp = false;
+      await engine.activateScene('scene.b', user);
+      await advance(outageMs, 500);
+      expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
+        'degraded',
+      );
+
+      // HA returns and reports the lamp still at scene A's level.
+      haUp = true;
+      bodies.length = 0;
+      adapter.acceptStateChangedEvent(deskAt(20));
+      await flushMicrotasks();
+      await advance(5_000, 250);
+
+      expect(bodies).toContainEqual(
+        expect.objectContaining({ brightness_pct: 60 }),
+      );
+      adapter.acceptStateChangedEvent(deskAt(60));
+      await flushMicrotasks();
+      expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
+        'available',
+      );
+      expect(
+        engine.state.lighting.devices['lighting.desk']?.ownership.brightness
+          ?.kind,
+      ).toBe('scene');
+      engine.dispose();
+    },
+  );
 });

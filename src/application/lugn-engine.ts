@@ -891,6 +891,9 @@ export class LugnEngine {
   private readonly fastPathEventByCommand = new Map<string, string>();
   private readonly acceptedLightingCommandIds = new Set<string>();
   private readonly inFlightLightingCommandIds = new Set<string>();
+  // Pending commands whose adapter could not confirm delivery and for which no
+  // feedback has been attributed yet. They cannot be producing partial state.
+  private readonly undeliveredLightingCommandIds = new Set<string>();
   private readonly lightingTransportsInFlight = new Map<string, string>();
   private readonly fastPathMonotonicOrigins = new Map<string, number>();
   private readonly fastPathTimeoutTimers = new Map<string, TimerHandle>();
@@ -4462,6 +4465,7 @@ export class LugnEngine {
         this.lightingFeedbackTimers.delete(command.id);
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
+        this.undeliveredLightingCommandIds.delete(command.id);
         if (
           !this.ledger.cancel(
             command.id,
@@ -4695,9 +4699,11 @@ export class LugnEngine {
       retryMode = 'confirmed_empty_off';
     if (dispatchFailed && isLightingDeliveryUnknownError(dispatchError)) {
       this.acceptedLightingCommandIds.delete(command.id);
-      if (command.status === 'pending')
+      if (command.status === 'pending') {
         command.diagnosticReason =
           'Lighting adapter did not confirm delivery; the requested state may still have taken effect';
+        this.undeliveredLightingCommandIds.add(command.id);
+      }
       const currentIntent = this.isCurrentLightingDeliveryIntent(
         command,
         retryMode,
@@ -4833,6 +4839,7 @@ export class LugnEngine {
     if (observation.commandId) {
       this.inFlightLightingCommandIds.delete(observation.commandId);
       this.acceptedLightingCommandIds.delete(observation.commandId);
+      this.undeliveredLightingCommandIds.delete(observation.commandId);
     }
     if (observation.availability === 'unavailable') {
       // A new outage after a long-running healthy scene needs its own bounded
@@ -4897,6 +4904,9 @@ export class LugnEngine {
     const feedbackTime = this.clock.now();
     // Capture before attributing any properties: an ON echo can confirm power
     // while the same HA event still contains an intermediate brightness.
+    // A command whose delivery failed (for example while Home Assistant was
+    // down) is not producing intermediate state: a mismatching report then
+    // means the light never changed and counts as a recovery.
     const pendingHaProperties = new Set(
       observation.commandId === undefined &&
         observation.provenance?.actor.type === 'home_assistant'
@@ -4911,6 +4921,7 @@ export class LugnEngine {
             return (
               pending !== undefined &&
               pending.id === this.latestCommandId(observation.target) &&
+              !this.undeliveredLightingCommandIds.has(pending.id) &&
               feedbackTime - pending.issuedAt < this.convergenceTimeoutMs
             );
           })
@@ -4987,6 +4998,7 @@ export class LugnEngine {
       if (command) {
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
+        this.undeliveredLightingCommandIds.delete(command.id);
       }
       const supersededCommand =
         !command &&
@@ -5647,6 +5659,9 @@ export class LugnEngine {
     for (const commandId of this.acceptedLightingCommandIds)
       if (!pendingLightingIds.has(commandId))
         this.acceptedLightingCommandIds.delete(commandId);
+    for (const commandId of this.undeliveredLightingCommandIds)
+      if (!pendingLightingIds.has(commandId))
+        this.undeliveredLightingCommandIds.delete(commandId);
     for (const [commandId, timer] of this.lightingFeedbackTimers) {
       if (!pendingLightingIds.has(commandId)) {
         this.clock.clearTimeout(timer);
