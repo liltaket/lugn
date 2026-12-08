@@ -20,6 +20,7 @@ export interface ExperienceApi {
     intelligence?: unknown;
     displayPower?: unknown;
     opticalSwitch?: unknown;
+    deviceInfo?: unknown;
   };
   request(
     route: ExperienceRoute,

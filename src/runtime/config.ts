@@ -19,6 +19,7 @@ import {
 } from '../adapters/assistant-entities-mqtt.js';
 import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
 import { Lamp15ConfigSchema } from '../adapters/lamp15.js';
+import { Lb100ConfigSchema } from '../adapters/lb100.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
@@ -536,6 +537,11 @@ const FileConfigSchema = z
      * their homeAssistant.entities mappings as the stock-firmware fallback.
      */
     lamp15: Lamp15ConfigSchema.optional(),
+    /**
+     * The Cleverio LB100 strip's native firmware. Its target is a Lugn light
+     * of its own, not mapped in homeAssistant.entities.
+     */
+    lb100: Lb100ConfigSchema.optional(),
     lightingControlModes: LightingControlModesSchema.default({}),
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
@@ -682,6 +688,24 @@ const FileConfigSchema = z
     const configuredLights = new Set(
       Object.keys(config.homeAssistant.entities),
     );
+    if (config.lb100) {
+      const target = config.lb100.target;
+      if (configuredLights.has(target))
+        context.addIssue({
+          code: 'custom',
+          path: ['lb100', 'target'],
+          message: `LB100 target ${target} is driven natively: remove it from homeAssistant.entities`,
+        });
+      if (
+        target === config.lamp15?.front.target ||
+        target === config.lamp15?.rear.target
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['lb100', 'target'],
+          message: `LB100 target ${target} is already a lamp15 target`,
+        });
+    }
     for (const target of Object.keys(config.homeAssistant.wledCct)) {
       if (!configuredLights.has(target))
         context.addIssue({
@@ -697,6 +721,8 @@ const FileConfigSchema = z
         message: 'At least one Home Assistant light mapping is required',
       });
     }
+    // From here on a light is any Lugn light, Home Assistant or native.
+    if (config.lb100) configuredLights.add(config.lb100.target);
     if (config.lamp15)
       for (const side of ['front', 'rear'] as const) {
         const target = config.lamp15[side].target;
@@ -845,6 +871,7 @@ export type RuntimeConfig = {
     music: z.output<typeof WiimMusicMappingsSchema>;
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
+  lb100?: z.output<typeof Lb100ConfigSchema>;
   lamp15?: Omit<z.output<typeof Lamp15ConfigSchema>, 'ambilight'> & {
     /** The screen ambilight request, with its bearer token resolved. */
     ambilight?: { token: string; enterMs: number; leaveMs: number };
@@ -1100,6 +1127,7 @@ export function loadRuntimeConfig(
     ...(fileConfig.lamp15 === undefined
       ? {}
       : { lamp15: loadLamp15Config(fileConfig.lamp15, environment) }),
+    ...(fileConfig.lb100 === undefined ? {} : { lb100: fileConfig.lb100 }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),

@@ -25,6 +25,10 @@ Current configuration covers:
   settings in the control panel (see [Computer integration](COMPUTER.md)),
   and the defaults for fast WiiM Optical switching (`opticalSwitch`, on by
   default), also tunable in the panel;
+- lights Lugn drives directly on their own firmware: `lamp15` (the monitor
+  light bar, with its Home Assistant entities as fallback) and `lb100` (the
+  Cleverio strip, not a Home Assistant entity); see
+  [Lighting](LIGHTING.md#cleverio-lb100-strip-on-native-firmware);
 - prelight targets and duration;
 - scenes and optional Bed/Desk Hub roles, Cast receiver addresses and tokens;
 - optional `display.rules`: what each Hub shows depending on home/away, the

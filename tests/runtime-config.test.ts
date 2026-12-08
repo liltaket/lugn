@@ -520,6 +520,70 @@ describe('runtime configuration cross references', () => {
       ).message,
     ).toContain('white only');
   });
+  it('accepts the LB100 strip as a native light outside homeAssistant.entities', () => {
+    const stripConfig = (
+      lb100: unknown,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      ...minimal,
+      lb100,
+      ...extra,
+    });
+    const lb100 = { target: 'lighting.cleverio_bar', host: '192.0.2.137' };
+    expect(loadConfig(stripConfig(lb100)).lb100).toEqual({
+      ...lb100,
+      discover: true,
+      controlPort: 21326,
+      streamPort: 21324,
+      httpPort: 80,
+      pollMs: 5_000,
+      infoPollMs: 60_000,
+      transitionMs: 500,
+      brightness: { minPermille: 1, maxPermille: 1000, gamma: 2.2 },
+      boot: {},
+    });
+    // Scenes, control modes and Dynamisk may name it like any other light.
+    const config = loadConfig(
+      stripConfig(lb100, {
+        scenes: [
+          {
+            id: 'scene.red',
+            name: 'Red',
+            lighting: {
+              'lighting.cleverio_bar': { power: true, rgb: [255, 0, 0] },
+            },
+          },
+        ],
+        lightingControlModes: { 'lighting.cleverio_bar': 'enforce' },
+      }),
+    );
+    expect(config.scenes?.[0]?.lighting).toHaveProperty(
+      'lighting.cleverio_bar',
+    );
+    expect(
+      loadConfig(
+        stripConfig({ ...lb100, boot: { calib: { warm_k: 2600, floor: 9 } } }),
+      ).lb100?.boot,
+    ).toEqual({ calib: { warm_k: 2600, floor: 9 } });
+    for (const invalid of [
+      { ...lb100, host: 'lb100.local' },
+      { target: lb100.target, discover: false },
+      { ...lb100, infoPollMs: 1_000 },
+      { ...lb100, controlPort: 0 },
+      { ...lb100, boot: { calib: { unknown_gain: 1 } } },
+      { ...lb100, curve: 'bouncy' },
+      { ...lb100, unknown: true },
+    ])
+      expect(() => loadConfig(stripConfig(invalid))).toThrow(
+        'Invalid configuration',
+      );
+    const mapped = Object.keys(minimal.homeAssistant.entities)[0]!;
+    expect(
+      captureConfigError(() =>
+        loadConfig(stripConfig({ ...lb100, target: mapped })),
+      ).message,
+    ).toContain('remove it from homeAssistant.entities');
+  });
   it('resolves the screen ambilight token and needs the display server', () => {
     const environment = {
       HA_TOKEN: 'deterministic-test-token',

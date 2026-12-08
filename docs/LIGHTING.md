@@ -6,6 +6,7 @@ The sections to open instead of the whole file:
 
 - [Goals](#goals) — what lighting must guarantee
 - [Scenes](#scenes) — room-wide presets, including dedicated WLED CCT white strips
+- [Monitor light bar on native firmware (lamp15)](#monitor-light-bar-on-native-firmware-lamp15), [Cleverio LB100 strip on native firmware](#cleverio-lb100-strip-on-native-firmware) — lights Lugn drives directly over UDP, the LB100's device details
 - [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
 - [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
 - [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
@@ -301,6 +302,99 @@ The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
 have these built-in room-wide definitions.
 
+### Cleverio LB100 strip on native firmware
+
+The Cleverio LB100 RGBCW strip (`lighting.cleverio_bar`) runs Lugn's own
+firmware (`agents/linux/ambilight/firmware-lb100/`, its `PROTOCOL.md` is the
+wire contract). Lugn drives it directly, as it drives the lamp15 front: white
+and colour over binary UDP control on port 21326 with the status reply as the
+ack, state from status polls, realtime frames on port 21324. There is no Home
+Assistant entity and no fallback: the target must **not** be mapped in
+`homeAssistant.entities`, and scenes, control modes, Dynamisk and the Hub name
+it like any other light.
+
+```json
+"lb100": {
+  "target": "lighting.cleverio_bar",
+  "host": "192.0.2.137"
+}
+```
+
+Optional settings and defaults:
+
+- `host` (optional IPv4), `discover` (true): as for lamp15. The configured
+  host is tried first; when it does not answer, Lugn broadcasts a status
+  request on the control port and follows the strip to its new DHCP address.
+- `controlPort` (21326), `streamPort` (21324), `httpPort` (80).
+- `pollMs` (5000): status poll. Two missed polls followed by a search that
+  finds nothing, or an unanswered command (300 ms, one retry, one search),
+  report the light `unavailable`; an unanswered command fails as
+  delivery-unknown. The next reply brings it back as a recovery.
+- `infoPollMs` (60000, at least 10000): `GET /info` for the device details
+  below, with a 2 s timeout; also right after first contact and every reboot.
+- `transitionMs` (500): the strip's own fade for ordinary commands;
+  `immediate` commands (entry prelight, Dynamisk's instant steps) use 0.
+- `curve` (absent): `linear`, `smooth` or `smoother` sent with every command;
+  absent leaves the firmware's default (`smoother`, the premium curve). A
+  command mid-fade continues from the current value and speed either way.
+- `brightness.minPermille` (1), `brightness.maxPermille` (1000),
+  `brightness.gamma` (2.2): Lugn's brightness is linear light, the firmware's
+  permille is perceptual, mapped as for the lamp15 front (12 % is 369 ‰).
+- `boot.calib`: calibration pushed with `POST /calib` when Lugn first reaches
+  the strip and after every reboot, by the firmware's key names (`period`,
+  `d0_*`, `cap_*`, `total_cap`, `floor`, `split_on`, `split_off`, `gamma`,
+  `wb_*`, `lum_cw`, `lum_ww`, `cold_k`, `warm_k`, `lum_norm`, `knee_lo`,
+  `knee_hi`, `blend`, `blend_k`, `blend_gain`, `dither*`, `stream_max`,
+  `stream_tau`). `warm_k`/`cold_k` (2700/6500 when absent) also bound the
+  colour temperature Lugn sends. `boot.preferStreamSource` (IPv4) is pushed as
+  `prefer`: that realtime sender takes over the strip at once.
+
+Mapping: a colour temperature is a WHITE command (permille + kelvin, clamped to
+the strip's white points); an RGB colour is a COLOR command with the gamma
+undone into a linear 16-bit direction; off is OFF, which also ends a stream
+Lugn itself sent in the last 3 s (another sender's stream is left alone). A
+brightness-only change keeps the current white or colour; with nothing known
+yet the strip keeps its own last values. State comes from the status reply's
+targets (a fade reads as its end point); values Lugn sent read back exactly,
+others are converted back (a raw drive from another client reads as on, mode
+unknown).
+
+**Reboots.** Settings and the light are RAM only on the strip. A `boot_id`
+in a status reply other than the last one, or in `/info` (which then asks for
+a status poll at once), means it restarted: Lugn reports the light
+`unavailable`, pushes `boot.calib`, reads `/info`, and the engine re-applies
+the scene as a recovery, never a manual change.
+
+**Realtime.** `Lb100Controller.sendFrame` streams linear light (three channels
+as DRGB16, five R, G, B, CW, WW as RGBCW16, or an LED strip's 3 × n frame as
+its mean) while the strip answers, is on, and no other sender streams; after
+the frame's timeout (1-10 s) the strip fades back to its own state. Nothing in
+Lugn streams to it yet: Dynamisk drives it with ordinary commands, and the
+desktop ambilight can stream to it directly (`lugn-ambilight --target wled`).
+
+**Device details.** The panel overview (`GET /ui/api/overview` and its event
+stream) carries `deviceInfo`, keyed by Lugn device id; the panel shows it under
+Belysning → "Om enheterna". For the LB100:
+
+| Field                  | Meaning                                                           |
+| ---------------------- | ----------------------------------------------------------------- |
+| `kind`                 | `"lb100"`                                                         |
+| `deviceId`, `host`     | Lugn device id; the address it answers at (null until found)      |
+| `reachable`            | answers status requests now                                       |
+| `lastSeenAt`, `infoAt` | epoch ms of the last status reply or `/info`; of the last `/info` |
+| `firmware`, `uptimeS`  | e.g. `"0.1.19"`; seconds since boot                               |
+| `bootId`               | random per boot                                                   |
+| `resetReason`          | 0 power-on, 1 reboot, 2 watchdog, 5-10 crash                      |
+| `rssiDbm`              | Wi-Fi signal                                                      |
+| `confirmed`            | the running image is confirmed (a reset keeps it)                 |
+| `temperatureC`         | chip temperature (the controller board, next to the drivers)      |
+| `temperatureMaxC`      | highest since boot                                                |
+| `thermalState`         | over-temperature guard: 0 normal, 1 derated (30 % cap), 2 off     |
+| `thermalScalePermille` | the guard's output scale                                          |
+
+Every field but `kind`, `deviceId` and `reachable` may be null: before first
+contact, or on firmware without that reading (0.1.18 has no guard fields).
+
 ## Automatic entry policy
 
 Confirmed entry activates the current/default lighting scene at any hour,
@@ -338,7 +432,8 @@ never adjusted externally, set its semantic ID to `enforce` in `config.json`:
 }
 ```
 
-Every key must be mapped in `homeAssistant.entities`. Restart Lugn after
+Every key must be a configured light (`homeAssistant.entities` or the `lb100`
+target). Restart Lugn after
 changing configuration. Saved desired values remain intact; select a scene
 to replace any older overrides. This setting is opt-in and also works for other
 lights; it does not depend on the Cleverio entity name.

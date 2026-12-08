@@ -54,6 +54,7 @@
     <script type="module" src="/ui/presence.js"></script>
     <script type="module" src="/ui/display-power.js"></script>
     <script type="module" src="/ui/optical-switch.js"></script>
+    <script type="module" src="/ui/device-info.js"></script>
     <script type="module" src="/ui/photo-people.js"></script>
   </head>
   <body>
@@ -1705,6 +1706,26 @@
             <p class="mapping-summary" id="mapping-summary"></p>
           </div>
           <div class="light-list" id="light-list"></div>
+        </section>
+
+        <section
+          class="display-power-section"
+          data-pages="belysning"
+          id="device-info-section"
+          aria-labelledby="device-info-title"
+          hidden
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="device-info-title">Om enheterna</h2>
+              <p>
+                Lampor som Lugn styr direkt: version, hur länge de varit igång,
+                Wi-Fi och temperatur. Värmeskyddet dämpar eller släcker ljuset
+                av sig självt om styrkortet blir för varmt.
+              </p>
+            </div>
+          </div>
+          <div class="computer-list" id="device-info-list"></div>
         </section>
 
         <section

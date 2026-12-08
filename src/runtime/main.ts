@@ -50,6 +50,8 @@ import { AmbilightRequest } from '../application/lamp15-ambilight.js';
 import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
 import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
+import { createLb100Transport } from './lb100-transport.js';
+import { DeviceInfoApi } from '../application/device-info-api.js';
 import { HomeAssistantSwitchAdapter } from '../adapters/home-assistant-switch.js';
 import {
   HomeAssistantWebSocketTransport,
@@ -189,15 +191,26 @@ export async function startRuntime(
     },
     homeAssistantFetch,
     systemClock,
-    config.lamp15
-      ? {
-          lamp15: {
-            config: withoutAmbilight(config.lamp15),
-            transport: createLamp15Transport(),
-            log: (message) => console.info(`[lugn] ${message}`),
-          },
-        }
-      : {},
+    {
+      ...(config.lamp15
+        ? {
+            lamp15: {
+              config: withoutAmbilight(config.lamp15),
+              transport: createLamp15Transport(),
+              log: (message: string) => console.info(`[lugn] ${message}`),
+            },
+          }
+        : {}),
+      ...(config.lb100
+        ? {
+            lb100: {
+              config: config.lb100,
+              transport: createLb100Transport(),
+              log: (message: string) => console.info(`[lugn] ${message}`),
+            },
+          }
+        : {}),
+    },
   );
   const goveeLighting = config.govee
     ? new GoveePresetLightingAdapter(
@@ -296,7 +309,10 @@ export async function startRuntime(
   const homeAssistantPrinter = config.homeAssistant.printer
     ? new HomeAssistantPrinterAdapter(config.homeAssistant.printer, systemClock)
     : undefined;
-  const deviceIds = Object.keys(config.homeAssistant.entities);
+  const deviceIds = [
+    ...Object.keys(config.homeAssistant.entities),
+    ...(config.lb100 ? [config.lb100.target] : []),
+  ];
   const baseScenes = withRoomPresets(config.scenes ?? defaultScenes, deviceIds);
   const defaultSceneId = resolveRoomDefaultSceneId(
     config.defaultSceneId,
@@ -642,16 +658,19 @@ export async function startRuntime(
     ),
   });
   const opticalAgents = new Map<string, OpticalAgentSource>();
-  const experience = new OpticalSwitchApi(
-    new DisplayPowerApi(
-      new IntelligenceApi(
-        new RoutineApi(routines, routineStore),
-        computerIntelligence.service,
+  const experience = new DeviceInfoApi(
+    new OpticalSwitchApi(
+      new DisplayPowerApi(
+        new IntelligenceApi(
+          new RoutineApi(routines, routineStore),
+          computerIntelligence.service,
+        ),
+        displaySettings,
       ),
-      displaySettings,
+      opticalSwitchSettings,
+      opticalAgents,
     ),
-    opticalSwitchSettings,
-    opticalAgents,
+    homeAssistantLighting.lb100 ? [homeAssistantLighting.lb100] : [],
   );
   let syncingHomeAssistantStates = false;
   let homeAssistantConnection: HomeAssistantConnection | undefined;
