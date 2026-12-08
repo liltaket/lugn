@@ -31,7 +31,6 @@ static const char *TAG = "dial";
 #define PEER_N              4
 #define PEER_TTL_US         30000000  // a status client gets events for 30 s
 #define RESEND_US           40000     // each event goes out twice, 40 ms apart
-#define FORGET_ID_US        5000000   // after 5 s of silence the same id is a new event
 #define ADC_EVERY_US        2000000
 
 typedef struct { uint32_t t_us; uint8_t level; } edge_rec_t;
@@ -158,16 +157,15 @@ static void dial_task(void *arg)
             edge_rec_t e = s_ring[s_tail];
             s_tail = (uint16_t)((s_tail + 1) & (RING_SIZE - 1));
             if (uart_dec_edge(&s_dec, e.t_us, e.level != 0, &out) == 1 &&
-                dial_parser_byte(&s_parser, (uint8_t)out, &ev)) {
+                dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
                 have = true;
                 break;   // one event per pass; the rest waits in the ring
             }
         }
         if (!have && uart_dec_idle(&s_dec, (uint32_t)now, &out) == 1 &&
-            dial_parser_byte(&s_parser, (uint8_t)out, &ev)) {
+            dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
             have = true;
         }
-        if (s_st.last_us != 0 && now - s_st.last_us > FORGET_ID_US) dial_parser_forget(&s_parser);
 
         if (have) {
             s_st.events++;

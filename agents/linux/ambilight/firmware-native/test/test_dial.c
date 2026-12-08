@@ -16,15 +16,23 @@ static int hexbytes(const char *hex, uint8_t *out)
     return n;
 }
 
-static int feed(dial_parser_t *p, const char *hex, dial_event_t *evs, int max)
+// Bytes at 4800 baud: about 2 ms each, starting at `t_us`.
+static int feed_at(dial_parser_t *p, const char *hex, int64_t t_us, dial_event_t *evs, int max)
 {
     uint8_t b[256];
     int n = hexbytes(hex, b), k = 0;
     for (int i = 0; i < n; ++i) {
         dial_event_t ev;
-        if (dial_parser_byte(p, b[i], &ev) && k < max) evs[k++] = ev;
+        if (dial_parser_byte(p, b[i], t_us + 2083 * i, &ev) && k < max) evs[k++] = ev;
     }
     return k;
+}
+
+static int64_t s_t;
+static int feed(dial_parser_t *p, const char *hex, dial_event_t *evs, int max)
+{
+    s_t += 100000;
+    return feed_at(p, hex, s_t, evs, max);
 }
 
 int main(void)
@@ -65,17 +73,26 @@ int main(void)
     k = feed(&p, "5a0e020900000073", ev, 16);
     CHECK(k == 0 && p.bad_cmd == 1, "unknown command");
 
-    // The same id after forgetting counts again.
+    // The same id within DIAL_FORGET_US is a repeat; after a longer silence it is new.
     dial_parser_init(&p);
-    k = feed(&p, "5a0f020100000000", ev, 16);   // sum: 5a+0f+02+01 = 6c, not 00
+    k = feed_at(&p, "5a0f020100000000", 0, ev, 16);   // sum: 5a+0f+02+01 = 6c, not 00
     CHECK(k == 0, "bad sum");
-    k = feed(&p, "5a0f02010000006c", ev, 16);
+    k = feed_at(&p, "5a0f02010000006c", 20000, ev, 16);
     CHECK(k == 1 && ev[0].cmd == DIAL_PRESS, "press");
-    k = feed(&p, "5a0f02010000006c", ev, 16);
+    k = feed_at(&p, "5a0f02010000006c", 60000, ev, 16);
     CHECK(k == 0, "repeat");
-    dial_parser_forget(&p);
-    k = feed(&p, "5a0f02010000006c", ev, 16);
-    CHECK(k == 1, "after forget");
+    k = feed_at(&p, "5a0f02010000006c", 60000 + DIAL_FORGET_US + 1, ev, 16);
+    CHECK(k == 1, "same id after a silence");
+
+    // Seen 2026-12-08 on 1.2.0: the first event after a silence came out twice. Its
+    // three copies, arriving long after the previous event, must make one event.
+    dial_parser_init(&p);
+    k = feed_at(&p, "5a240206000000865a24020600000086", 0, ev, 16);
+    CHECK(k == 1 && ev[0].cmd == DIAL_LONG_PRESS, "long press");
+    k = feed_at(&p,
+                "5a250206000000875a250206000000875a25020600000087",
+                30000000, ev, 16);
+    CHECK(k == 1 && ev[0].id == 0x25, "long press after 30 s silence: one event, got %d", k);
 
     if (fails) {
         printf("test_dial: %d failure(s)\n", fails);

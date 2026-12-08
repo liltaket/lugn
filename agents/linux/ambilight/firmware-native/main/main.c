@@ -49,7 +49,7 @@ static const char *TAG = "lamp15";
 
 #define FW_MAJOR            1
 #define FW_MINOR            2
-#define FW_PATCH            0
+#define FW_PATCH            1
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
 #if LAMP15_PROBE

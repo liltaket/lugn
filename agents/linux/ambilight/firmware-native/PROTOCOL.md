@@ -1,4 +1,4 @@
-# lamp15 native firmware 1.2.0: control protocol
+# lamp15 native firmware 1.2.1: control protocol
 
 Two UDP ports and a small HTTP API. Nothing is authenticated: anyone on the LAN can
 drive the lamp, as with the stock LAN protocol.
@@ -8,7 +8,7 @@ drive the lamp, as with the stock LAN protocol.
 | UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
-| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.0 ip=… up=… confirmed=…` every 5 s |
+| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.1 ip=… up=… confirmed=…` every 5 s |
 
 **The firmware is stateless across reboots.** NVS is never touched, so every runtime
 setting in this document (profile, calibration, power budget, pulse limits …) is held in
@@ -509,7 +509,8 @@ frame is 8 bytes, `5A <id> 02 <cmd> <step> 00 00 <sum>`, where `sum` is the low 
 the sum of bytes 0..6; the receiver repeats an event three times with the same id
 (captured on the bar with the probe build, 2026-12-08). The firmware decodes it in a GPIO
 interrupt and a small task (`dial.c`, `dial_frame.h`, host tests in `test/test_dial.c`),
-drops repeats and sends each new event as 0x85 to the status clients. The lamp does
+drops repeats (the same id within 5 s; 1.2.0 counted the first event after a longer
+silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients. The lamp does
 nothing with the dial itself: the client (Lugn) decides what it controls. A line that
 toggles more than 3000 times a second is not the receiver: the firmware stops listening
 for 10 s.

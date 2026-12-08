@@ -20,6 +20,9 @@
 
 #define DIAL_SYNC      0x5A
 #define DIAL_FRAME_LEN 8
+// The receiver repeats an event within about 100 ms. After this much silence the same id
+// is a new event (the ids count up and wrap).
+#define DIAL_FORGET_US 5000000
 
 enum {
     DIAL_PRESS = 1,
@@ -35,6 +38,7 @@ typedef struct {
     uint8_t n;
     bool have_last_id;
     uint8_t last_id;
+    int64_t last_us;          // when a frame with last_id was last seen
     uint32_t frames, repeats, bad_sum, bad_cmd;
 } dial_parser_t;
 
@@ -46,12 +50,11 @@ typedef struct {
 
 static inline void dial_parser_init(dial_parser_t *p) { memset(p, 0, sizeof(*p)); }
 
-// Forget the last id (for example after a long silence) so a new event with the same id
-// is not taken for a repeat. The receiver counts ids up, so this only matters on a wrap.
-static inline void dial_parser_forget(dial_parser_t *p) { p->have_last_id = false; }
-
-// Feed one byte. Returns true and fills `ev` when a new event is complete.
-static inline bool dial_parser_byte(dial_parser_t *p, uint8_t b, dial_event_t *ev)
+// Feed one byte received at `now_us`. Returns true and fills `ev` when a new event is
+// complete. A frame with the previous frame's id is a repeat unless that id has not been
+// seen for DIAL_FORGET_US.
+static inline bool dial_parser_byte(dial_parser_t *p, uint8_t b, int64_t now_us,
+                                    dial_event_t *ev)
 {
     if (p->n == 0) {
         if (b != DIAL_SYNC) return false;     // hunt for the start byte
@@ -84,12 +87,15 @@ static inline bool dial_parser_byte(dial_parser_t *p, uint8_t b, dial_event_t *e
         return false;
     }
     p->frames++;
-    if (p->have_last_id && p->buf[1] == p->last_id) {
+    bool same = p->have_last_id && p->buf[1] == p->last_id &&
+                now_us - p->last_us <= DIAL_FORGET_US;
+    p->have_last_id = true;
+    p->last_id = p->buf[1];
+    p->last_us = now_us;
+    if (same) {
         p->repeats++;
         return false;
     }
-    p->have_last_id = true;
-    p->last_id = p->buf[1];
     ev->id = p->buf[1];
     ev->cmd = cmd;
     ev->step = (int8_t)p->buf[4];
