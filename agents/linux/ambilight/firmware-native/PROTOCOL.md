@@ -1,4 +1,4 @@
-# lamp15 native firmware 1.0.0: control protocol
+# lamp15 native firmware 1.1.0: control protocol
 
 Two UDP ports and a small HTTP API. Nothing is authenticated: anyone on the LAN can
 drive the lamp, as with the stock LAN protocol.
@@ -8,7 +8,7 @@ drive the lamp, as with the stock LAN protocol.
 | UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
-| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.0.0 ip=… up=… confirmed=…` every 5 s |
+| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.1.0 ip=… up=… confirmed=…` every 5 s |
 
 **The firmware is stateless across reboots.** NVS is never touched, so every runtime
 setting in this document (profile, calibration, power budget, pulse limits …) is held in
@@ -157,8 +157,8 @@ Extra trailing bytes are ignored, so later versions can append fields.
 | 9-10 | transition, ms (0 = immediate)                                                |
 
 `on` is always applied. Without bit1 the last brightness is kept (default 500 ‰), so
-`on=1` alone switches on at the previous level. Fades are linear in the perceptual
-(permille) scale and in mired for colour temperature.
+`on=1` alone switches on at the previous level. Fades run in the perceptual (permille)
+scale and in mired for colour temperature, along the fade curve (see "Fades").
 
 ### 0x02 SET_REAR_SOLID (9 bytes)
 
@@ -221,6 +221,31 @@ overrides) and switches detailed diagnostics off.
 4C 01 05 02  01                        profile quality, reply seq 2
 20 02  FF FF 00 00 00 00  …            DRGB16 (port 21324): LED 0 full red, 2 s timeout
 ```
+
+## Fades (1.1.0)
+
+Every timed change eases in and out by default: front brightness, front colour
+temperature, the rear solid colour (each channel) and the rear's cross-fade from a
+stream back to the solid colour. Up to 1.0.x these were linear ramps, which start and
+stop abruptly.
+
+- **Curve.** A fade from rest follows smoothstep, 3s² − 2s³ with s = elapsed /
+  transition: it leaves and arrives at rest, passes half way at half time and is at most
+  1.5× as fast as a linear ramp. The output stage applies its gamma on top, as before.
+- **`ms` = 0 is immediate**, with no added latency, as before.
+- **A new command during a fade** starts from the value shown at that moment, so nothing
+  jumps. If the light is already moving towards the new target it keeps its current speed
+  (a cubic Hermite curve with that start slope, capped at 3× the average so it never
+  passes the target and always ends at rest after the new transition); a reversal starts at
+  rest. A stream of close commands (a slider, Lugn's stepped glides) therefore reads as one
+  continuous movement instead of stopping at every step.
+- **`fade=linear`** (`POST /profile?fade=linear`) restores the 1.0.x linear ramps,
+  restarted from the current value on a new command; `fade=smooth` is the boot default.
+  The setting is lamp-wide, applies to fades that start after it, is not part of a
+  profile (loading one keeps it, and it does not mark the profile `custom`) and is
+  reported as `fade` in `GET /profile` and in `/info` `profile{…}`. An unknown value
+  answers 400 and changes nothing. The status reply is unchanged.
+- The curve maths is in `main/ease.h`, tested on the host by `test/test_ease.c`.
 
 ## Profiles
 
@@ -291,7 +316,7 @@ picked up within one tick and never queue behind the dither frames.
 | `POST /front?on=&bright=&pct=&ct=&ms=`                                                                                                                             | Front white: `bright` in ‰ (or `pct` 0-100), `ct` K, `ms` fade (unchanged from 0.2.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /front?period_us=&period_win_pm=&d0_cw=&d0_ww=&floor_us=&knee_lo_pm=&knee_hi_pm=&split_on_us=&split_off_us=&kick_ms=&kick_us=&rail_settle_us=&rail_hold_ms=` | Front tuning (see "Front white"; `d0_*`, `floor_us`, `split_*` take decimals such as `41.5`); a request with only these does not change the light. 0.3.0's `min_pulse_us`/`min_hz` are accepted and ignored                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /calib?cw_gain=&ww_gain=&cold_k=&warm_k=&lum_norm=&total_cap=&cw_cap=&ww_cap=&cct=&reset=1`                                                                  | Front colour calibration (see "Front calibration"); `GET /calib` returns all values plus the current cold share and PWM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `POST /profile?name=perf\|quality&dither=&dither_floor=&dither_max=&rise_ms=&fall_ms=&tick_hz=`                                                                    | Profile and its overrides; `GET /profile` returns them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `POST /profile?name=perf\|quality&dither=&dither_floor=&dither_max=&rise_ms=&fall_ms=&tick_hz=&fade=smooth\|linear`                                                | Profile and its overrides, and the lamp-wide fade curve (see "Fades"); `GET /profile` returns them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `POST /pwmraw?cw_us=&ww_us=&period_us=` / `POST /pwmraw?off=1`                                                                                                     | **TEST ENDPOINT**, raw front PWM (see "Raw PWM test")                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /back?r=&g=&b=&ms=`                                                                                                                                          | Rear solid colour with fade                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `POST /back?off=1&ms=&end=1`                                                                                                                                       | Rear solid off; `end=1` also ends a live stream                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -339,6 +364,7 @@ vendor OTA path.
 | `dither_max`                  | /profile   | 64                      | 0-255                                               | Dither only below this wire value                                                                                             |
 | `rise_ms`, `fall_ms`          | /profile   | perf 0, quality 15 / 30 | 0-2000                                              | Bar-side smoothing time constants (0 = off)                                                                                   |
 | `tick_hz`                     | /profile   | 250                     | 100-400                                             | Render tick while smoothing/dithering                                                                                         |
+| `fade`                        | /profile   | `smooth`                | `smooth`, `linear`                                  | Curve of timed fades (see "Fades"); not reset by loading a profile                                                            |
 | `abort_gap_us`                | /diag      | 30                      | 5-250                                               | WS2812 chunk gap above which a frame is cut and re-sent                                                                       |
 | `wifi_revert_s`               | /keepalive | 180                     | 30-3600                                             | Unconfirmed: reboot to stock after this long without IP                                                                       |
 

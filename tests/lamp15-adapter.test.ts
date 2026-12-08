@@ -3,7 +3,11 @@ import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lig
 import type { LightingObservation } from '../src/adapters/simulated-lighting.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
-import { chooseLamp, type Lamp15Transport } from '../src/adapters/lamp15.js';
+import {
+  chooseLamp,
+  Lamp15ConfigSchema,
+  type Lamp15Transport,
+} from '../src/adapters/lamp15.js';
 import { ipv4BroadcastAddresses } from '../src/runtime/lamp15-transport.js';
 import { FakeLamp15, FakeLan } from './support/fake-lamp15.js';
 
@@ -289,6 +293,28 @@ describe('lamp15 native lighting', () => {
     await flush();
     expect(s.lamp.posts).toEqual(['/back?max_pm=800', '/back?max_pm=800']);
     expect(s.logs.at(-1)).toContain('after a reboot');
+  });
+
+  it('pushes the fade curve with the profile', async () => {
+    const s = setup({ boot: { profile: { name: 'quality', fade: 'linear' } } });
+    await flush();
+    expect(s.lamp.posts).toEqual(['/profile?name=quality&fade=linear']);
+    const config = {
+      front: { target: front },
+      rear: { target: rear },
+    };
+    expect(
+      Lamp15ConfigSchema.safeParse({
+        ...config,
+        boot: { profile: { fade: 'smooth' } },
+      }).success,
+    ).toBe(true);
+    expect(
+      Lamp15ConfigSchema.safeParse({
+        ...config,
+        boot: { profile: { fade: 'cubic' } },
+      }).success,
+    ).toBe(false);
   });
 
   it('streams the rear only while it is on and nobody else streams', async () => {

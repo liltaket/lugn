@@ -9,6 +9,7 @@ The sections to open instead of the whole file:
 - [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
 - [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
 - [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
+- [Fade curves](#fade-curves) — which curve each light's fades follow, and who times them
 - [Manual adjustment after scene application](#manual-adjustment-after-scene-application), [Where manual control can come from](#where-manual-control-can-come-from) — how overrides are recognized and kept
 - [Leaving the room](#leaving-the-room) — what happens on confirmed empty
 - [Fast path](#fast-path) and [Prelight](#prelight) — latency-critical code path and prelight
@@ -188,7 +189,8 @@ Optional settings and defaults:
   manual override. A later reply switches back the same way and the engine
   re-applies the scene.
 - `front.transitionMs`, `rear.transitionMs` (500): the lamp's own fade for
-  ordinary commands; `immediate` commands (entry prelight) use 0.
+  ordinary commands, eased in and out by firmware 1.1.0 and later (see
+  [Fade curves](#fade-curves)); `immediate` commands (entry prelight) use 0.
 - `front.minPermille` (1), `front.maxPermille` (1000), `front.gamma` (2.2):
   Lugn's brightness is linear light, as for other lights; the firmware's
   permille already applies gamma 2.2, so 1 % is the dimmest stable glow and
@@ -205,7 +207,8 @@ Optional settings and defaults:
 - `boot`: firmware runtime settings pushed when Lugn first reaches the lamp
   and after every reboot (uptime going backwards), by the firmware's parameter names:
   `profile` (`name`, `dither`, `dither_floor`, `dither_max`, `rise_ms`,
-  `fall_ms`, `tick_hz`), `calib`, `front` and `back` parameters. The lamp keeps
+  `fall_ms`, `tick_hz`, and `fade`: `smooth` or `linear`, firmware 1.1.0),
+  `calib`, `front` and `back` parameters. The lamp keeps
   them in RAM only.
 - `music`: see below.
 
@@ -445,6 +448,21 @@ unchanged brightness has no property to compare, so it waits for the ordinary
 retry triggers. This recovery is granted once per light and scene revision
 until feedback confirms a command for that light, so an endpoint that fails
 every call cannot turn repeated unchanged reports into unbounded retries.
+
+## Fade curves
+
+Lugn shapes only the fades it times itself: the lamp15 rear stream and
+Dynamisk glides. An ordinary command leaves the fade to the light, which
+follows its own curve. `immediate` commands (entry prelight) never wait for any
+fade.
+
+| Light and path                                                            | Timed by                                                                        | Curve                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| lamp15 front white and rear solid colour, native firmware 1.1.0 and later | the lamp: `front.transitionMs`, `rear.transitionMs` (500 ms); 0 for `immediate` | Smooth ease in and out (smoothstep from rest) in the firmware's perceptual brightness, in mired for white and per channel for the rear. A command during a fade continues from the shown value, at its current speed when it moves on in the same direction. `boot.profile.fade: "linear"` restores linear ramps. Firmware 1.0.x: linear ramps. |
+| lamp15 rear stream (music, accent gradients)                              | Lugn, frame by frame                                                            | Lugn cross-fades its stream (track changes over 2.5 s, the start and end of a look) with smoothstep; the lamp's own cross-fade back to its solid colour when a stream ends or times out follows the firmware curve.                                                                                                                             |
+| Dynamisk glides, any light                                                | Lugn: about a dozen ordinary commands per glide                                 | A gentle ease (linear blended with 35 % smoothstep) in a gamma 2.2 brightness space, in mired for white ([DYNAMIC-LIGHTING](DYNAMIC-LIGHTING.md#smooth-transitions)). Each step is an ordinary command, so lamp15 fades between steps with its own curve and keeps moving across them.                                                          |
+| Dedicated WLED CCT strips                                                 | the strip's own transition setting                                              | WLED's own crossfade; Lugn sends `tt: 0` only for `immediate`.                                                                                                                                                                                                                                                                                  |
+| Other lights, including lamp15 on stock firmware                          | Home Assistant or the device                                                    | The integration's or device's own; through Home Assistant Lugn sends `transition: 0.1` only for an `immediate` turn-on.                                                                                                                                                                                                                         |
 
 ## Manual adjustment after scene application
 

@@ -30,6 +30,7 @@
 
 #include "confirm_sm.h"
 #include "cyc_time.h"
+#include "ease.h"
 #include "lamp_hw.h"
 #include "rear.h"
 #include "stream_arb.h"
@@ -45,8 +46,8 @@
 static const char *TAG = "lamp15";
 
 #define FW_MAJOR            1
-#define FW_MINOR            0
-#define FW_PATCH            1
+#define FW_MINOR            1
+#define FW_PATCH            0
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
 #define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH)
@@ -170,6 +171,7 @@ typedef struct {
     uint8_t profile;       // PROFILE_PERF / PROFILE_QUALITY (last loaded)
     uint8_t custom;        // 1 once a profile field was overridden after loading
     uint8_t diag;          // profile default for detailed diagnostics
+    uint8_t fade;          // FADE_SMOOTH (default) / FADE_LINEAR; not part of a profile
 } lamp_cfg_t;
 
 static lamp_cfg_t s_cfg;                 // active (lamp task)
@@ -187,17 +189,12 @@ static volatile uint32_t s_tick_count = 0;
 // ---------------------------------------------------------------------------
 // Lamp state (owned by the lamp task; other tasks only read it for status)
 // ---------------------------------------------------------------------------
-typedef struct {
-    float from, to;
-    int64_t t0;
-    int32_t dur_us;
-} fade_t;
-
+// fade_t and the fade curves: ease.h
 static bool s_front_on = false;
 static uint16_t s_front_bright_set = FRONT_BRIGHT_DEFAULT;
 static uint16_t s_front_ct_set = FRONT_CT_DEFAULT;
-static fade_t s_f_pm = {0, 0, 0, 0};
-static fade_t s_f_mired = {1e6f / FRONT_CT_DEFAULT, 1e6f / FRONT_CT_DEFAULT, 0, 0};
+static fade_t s_f_pm = {0, 0, 0, 0, 0, FADE_SMOOTH};
+static fade_t s_f_mired = {1e6f / FRONT_CT_DEFAULT, 1e6f / FRONT_CT_DEFAULT, 0, 0, 0, FADE_SMOOTH};
 static bool s_front_dirty = true;
 static volatile float s_front_pm_cur = 0;
 static volatile float s_front_ct_cur = FRONT_CT_DEFAULT;
@@ -222,6 +219,7 @@ static int64_t s_stream_expire_us = 0;         // 0 = never
 static bool s_fb_active = false;
 static int64_t s_fb_t0 = 0;
 static int32_t s_fb_dur_us = STREAM_FALLBACK_MS * 1000;
+static uint8_t s_fb_curve = FADE_SMOOTH;
 static uint16_t s_fb_from16[REAR_NCH];
 
 static uint16_t s_tgt16[REAR_NCH];
@@ -456,34 +454,7 @@ static void wifi_start_zero_nvs(void)
 // ============================================================================
 // 3. Fades
 // ============================================================================
-static float fade_value(const fade_t *f, int64_t now)
-{
-    if (f->dur_us <= 0) {
-        return f->to;
-    }
-    int64_t dt = now - f->t0;
-    if (dt >= f->dur_us) {
-        return f->to;
-    }
-    if (dt <= 0) {
-        return f->from;
-    }
-    return f->from + (f->to - f->from) * ((float)dt / (float)f->dur_us);
-}
-
-static bool fade_active(const fade_t *f, int64_t now)
-{
-    return f->dur_us > 0 && (now - f->t0) < f->dur_us;
-}
-
-static void fade_to(fade_t *f, float to, uint32_t ms, int64_t now)
-{
-    float cur = fade_value(f, now);
-    f->from = cur;
-    f->to = to;
-    f->t0 = now;
-    f->dur_us = (int32_t)(ms * 1000u);
-}
+// fade_value, fade_active, fade_to: ease.h (pure maths, host-tested).
 
 // ============================================================================
 // 4. Configuration and profiles
@@ -527,6 +498,9 @@ static void cfg_commit(void)
     rear_cfg_sanitize(&s_cfg_shadow.rear);
     if (s_cfg_shadow.rail_hold_ms > RAIL_HOLD_MS_MAX) {
         s_cfg_shadow.rail_hold_ms = RAIL_HOLD_MS_MAX;
+    }
+    if (s_cfg_shadow.fade != FADE_LINEAR) {
+        s_cfg_shadow.fade = FADE_SMOOTH;
     }
     s_cfg_pending = true;
     xSemaphoreGive(s_cfg_mutex);
@@ -643,6 +617,7 @@ static void end_stream(int64_t now, uint32_t fade_ms)
     s_fb_active = fade_ms > 0;
     s_fb_t0 = now;
     s_fb_dur_us = (int32_t)(fade_ms * 1000u);
+    s_fb_curve = s_cfg.fade;
     s_rear_dirty = true;
 }
 
@@ -664,10 +639,10 @@ static void apply_cmd(const lamp_cmd_t *c, int64_t now)
             if (ct < s_cfg.front.warm_k) ct = s_cfg.front.warm_k;
             if (ct > s_cfg.front.cold_k) ct = s_cfg.front.cold_k;
             s_front_ct_set = ct;
-            fade_to(&s_f_mired, 1e6f / (float)ct, c->ms, now);
+            fade_to(&s_f_mired, 1e6f / (float)ct, c->ms, now, s_cfg.fade);
         }
         s_front_on = on;
-        fade_to(&s_f_pm, on ? (float)s_front_bright_set : 0.0f, c->ms, now);
+        fade_to(&s_f_pm, on ? (float)s_front_bright_set : 0.0f, c->ms, now, s_cfg.fade);
         s_front_dirty = true;
         break;
     }
@@ -676,14 +651,14 @@ static void apply_cmd(const lamp_cmd_t *c, int64_t now)
         s_solid_set[1] = c->g;
         s_solid_set[2] = c->b;
         for (int i = 0; i < 3; ++i) {
-            fade_to(&s_f_rgb[i], (float)s_solid_set[i], c->ms, now);
+            fade_to(&s_f_rgb[i], (float)s_solid_set[i], c->ms, now, s_cfg.fade);
         }
         s_rear_dirty = true;
         break;
     case CMD_REAR_OFF:
         memset(s_solid_set, 0, sizeof(s_solid_set));
         for (int i = 0; i < 3; ++i) {
-            fade_to(&s_f_rgb[i], 0.0f, c->ms, now);
+            fade_to(&s_f_rgb[i], 0.0f, c->ms, now, s_cfg.fade);
         }
         if (c->flags & REAROFF_F_END_STREAM) {
             end_stream(now, c->ms);
@@ -879,8 +854,8 @@ static void step_rear(int64_t now)
             if (dt >= s_fb_dur_us || s_fb_dur_us <= 0) {
                 s_fb_active = false;
             } else {
-                // Cross-fade in the wire-linear domain.
-                uint32_t t = (uint32_t)(((int64_t)dt << 16) / s_fb_dur_us);   // 0..65535
+                // Cross-fade in the wire-linear domain, along the fade curve.
+                uint32_t t = fade_ease_q16((uint32_t)(((int64_t)dt << 16) / s_fb_dur_us), s_fb_curve);
                 for (size_t i = 0; i < REAR_NCH; ++i) {
                     int32_t a = s_fb_from16[i];
                     int32_t b = solid16[i % 3u];
@@ -1383,6 +1358,7 @@ static bool query_param_str(const char *query, const char *key, char *out, size_
 }
 
 static const char *jbool(bool b) { return b ? "true" : "false"; }
+static const char *fade_name(uint8_t curve) { return curve == FADE_LINEAR ? "linear" : "smooth"; }
 
 static esp_err_t send_json_buf(httpd_req_t *req, const char *buf, int len, size_t cap)
 {
@@ -1432,7 +1408,7 @@ static esp_err_t handle_info(httpd_req_t *req)
         "\"ip\":\"%s\",\"rssi\":%d,\"ap_active\":%s,\"diag\":%s,"
         "\"rail_on\":%s,\"rail_settle_us\":%u,\"rail_hold_ms\":%u,"
         "\"profile\":{\"name\":\"%s\",\"custom\":%s,\"dither\":%s,\"dither_floor\":%u,\"dither_max\":%u,"
-        "\"rise_ms\":%u,\"fall_ms\":%u,\"tick_hz\":%u,\"tick_running\":%s},"
+        "\"rise_ms\":%u,\"fall_ms\":%u,\"tick_hz\":%u,\"tick_running\":%s,\"fade\":\"%s\"},"
         "\"front\":{\"on\":%s,\"bright\":%u,\"ct\":%u,\"cur_pm\":%u,\"cur_ct\":%u,"
         "\"cw_us\":%u,\"ww_us\":%u,\"period_us\":%u,\"period_nom_us\":%u,\"period_win_pm\":%u,"
         "\"d0_cw\":%u.%02u,\"d0_ww\":%u.%02u,\"floor_us\":%u.%02u,"
@@ -1467,7 +1443,7 @@ static esp_err_t handle_info(httpd_req_t *req)
         c->profile == PROFILE_QUALITY ? "quality" : "perf", jbool(c->custom), jbool(c->rear.dither),
         (unsigned)c->rear.dither_floor, (unsigned)c->rear.dither_max,
         (unsigned)c->rear.rise_ms, (unsigned)c->rear.fall_ms,
-        (unsigned)c->rear.tick_hz, jbool(s_tick_running),
+        (unsigned)c->rear.tick_hz, jbool(s_tick_running), fade_name(c->fade),
         jbool(s_front_on), (unsigned)s_front_bright_set, (unsigned)s_front_ct_set,
         (unsigned)(s_front_pm_cur + 0.5f), (unsigned)(s_front_ct_cur + 0.5f),
         (unsigned)pwm.cw_us, (unsigned)pwm.ww_us, (unsigned)pwm.period_us,
@@ -1928,11 +1904,12 @@ static esp_err_t send_profile(httpd_req_t *req, bool ok)
     static char resp[320];   // httpd runs one handler at a time
     int len = snprintf(resp, sizeof(resp),
         "{\"ok\":%s,\"name\":\"%s\",\"custom\":%s,\"dither\":%u,\"dither_floor\":%u,\"dither_max\":%u,"
-        "\"rise_ms\":%u,\"fall_ms\":%u,\"tick_hz\":%u,\"tick_running\":%s,\"diag\":%s}\n",
+        "\"rise_ms\":%u,\"fall_ms\":%u,\"tick_hz\":%u,\"tick_running\":%s,\"diag\":%s,\"fade\":\"%s\"}\n",
         jbool(ok), c->profile == PROFILE_QUALITY ? "quality" : "perf", jbool(c->custom),
         (unsigned)c->rear.dither, (unsigned)c->rear.dither_floor, (unsigned)c->rear.dither_max,
         (unsigned)c->rear.rise_ms,
-        (unsigned)c->rear.fall_ms, (unsigned)c->rear.tick_hz, jbool(s_tick_running), jbool(s_diag_on));
+        (unsigned)c->rear.fall_ms, (unsigned)c->rear.tick_hz, jbool(s_tick_running), jbool(s_diag_on),
+        fade_name(c->fade));
     if (!ok) {
         httpd_resp_set_status(req, "400 Bad Request");
     }
@@ -1951,8 +1928,19 @@ static esp_err_t handle_profile_post(httpd_req_t *req)
     static char q[256];
     bool ok = true;
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        // `fade` is lamp-wide and not part of a profile: loading one keeps it.
         char name[16];
-        if (query_param_str(q, "name", name, sizeof(name))) {
+        int fade = -1;
+        if (query_param_str(q, "fade", name, sizeof(name))) {
+            if (strcmp(name, "smooth") == 0) {
+                fade = FADE_SMOOTH;
+            } else if (strcmp(name, "linear") == 0) {
+                fade = FADE_LINEAR;
+            } else {
+                ok = false;
+            }
+        }
+        if (ok && query_param_str(q, "name", name, sizeof(name))) {
             if (strcmp(name, "perf") == 0) {
                 ok = cfg_set_profile(PROFILE_PERF);
             } else if (strcmp(name, "quality") == 0) {
@@ -1973,6 +1961,11 @@ static esp_err_t handle_profile_post(httpd_req_t *req)
             if (query_param_int(q, "tick_hz", &v))      { r->tick_hz = (uint16_t)clampi(v, 100, 400); any = true; }
             if (any) {
                 s_cfg_shadow.custom = 1;
+            }
+            if (fade >= 0) {
+                s_cfg_shadow.fade = (uint8_t)fade;
+            }
+            if (any || fade >= 0) {
                 cfg_commit();
             } else {
                 cfg_unlock();

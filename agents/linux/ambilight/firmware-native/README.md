@@ -12,8 +12,8 @@ Custom ESP8266_RTOS_SDK firmware for the Yeelight LED Screen Light Bar Pro
 
 [PROTOCOL.md](PROTOCOL.md) documents the protocols, parameters and diagnostics.
 
-`test/run.sh` runs the host tests for the self-confirm and stream-source logic (needs only
-a C compiler).
+`test/run.sh` runs the host tests for the self-confirm, stream-source, frame and fade-curve
+logic (needs only a C compiler).
 
 ## Hardware
 
