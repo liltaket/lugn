@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "ws2812_hspi.c" "lamp_hw.c" "rear.c" "probe.c"
+    SRCS "main.c" "ws2812_hspi.c" "lamp_hw.c" "rear.c" "dial.c" "probe.c"
     INCLUDE_DIRS "."
 )
 

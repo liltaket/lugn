@@ -36,7 +36,7 @@ extern uint32_t spi_flash_get_id(void);
 #define RING_SIZE           256       // edge records for the UART pin (power of two)
 #define HIST_N              60        // ADC history: 60 entries
 #define HIST_EVERY_S        10        //   one every 10 s = 10 minutes
-#define UART_DEF_GPIO       2         // the dial's receiver, per the community ESPHome ports
+#define UART_DEF_GPIO       -1        // off: dial.c owns GPIO2 (the dial's receiver)
 #define UART_DEF_BAUD       4800
 
 // ---------------------------------------------------------------------------------------
@@ -64,7 +64,6 @@ typedef struct {
 
 static probe_pin_t s_pins[] = {
     {.gpio = 0,  .config = true,  .isr = true,  .may_drive = true,  .note = "boot strap, must be high at reset"},
-    {.gpio = 2,  .config = true,  .isr = true,  .may_drive = true,  .note = "boot strap; dial receiver UART in the community ports"},
     {.gpio = 3,  .config = false, .isr = true,  .may_drive = false, .note = "UART0 RX, read only"},
     {.gpio = 14, .config = true,  .isr = true,  .may_drive = true,  .note = "HSPI CLK pad, unused by this firmware"},
     {.gpio = 15, .config = true,  .isr = true,  .may_drive = true,  .note = "boot strap, must be low at reset"},
@@ -220,17 +219,22 @@ static void hw_init(void)
         };
         gpio_config(&io);
     }
-    s_isr_ok = gpio_install_isr_service(0) == ESP_OK;
-    if (s_isr_ok) {
-        for (size_t i = 0; i < N_PINS; ++i) {
-            if (s_pins[i].isr) gpio_isr_handler_add(s_pins[i].gpio, edge_isr, (void *)i);
-        }
-    } else {
+    // dial.c normally installed the ISR service already; adding a handler tells.
+    gpio_install_isr_service(0);
+    s_isr_ok = true;
+    for (size_t i = 0; i < N_PINS; ++i) {
+        if (s_pins[i].isr && gpio_isr_handler_add(s_pins[i].gpio, edge_isr, (void *)i) != ESP_OK) s_isr_ok = false;
+    }
+    if (!s_isr_ok) {
         ESP_LOGW(TAG, "no GPIO ISR service: edges are not counted");
     }
 
     adc_config_t ac = {.mode = ADC_READ_TOUT_MODE, .clk_div = 8};
     s_adc_err = adc_init(&ac);
+    if (s_adc_err != ESP_OK) {
+        uint16_t v;
+        s_adc_err = adc_read(&v);   // dial.c initialised it already
+    }
     adc_stats_reset(&s_adc);
 }
 
