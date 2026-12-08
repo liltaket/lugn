@@ -475,6 +475,9 @@ describe('runtime configuration cross references', () => {
       },
       dial: {
         enabled: true,
+        layout: 'music',
+        volumeStep: 2,
+        doublePressMs: 300,
         brightnessStep: 5,
         sceneDetentsPerStep: 2,
         turnFadeMs: 100,
@@ -488,6 +491,10 @@ describe('runtime configuration cross references', () => {
           ...lamp15,
           dial: {
             enabled: false,
+            layout: 'lights',
+            volumeStep: 5,
+            doublePressMs: 400,
+            musicTarget: 'music.room',
             brightnessStep: 10,
             sceneDetentsPerStep: 1,
             turnFadeMs: 0,
@@ -496,6 +503,10 @@ describe('runtime configuration cross references', () => {
       ).lamp15?.dial,
     ).toEqual({
       enabled: false,
+      layout: 'lights',
+      volumeStep: 5,
+      doublePressMs: 400,
+      musicTarget: 'music.room',
       brightnessStep: 10,
       sceneDetentsPerStep: 1,
       turnFadeMs: 0,

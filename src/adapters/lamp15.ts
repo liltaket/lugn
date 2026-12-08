@@ -24,6 +24,7 @@ import {
 } from '../core/lamp15.js';
 import {
   SemanticLightingIdSchema,
+  SemanticMusicIdSchema,
   type LightingValues,
 } from '../core/schemas.js';
 import type {
@@ -69,6 +70,22 @@ export const Lamp15DialConfigSchema = z
   .object({
     /** `false`: Lugn still counts the dial's events but acts on none. */
     enabled: z.boolean().default(true),
+    /**
+     * `music`: a turn sets the volume, a press plays or pauses, a double press
+     * skips to the next track, press and turn sets the brightness. `lights`:
+     * a turn sets the brightness, press and turn browses the scenes, a press
+     * turns the room off or on. A long press selects `longPressScene` in both.
+     */
+    layout: z.enum(['music', 'lights']).default('music'),
+    /** Volume change per detent of a turn, in percentage points (music). */
+    volumeStep: z.number().int().min(1).max(10).default(2),
+    /**
+     * A second press within this many ms is a double press (music): a single
+     * press waits this long before it plays or pauses.
+     */
+    doublePressMs: z.number().int().min(150).max(800).default(300),
+    /** The music player the dial controls; the first configured one if absent. */
+    musicTarget: SemanticMusicIdSchema.optional(),
     /** Brightness change per detent of a turn, in percentage points. */
     brightnessStep: z.number().int().min(1).max(25).default(5),
     /**

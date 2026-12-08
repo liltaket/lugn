@@ -2,11 +2,24 @@ import { dialTurnReason } from '../core/command-reasons.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import type { Lamp15DialGesture } from '../core/lamp15.js';
 import { lightingFeedbackMatches } from '../core/lighting-feedback.js';
-import type { RoomState } from '../core/schemas.js';
+import type { DeviceMusicState, RoomState } from '../core/schemas.js';
 import type { CapabilityInvocation } from './capabilities.js';
 
 /** The `lamp15.dial` settings (see docs/LIGHTING.md). */
 export type RoomDialConfig = {
+  /**
+   * `music`: a turn sets the volume, a press plays or pauses, a double press
+   * skips to the next track and press and turn sets the brightness. `lights`:
+   * a turn sets the brightness, press and turn browses the scenes and a press
+   * turns the room off or on.
+   */
+  layout: 'music' | 'lights';
+  /** Volume change per detent, in percentage points (music layout). */
+  volumeStep: number;
+  /** A second press within this many ms is a double press (music layout). */
+  doublePressMs: number;
+  /** The music player the dial controls; the first configured one if absent. */
+  musicTarget?: string | undefined;
   /** Brightness change per detent, in percentage points. */
   brightnessStep: number;
   /** Detents of a press-and-turn per scene step (1-4). */
@@ -20,7 +33,13 @@ export type RoomDialConfig = {
 /** The capability calls the dial makes, as the Hub and the panel make them. */
 export interface RoomDialCapabilities {
   invoke(
-    name: 'lighting.activateScene' | 'lighting.setMany',
+    name:
+      | 'lighting.activateScene'
+      | 'lighting.setMany'
+      | 'music.setVolume'
+      | 'music.play'
+      | 'music.pause'
+      | 'music.skipTrack',
     input: unknown,
     invocation: CapabilityInvocation,
   ): Promise<unknown>;
@@ -35,10 +54,13 @@ export interface RoomDialCapabilities {
  *   on;
  * - `scenes`: the scene strip while browsing with press and turn, `index`
  *   highlighted; `selected` once the highlighted scene is chosen;
+ * - `volume`: the volume the dial is taking the music player to, null when
+ *   the player is unavailable; `detail` names what is playing;
  * - `toast`: what a press or a long press did.
  */
 export type DialView =
   | { kind: 'brightness'; percent: number | null; lights: number }
+  | { kind: 'volume'; percent: number | null; detail: string | null }
   | {
       kind: 'scenes';
       scenes: Array<{ id: string; name: string }>;
@@ -55,6 +77,8 @@ export type RoomDialOptions = {
   lighting: () => RoomState['lighting'];
   /** The scenes there are now, in any order. */
   scenes: () => ReadonlyArray<{ id: string; name: string }>;
+  /** The music players now (music layout); none without it. */
+  music?: () => Readonly<Record<string, DeviceMusicState>>;
   /**
    * Lights the dial leaves alone now: the outward-facing window light, and
    * the lamp15 rear while the screen ambilight or the music look streams.
@@ -88,6 +112,8 @@ export type RoomDialEvent = {
  * turning, the clicks since are sent at most this often.
  */
 export const ROOM_DIAL_BRIGHTNESS_INTERVAL_MS = 80;
+/** The same for the volume: the player takes fewer, larger steps. */
+export const ROOM_DIAL_VOLUME_INTERVAL_MS = 100;
 /** The highlighted scene is chosen once the knob has been still this long. */
 export const ROOM_DIAL_BROWSE_SETTLE_MS = 700;
 /** The longest the lights wait for a view to be on its way to the Hubs. */
@@ -188,12 +214,31 @@ type Lit = Array<[string, RoomState['lighting']['devices'][string]]>;
  *   or at once on a press.
  *   A plain turn or a long press while browsing drops the browse.
  *
+ * That is the `lights` layout. The `music` layout makes it a volume knob:
+ *
+ * - turn: the music player's volume, `volumeStep` per detent from the volume
+ *   the dial set within `recentMs`, else the reported one, clamped 0-100; the
+ *   first click at once, the clicks after it at most every
+ *   `ROOM_DIAL_VOLUME_INTERVAL_MS`;
+ * - press: play or pause, once no second press has come within
+ *   `doublePressMs`; a second press makes it a double press: next track;
+ * - press and turn: the brightness, as a plain turn in the lights layout;
+ * - long press: `longPressScene`, as in the lights layout.
+ *
  * Every event is shown on the Hubs at once (`show`); scene selections run
  * one at a time, in order.
  */
 export class RoomDialService {
   private brightnessClicks = 0;
   private timer: TimerHandle | undefined;
+  private volumeClicks = 0;
+  private volumeTimer: TimerHandle | undefined;
+  /** The volume (percent) the dial set last, and when. */
+  private recentVolume: { percent: number; at: number } | null = null;
+  /** The playback the dial asked for last, and when. */
+  private recentPlayback: { playing: boolean; at: number } | null = null;
+  /** A press waiting to see whether a second one makes it a double press. */
+  private pressTimer: TimerHandle | undefined;
   private browse: {
     order: Array<{ id: string; name: string }>;
     index: number;
@@ -229,19 +274,15 @@ export class RoomDialService {
 
   handle(event: RoomDialEvent): void {
     if (this.disposed) return;
+    if (this.options.config.layout === 'music') {
+      this.handleMusic(event);
+      return;
+    }
     switch (event.gesture) {
       case 'right':
       case 'left':
         this.dropBrowse();
-        this.brightnessClicks +=
-          (event.gesture === 'right' ? 1 : -1) * detents(event.step);
-        // The Hubs first: they show where this click takes the lights. A
-        // turn's first click then goes to the lights at once.
-        this.showBrightness(this.plan(this.brightnessClicks), event);
-        if (this.timer === undefined) {
-          this.armBrightness();
-          this.whenShown(() => this.sendClicks());
-        }
+        this.turnBrightness(event.gesture === 'right' ? 1 : -1, event);
         return;
       case 'press_right':
       case 'press_left':
@@ -260,20 +301,76 @@ export class RoomDialService {
       case 'long_press':
         this.flush();
         this.dropBrowse();
-        this.enqueue(() =>
-          this.activate(
-            this.options.config.longPressScene,
-            'long press',
-            {
-              kind: 'toast',
-              title: this.sceneName(this.options.config.longPressScene),
-              detail: 'Tar tillbaka alla lampor',
-            },
-            event,
-          ),
-        );
+        this.longPress(event);
         return;
     }
+  }
+
+  /** The music layout (see the class comment). */
+  private handleMusic(event: RoomDialEvent): void {
+    switch (event.gesture) {
+      case 'right':
+      case 'left':
+        this.flushBrightness();
+        this.volumeClicks +=
+          (event.gesture === 'right' ? 1 : -1) * detents(event.step);
+        this.showVolume(this.planVolume(this.volumeClicks), event);
+        if (this.volumeTimer === undefined) {
+          this.armVolume();
+          this.whenShown(() => this.sendVolume());
+        }
+        return;
+      case 'press_right':
+      case 'press_left':
+        this.flushVolume();
+        this.turnBrightness(event.gesture === 'press_right' ? 1 : -1, event);
+        return;
+      case 'press':
+        this.flush();
+        if (this.pressTimer !== undefined) {
+          this.options.clock.clearTimeout(this.pressTimer);
+          this.pressTimer = undefined;
+          this.nextTrack(event);
+          return;
+        }
+        this.pressTimer = this.options.clock.setTimeout(() => {
+          this.pressTimer = undefined;
+          if (!this.disposed) this.playPause(event);
+        }, this.options.config.doublePressMs);
+        return;
+      case 'long_press':
+        this.flush();
+        this.dropPress();
+        this.longPress(event);
+        return;
+    }
+  }
+
+  /** A turn's brightness detents towards `direction`. */
+  private turnBrightness(direction: 1 | -1, event: RoomDialEvent): void {
+    this.brightnessClicks += direction * detents(event.step);
+    // The Hubs first: they show where this click takes the lights. A turn's
+    // first click then goes to the lights at once.
+    this.showBrightness(this.plan(this.brightnessClicks), event);
+    if (this.timer === undefined) {
+      this.armBrightness();
+      this.whenShown(() => this.sendClicks());
+    }
+  }
+
+  private longPress(event: RoomDialEvent): void {
+    this.enqueue(() =>
+      this.activate(
+        this.options.config.longPressScene,
+        'long press',
+        {
+          kind: 'toast',
+          title: this.sceneName(this.options.config.longPressScene),
+          detail: 'Tar tillbaka alla lampor',
+        },
+        event,
+      ),
+    );
   }
 
   /** Resolves once every queued action has run (for tests and shutdown). */
@@ -285,6 +382,10 @@ export class RoomDialService {
     this.disposed = true;
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.volumeTimer !== undefined)
+      this.options.clock.clearTimeout(this.volumeTimer);
+    this.volumeTimer = undefined;
+    this.dropPress();
     if (this.feedback?.timer !== undefined)
       this.options.clock.clearTimeout(this.feedback.timer);
     this.feedback = null;
@@ -335,11 +436,213 @@ export class RoomDialService {
     }, ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
   }
 
-  /** Sends the turn clicks collected so far, and stops the interval. */
+  /** Sends every turn's clicks collected so far, and stops the intervals. */
   private flush(): void {
+    this.flushBrightness();
+    this.flushVolume();
+  }
+
+  /** Sends the brightness clicks collected so far, and stops the interval. */
+  private flushBrightness(): void {
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
     this.sendClicks();
+  }
+
+  /** Sends the volume clicks collected so far, and stops the interval. */
+  private flushVolume(): void {
+    if (this.volumeTimer !== undefined)
+      this.options.clock.clearTimeout(this.volumeTimer);
+    this.volumeTimer = undefined;
+    this.sendVolume();
+  }
+
+  /** As `armBrightness`, for the volume. */
+  private armVolume(): void {
+    this.volumeTimer = this.options.clock.setTimeout(() => {
+      if (this.volumeClicks === 0) {
+        this.volumeTimer = undefined;
+        return;
+      }
+      this.whenShown(() => {
+        if (this.disposed) return;
+        this.sendVolume();
+        this.armVolume();
+      });
+    }, ROOM_DIAL_VOLUME_INTERVAL_MS);
+  }
+
+  /** The player the dial controls, when it has one. */
+  private player(): { target: string; device: DeviceMusicState } | undefined {
+    const devices = this.options.music?.() ?? {};
+    const target = this.options.config.musicTarget ?? Object.keys(devices)[0];
+    const device = target === undefined ? undefined : devices[target];
+    return target !== undefined && device ? { target, device } : undefined;
+  }
+
+  /**
+   * Where `clicks` detents take the volume (percent), from the one the dial
+   * set within `recentMs`, else the reported one; undefined without a player
+   * that is available and reports one.
+   */
+  private planVolume(clicks: number):
+    | {
+        target: string;
+        device: DeviceMusicState;
+        base: number;
+        percent: number;
+      }
+    | undefined {
+    const player = this.player();
+    if (!player || player.device.availability === 'unavailable') return;
+    const now = this.options.clock.monotonicNow();
+    const reported =
+      player.device.observed.volume ?? player.device.requested.volume;
+    const base =
+      this.recentVolume && now - this.recentVolume.at <= recentMs
+        ? this.recentVolume.percent
+        : reported === undefined || reported === null
+          ? undefined
+          : Math.round(reported * 100);
+    if (base === undefined) return;
+    const percent = Math.min(
+      100,
+      Math.max(0, Math.round(base + clicks * this.options.config.volumeStep)),
+    );
+    return { ...player, base, percent };
+  }
+
+  private showVolume(
+    plan: ReturnType<RoomDialService['planVolume']>,
+    cause: RoomDialEvent,
+  ): void {
+    this.show(
+      {
+        kind: 'volume',
+        percent: plan?.percent ?? null,
+        detail: plan
+          ? nowPlaying(plan.device)
+          : this.player()
+            ? 'Musiken svarar inte'
+            : 'Ingen musikspelare',
+      },
+      cause,
+    );
+  }
+
+  private sendVolume(): void {
+    const clicks = this.volumeClicks;
+    this.volumeClicks = 0;
+    if (clicks === 0) return;
+    const plan = this.planVolume(clicks);
+    if (!plan) {
+      this.log('lamp15 dial: volume: no player to turn');
+      return;
+    }
+    this.recentVolume = {
+      percent: plan.percent,
+      at: this.options.clock.monotonicNow(),
+    };
+    if (plan.percent === plan.base) return;
+    this.log(`lamp15 dial: volume ${plan.base} -> ${plan.percent} %`);
+    // Not awaited, as the brightness: the next click must not wait for the
+    // player, and a failure shows in the music command ledger.
+    void this.options.capabilities
+      .invoke(
+        'music.setVolume',
+        { target: plan.target, volume: plan.percent / 100 },
+        invocation,
+      )
+      .catch((error: unknown) =>
+        this.log(
+          `lamp15 dial: volume failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+  }
+
+  /** A single press: pause what plays, else play. */
+  private playPause(cause: RoomDialEvent): void {
+    const player = this.player();
+    if (!player) {
+      this.show(
+        { kind: 'toast', title: 'Ingen musikspelare', detail: null },
+        cause,
+      );
+      return;
+    }
+    const now = this.options.clock.monotonicNow();
+    const playing =
+      this.recentPlayback && now - this.recentPlayback.at <= recentMs
+        ? this.recentPlayback.playing
+        : player.device.observed.playback === 'playing';
+    this.recentPlayback = { playing: !playing, at: now };
+    this.music(
+      playing ? 'music.pause' : 'music.play',
+      { target: player.target },
+      {
+        kind: 'toast',
+        title: playing ? 'Paus' : 'Spelar',
+        detail: nowPlaying(player.device),
+      },
+      cause,
+    );
+  }
+
+  /** A double press: the next track. */
+  private nextTrack(cause: RoomDialEvent): void {
+    const player = this.player();
+    if (!player) {
+      this.show(
+        { kind: 'toast', title: 'Ingen musikspelare', detail: null },
+        cause,
+      );
+      return;
+    }
+    this.recentPlayback = null;
+    this.music(
+      'music.skipTrack',
+      { target: player.target, step: 'next' },
+      { kind: 'toast', title: 'Nästa låt', detail: null },
+      cause,
+    );
+  }
+
+  /**
+   * Shows `view`, then sends the music command once it is on its way to the
+   * Hubs; a refusal (a source that cannot skip, say) shows too.
+   */
+  private music(
+    name: 'music.play' | 'music.pause' | 'music.skipTrack',
+    input: object,
+    view: DialView,
+    cause: RoomDialEvent,
+  ): void {
+    this.show(view, cause);
+    this.whenShown(() => {
+      if (this.disposed) return;
+      this.log(`lamp15 dial: ${name}`);
+      void this.options.capabilities
+        .invoke(name, input, invocation)
+        .catch((error: unknown) => {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          this.log(`lamp15 dial: ${name} failed: ${message}`);
+          this.show({
+            kind: 'toast',
+            title:
+              name === 'music.skipTrack'
+                ? 'Går inte att byta låt'
+                : 'Musiken svarar inte',
+            detail: null,
+          });
+        });
+    });
+  }
+
+  private dropPress(): void {
+    if (this.pressTimer !== undefined)
+      this.options.clock.clearTimeout(this.pressTimer);
+    this.pressTimer = undefined;
   }
 
   private sendClicks(): void {
@@ -678,6 +981,13 @@ export class RoomDialService {
   private log(message: string): void {
     this.options.log?.(message);
   }
+}
+
+/** "Artist – title" of what the player has, else its source; null with neither. */
+function nowPlaying(device: DeviceMusicState): string | null {
+  const { artist, title, source } = device.observed;
+  if (title) return artist ? `${artist} – ${title}` : title;
+  return source ?? null;
 }
 
 /**

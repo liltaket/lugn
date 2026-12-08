@@ -5,6 +5,8 @@
 //
 //   brightness  a centred card: Ljusstyrka, the level the dial takes the lit
 //               lights to and a bar; gone 1.5 s after the last click.
+//   volume      the same card for the music player: Volym, the level and
+//               what is playing.
 //   scenes      press and turn: a strip of the scenes with the highlighted one
 //               in the middle. Nothing is selected while it moves; Lugn
 //               selects the highlighted scene once the knob has been still,
@@ -40,6 +42,7 @@
   const GAP = 20;
   const HIDE_MS = {
     brightness: 1500,
+    volume: 1500,
     browsing: 4000,
     selected: 1300,
     toast: 1800,
@@ -109,6 +112,21 @@
     hideLater(HIDE_MS.brightness);
   }
 
+  function showVolume(view) {
+    text(label, 'Volym');
+    if (view.percent === null) {
+      text(value, '–');
+      text(unit, '');
+      fill.style.transform = 'scaleX(0)';
+    } else {
+      text(value, String(view.percent));
+      text(unit, '%');
+      fill.style.transform = `scaleX(${Math.max(0.01, view.percent / 100)})`;
+    }
+    text(meta, typeof view.detail === 'string' ? view.detail : '');
+    hideLater(HIDE_MS.volume);
+  }
+
   function showScenes(view) {
     const key = view.scenes.map((scene) => scene.id).join('\n');
     if (key !== stripKey) {
@@ -154,6 +172,7 @@
     }
     overlay.dataset.role = role();
     if (view.kind === 'brightness') showBrightness(view);
+    else if (view.kind === 'volume') showVolume(view);
     else if (view.kind === 'scenes' && Array.isArray(view.scenes))
       showScenes(view);
     else if (view.kind === 'toast' && typeof view.title === 'string')

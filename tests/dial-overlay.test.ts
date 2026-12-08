@@ -159,6 +159,23 @@ describe('Hub dial overlay', () => {
     expect(ui.fetch).toHaveBeenCalledOnce();
   });
 
+  it('draws the volume card with what is playing', async () => {
+    vi.useFakeTimers();
+    const ui = overlay(() => 0);
+    ui.dial({ kind: 'volume', percent: 36, detail: 'Bandet – Låten' });
+    ui.frame();
+    expect(ui.root.dataset['kind']).toBe('volume');
+    expect(ui.parts['.do-label']!.textContent).toBe('Volym');
+    expect(ui.parts['.do-value-number']!.textContent).toBe('36');
+    expect(ui.parts['.do-meta']!.textContent).toBe('Bandet – Låten');
+    expect(ui.parts['.do-bar-fill']!.style['transform']).toBe('scaleX(0.36)');
+    ui.dial({ kind: 'volume', percent: null, detail: 'Ingen musikspelare' });
+    ui.frame();
+    expect(ui.parts['.do-value-number']!.textContent).toBe('–');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(ui.root.dataset['visible']).toBe('false');
+  });
+
   it('centres the highlighted scene and fades after the last view', async () => {
     vi.useFakeTimers();
     const ui = overlay(() => 0);

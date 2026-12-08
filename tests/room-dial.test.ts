@@ -6,6 +6,7 @@ import {
   ROOM_DIAL_FEEDBACK_QUIET_MS,
   ROOM_DIAL_SCENE_MIN_INTERVAL_MS,
   ROOM_DIAL_SHOWN_WAIT_MS,
+  ROOM_DIAL_VOLUME_INTERVAL_MS,
   RoomDialService,
   dialExcludedTargets,
   dialSceneOrder,
@@ -17,7 +18,7 @@ import { CapabilityRegistry } from '../src/application/capabilities.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { dialTurnReason } from '../src/core/command-reasons.js';
-import type { RoomState } from '../src/core/schemas.js';
+import type { DeviceMusicState, RoomState } from '../src/core/schemas.js';
 
 type Device = RoomState['lighting']['devices'][string];
 
@@ -64,6 +65,7 @@ function setup(
   devices: Record<string, Device>,
   currentScene: string | null,
   sceneDetentsPerStep = 2,
+  music?: Record<string, DeviceMusicState>,
 ) {
   const clock = new FakeClock(0);
   const lighting = {
@@ -77,9 +79,14 @@ function setup(
   const causes: Array<RoomDialEvent | undefined> = [];
   let holdShown = false;
   const held: Array<() => void> = [];
+  /** Capabilities that refuse, for the failure paths. */
+  const refusing = new Set<string>();
   const service = new RoomDialService({
     clock,
     config: {
+      layout: music ? 'music' : 'lights',
+      volumeStep: 2,
+      doublePressMs: 300,
       brightnessStep: 5,
       sceneDetentsPerStep,
       pressScene: 'scene.dynamic',
@@ -98,6 +105,7 @@ function setup(
             ? {}
             : { source: invocation.source }),
         });
+        if (refusing.has(name)) throw new Error(`${name} refused`);
         if (name === 'lighting.activateScene')
           lighting.currentScene = (input as { sceneId: string }).sceneId;
         return {};
@@ -105,6 +113,7 @@ function setup(
     },
     lighting: () => lighting,
     scenes: () => scenes,
+    ...(music ? { music: () => music } : {}),
     excludedTargets: () => ['lighting.window'],
     // On its way to the Hubs at once unless a test holds it.
     show: (view, cause, shown) => {
@@ -124,6 +133,7 @@ function setup(
     causes,
     service,
     held,
+    refusing,
     holdShown: (hold: boolean) => (holdShown = hold),
   };
 }
@@ -500,6 +510,9 @@ describe('room dial', () => {
     const failing = new RoomDialService({
       clock: s.clock,
       config: {
+        layout: 'lights',
+        volumeStep: 2,
+        doublePressMs: 300,
         brightnessStep: 5,
         sceneDetentsPerStep: 2,
         pressScene: 'scene.missing',
@@ -578,6 +591,178 @@ async function flushAll(clock: FakeClock): Promise<void> {
   }
 }
 
+function player(
+  observed: Partial<DeviceMusicState['observed']> = {},
+  availability: DeviceMusicState['availability'] = 'available',
+): DeviceMusicState {
+  return {
+    observed: {
+      playback: 'playing',
+      volume: 0.3,
+      source: 'Spotify',
+      title: 'Låten',
+      artist: 'Bandet',
+      ...observed,
+    },
+    requested: {},
+    availability,
+    observedAt: 0,
+    observedProvenance: null,
+    allowedSources: [],
+  } as unknown as DeviceMusicState;
+}
+
+const musicCalls = (calls: Array<{ name: string; input: unknown }>) =>
+  calls.filter((call) => call.name.startsWith('music.'));
+
+describe('room dial, music layout', () => {
+  it('turns the volume: the first click at once, the rest at most every interval', () => {
+    const dial = setup({ 'lighting.desk': on(40) }, 'scene.dynamic', 2, {
+      'music.room': player(),
+    });
+    dial.service.handle({ gesture: 'right' });
+    expect(musicCalls(dial.calls)).toEqual([
+      {
+        name: 'music.setVolume',
+        input: { target: 'music.room', volume: 0.32 },
+        source: 'lugn.dial',
+      },
+    ]);
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'volume',
+      percent: 32,
+      detail: 'Bandet – Låten',
+    });
+    // Two more clicks (one fast event of two) wait for the interval, and
+    // count from the volume the dial set, not the lagging report.
+    dial.service.handle({ gesture: 'right', step: 2 });
+    expect(dial.views.at(-1)).toMatchObject({ kind: 'volume', percent: 36 });
+    expect(musicCalls(dial.calls)).toHaveLength(1);
+    dial.clock.advanceBy(ROOM_DIAL_VOLUME_INTERVAL_MS);
+    expect(musicCalls(dial.calls).at(-1)?.input).toEqual({
+      target: 'music.room',
+      volume: 0.36,
+    });
+    // A plain turn never touches the lights.
+    expect(dial.calls.some((call) => call.name.startsWith('lighting.'))).toBe(
+      false,
+    );
+  });
+
+  it('clamps the volume, and shows a missing or silent player without a command', () => {
+    const quiet = setup({}, null, 2, {
+      'music.room': player({ volume: 0.99 }),
+    });
+    quiet.service.handle({ gesture: 'right', step: 3 });
+    expect(quiet.views.at(-1)).toMatchObject({ kind: 'volume', percent: 100 });
+    expect(musicCalls(quiet.calls).at(-1)?.input).toEqual({
+      target: 'music.room',
+      volume: 1,
+    });
+
+    const none = setup({}, null, 2, {});
+    none.service.handle({ gesture: 'left' });
+    expect(none.views.at(-1)).toEqual({
+      kind: 'volume',
+      percent: null,
+      detail: 'Ingen musikspelare',
+    });
+    const away = setup({}, null, 2, {
+      'music.room': player({}, 'unavailable'),
+    });
+    away.service.handle({ gesture: 'left' });
+    expect(away.views.at(-1)).toEqual({
+      kind: 'volume',
+      percent: null,
+      detail: 'Musiken svarar inte',
+    });
+    expect(musicCalls(none.calls)).toEqual([]);
+    expect(musicCalls(away.calls)).toEqual([]);
+  });
+
+  it('a press waits for a second one, then pauses what plays and plays again', () => {
+    const dial = setup({}, null, 2, { 'music.room': player() });
+    dial.service.handle({ gesture: 'press' });
+    expect(dial.views).toEqual([]);
+    dial.clock.advanceBy(299);
+    expect(musicCalls(dial.calls)).toEqual([]);
+    dial.clock.advanceBy(1);
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'toast',
+      title: 'Paus',
+      detail: 'Bandet – Låten',
+    });
+    expect(musicCalls(dial.calls).map((call) => call.name)).toEqual([
+      'music.pause',
+    ]);
+    // The player has not reported the pause yet: the dial's own last wish
+    // decides what the next press does.
+    dial.clock.advanceBy(500);
+    dial.service.handle({ gesture: 'press' });
+    dial.clock.advanceBy(300);
+    expect(musicCalls(dial.calls).map((call) => call.name)).toEqual([
+      'music.pause',
+      'music.play',
+    ]);
+    expect(dial.views.at(-1)).toMatchObject({ title: 'Spelar' });
+  });
+
+  it('a double press skips to the next track and plays or pauses nothing', () => {
+    const dial = setup({}, null, 2, { 'music.room': player() });
+    dial.service.handle({ gesture: 'press' });
+    dial.clock.advanceBy(200);
+    dial.service.handle({ gesture: 'press' });
+    expect(musicCalls(dial.calls)).toEqual([
+      {
+        name: 'music.skipTrack',
+        input: { target: 'music.room', step: 'next' },
+        source: 'lugn.dial',
+      },
+    ]);
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'toast',
+      title: 'Nästa låt',
+      detail: null,
+    });
+    dial.clock.advanceBy(1_000);
+    expect(musicCalls(dial.calls)).toHaveLength(1);
+  });
+
+  it('press and turn sets the brightness; a long press drops a waiting press', async () => {
+    const dial = setup({ 'lighting.desk': on(40) }, 'scene.focus_light', 2, {
+      'music.room': player(),
+    });
+    dial.service.handle({ gesture: 'press_right' });
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'brightness',
+      percent: 45,
+      lights: 1,
+    });
+    expect(dial.calls.map((call) => call.name)).toEqual(['lighting.setMany']);
+
+    dial.service.handle({ gesture: 'press' });
+    dial.service.handle({ gesture: 'long_press' });
+    await dial.service.idle();
+    dial.clock.advanceBy(1_000);
+    expect(scenesSelected(dial.calls)).toEqual(['scene.dynamic']);
+    expect(musicCalls(dial.calls)).toEqual([]);
+  });
+
+  it('shows a skip the player refuses', async () => {
+    const dial = setup({}, null, 2, { 'music.room': player() });
+    dial.refusing.add('music.skipTrack');
+    dial.service.handle({ gesture: 'press' });
+    dial.service.handle({ gesture: 'press' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'toast',
+      title: 'Går inte att byta låt',
+      detail: null,
+    });
+    expect(dial.logs.at(-1)).toContain('music.skipTrack failed');
+  });
+});
+
 describe('room dial through the real capability layer', () => {
   it('adjusts as a physical remote and toggles the room', async () => {
     const { clock, engine, capabilities } = engineSetup([
@@ -587,6 +772,9 @@ describe('room dial through the real capability layer', () => {
     const service = new RoomDialService({
       clock,
       config: {
+        layout: 'lights',
+        volumeStep: 2,
+        doublePressMs: 300,
         brightnessStep: 5,
         sceneDetentsPerStep: 2,
         pressScene: 'scene.dynamic',
@@ -634,6 +822,9 @@ describe('room dial through the real capability layer', () => {
     const service = new RoomDialService({
       clock,
       config: {
+        layout: 'lights',
+        volumeStep: 2,
+        doublePressMs: 300,
         brightnessStep: 5,
         sceneDetentsPerStep: 2,
         pressScene: 'scene.dynamic',

@@ -234,7 +234,28 @@ in a status reply (counted once it has stayed ahead for 1 s), is only counted.
 The lamp itself does nothing with the dial. Lugn turns it into whole-room
 actions through the capability layer, as a physical remote (`actor
 physical_remote`, id `lamp15-dial`, source `lugn.dial`), so every action is a
-human one with the same override and hold rules as a Hub tap:
+human one with the same override and hold rules as a Hub tap. `layout` picks
+what the knob is. `music` (the default) makes it a volume knob:
+
+| Gesture                     | Action                                                                                        | Capability                           |
+| --------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Turn right / left           | The music player's volume, `volumeStep` (2) percentage points per detent, kept within 0-100 % | `music.setVolume`                    |
+| Press                       | Pauses what plays, else plays. It waits `doublePressMs` (300 ms) for a second press first     | `music.pause` / `music.play`         |
+| Double press                | Next track                                                                                    | `music.skipTrack` `{ step: "next" }` |
+| Long press                  | `longPressScene` (Dynamisk), as below                                                         | `lighting.activateScene`             |
+| Press and turn right / left | Every light that is on, brighter or dimmer: the `lights` layout's turn, below                 | `lighting.setMany` `{ brightness }`  |
+
+The player is `musicTarget`, else the first configured one. A turn starts from
+the volume the dial set within the last 2 s, else the reported one, and sends
+its first click at once and the clicks after it at most every 100 ms; a press
+decides between play and pause the same way, so a second press before the
+player has reported the first one still toggles. Without a player, or with an
+unavailable one or one that reports no volume, the Hub says so and nothing is
+sent; a refused command (a source that cannot skip, say) shows as a note on the
+Hub. The music policy treats every dial command as a human one, like the Hub's
+volume buttons.
+
+The `lights` layout makes it a light knob:
 
 | Gesture                     | Action                                                                                                                                                                                                                                                      | Capability                          |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
@@ -332,15 +353,18 @@ report with their reply to the command, so their time is Lugn's queue plus one
 UDP round trip, not the end of the fade.
 
 Every Hub that is open shows what the dial does
-([UI § The dial on the Hub](UI.md#the-dial-on-the-hub)): the brightness the
-turn sets (the mean of the lit lights after the click, not their lagging
-reports) with the number of lights, the scene strip while browsing, and a
-short note for a press or long press.
+([UI § The dial on the Hub](UI.md#the-dial-on-the-hub)): the volume the turn
+sets with what is playing, the brightness (the mean of the lit lights after
+the click, not their lagging reports) with the number of lights, the scene
+strip while browsing, and a short note for a press or long press.
 
 ```json
 "lamp15": {
   "dial": {
     "enabled": true,
+    "layout": "music",
+    "volumeStep": 2,
+    "doublePressMs": 300,
     "brightnessStep": 5,
     "sceneDetentsPerStep": 2,
     "turnFadeMs": 100,
@@ -350,8 +374,10 @@ short note for a press or long press.
 }
 ```
 
-All settings are optional and default as shown; `brightnessStep` is 1-25
-percentage points per detent and `sceneDetentsPerStep` 1-4 (1 is the most
+All settings are optional and default as shown; `musicTarget` (a music
+target such as `music.room`) defaults to the first configured player.
+`volumeStep` is 1-10 and `brightnessStep` 1-25 percentage points per detent,
+`doublePressMs` 150-800 ms, `sceneDetentsPerStep` 1-4 (1 is the most
 sensitive), `turnFadeMs` 0-400 ms. `enabled: false` turns the actions off
 (Lugn still counts the events). A missing scene is logged and ignored.
 

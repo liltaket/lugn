@@ -599,17 +599,25 @@ every open Hub, desk and bed, shows what it does, iDrive style
 
 It is made to be read across the room: large type on solid surfaces.
 
-- **Turn**: a centred card, **Ljusstyrka**, the level in large figures, a thick
+- **Turn** (music layout): the same card as below, **Volym**, the volume the
+  turn sets and what is playing (_Artist – Låt_, else the source), or a dash
+  with _Ingen musikspelare_ / _Musiken svarar inte_. It fades 1.5 s after the
+  last click.
+- **Press / double press** (music layout): a short card, _Paus_ or _Spelar_
+  with what is playing, or _Nästa låt_; _Går inte att byta låt_ when the player
+  refuses. A single press shows once the double-press wait (300 ms) is over.
+- **Turn** (lights layout), or **press and turn** (music layout): a centred
+  card, **Ljusstyrka**, the level in large figures, a thick
   bar and the number of lights (`7 lampor`). The level is the dial's own
   target, the mean of the lit lights after the click, not what the lamps report
   yet; it changes with every event, before the lights do. With no light on it
   shows a dash and _Ingen lampa är tänd_. It fades 1.5 s after the last click.
-- **Press and turn**: a strip of large scene cards in the dial's order, about
+- **Press and turn** (lights layout): a strip of large scene cards in the dial's order, about
   three in view, with the highlighted one in the middle, full size and filled
   with the Hub's accent (dark text); _Vrid och vänta för att välja_. Nothing is
   selected while it moves. Once the knob has been still for 700 ms (or is
   pressed) Lugn selects it and the strip shows _Valt_ for 1.3 s.
-- **Press / long press**: a short card with the scene the press selects
+- **Press / long press** (a long press in both layouts): a short card with the scene the press selects
   (_Helt släckt_, _Dynamisk_), or for a long press _Dynamisk_ with _Tar
   tillbaka alla lampor_.
 

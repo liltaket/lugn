@@ -861,6 +861,7 @@ export async function startRuntime(
           capabilities,
           lighting: () => engine.state.lighting,
           scenes: () => Array.from(engine.scenes.values()),
+          music: () => engine.state.music.devices,
           excludedTargets: () =>
             dialExcludedTargets({
               windowTarget: dialWindowTarget,
