@@ -22,6 +22,8 @@ typedef struct {
     int8_t last_step;
     int64_t last_us;          // mono_us() of the last event, 0 = none
     uint32_t frames, repeats, bad_sum, bad_cmd, framing_errors, drops, sent, flood_pauses;
+    // From the end of an event's last frame byte to its datagram, last and largest (us).
+    uint32_t decode_us_last, decode_us_max;
     uint8_t peers;            // status clients the events go to
 } dial_stats_t;
 

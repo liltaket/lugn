@@ -49,7 +49,7 @@ static const char *TAG = "lamp15";
 
 #define FW_MAJOR            1
 #define FW_MINOR            2
-#define FW_PATCH            1
+#define FW_PATCH            2
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
 #if LAMP15_PROBE
@@ -1558,7 +1558,8 @@ static esp_err_t handle_ops(httpd_req_t *req)
         "\"board_adc\":{\"raw\":%d,\"mean_x100\":%u},"
         "\"dial\":{\"events\":%u,\"seq\":%u,\"last\":\"%s\",\"last_step\":%d,\"last_age_s\":%d,"
         "\"frames\":%u,\"repeats\":%u,\"bad_sum\":%u,\"bad_cmd\":%u,\"framing_errors\":%u,"
-        "\"drops\":%u,\"sent\":%u,\"peers\":%u,\"flood_pauses\":%u},"
+        "\"drops\":%u,\"sent\":%u,\"peers\":%u,\"flood_pauses\":%u,"
+        "\"decode_us_last\":%u,\"decode_us_max\":%u},"
         "\"rear\":{\"est_ma\":%u,\"est_ma_peak\":%u,\"limited\":%u},"
         "\"ws\":{\"frames\":%u,\"torn\":%u,\"aborted\":%u,\"retx\":%u}}\n",
         FW_VERSION, (int)uptime_s(), jbool(s_confirmed), reset_reason_name(esp_reset_reason()), rssi,
@@ -1570,6 +1571,7 @@ static esp_err_t handle_ops(httpd_req_t *req)
         (unsigned)ds.frames, (unsigned)ds.repeats, (unsigned)ds.bad_sum, (unsigned)ds.bad_cmd,
         (unsigned)ds.framing_errors, (unsigned)ds.drops, (unsigned)ds.sent, (unsigned)ds.peers,
         (unsigned)ds.flood_pauses,
+        (unsigned)ds.decode_us_last, (unsigned)ds.decode_us_max,
         (unsigned)rs.est_ma, (unsigned)rs.est_ma_peak, (unsigned)rs.limited,
         (unsigned)ws.frames, (unsigned)ws.torn, (unsigned)ws.aborted, (unsigned)ws.retransmits);
     return send_json_buf(req, buf, len, sizeof(buf));

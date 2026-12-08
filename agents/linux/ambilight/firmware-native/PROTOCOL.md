@@ -1,4 +1,4 @@
-# lamp15 native firmware 1.2.1: control protocol
+# lamp15 native firmware 1.2.2: control protocol
 
 Two UDP ports and a small HTTP API. Nothing is authenticated: anyone on the LAN can
 drive the lamp, as with the stock LAN protocol.
@@ -8,7 +8,7 @@ drive the lamp, as with the stock LAN protocol.
 | UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
-| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.1 ip=… up=… confirmed=…` every 5 s |
+| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.2 ip=… up=… confirmed=…` every 5 s |
 
 **The firmware is stateless across reboots.** NVS is never touched, so every runtime
 setting in this document (profile, calibration, power budget, pulse limits …) is held in
@@ -510,7 +510,10 @@ the sum of bytes 0..6; the receiver repeats an event three times with the same i
 (captured on the bar with the probe build, 2026-12-08). The firmware decodes it in a GPIO
 interrupt and a small task (`dial.c`, `dial_frame.h`, host tests in `test/test_dial.c`),
 drops repeats (the same id within 5 s; 1.2.0 counted the first event after a longer
-silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients. The lamp does
+silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients.
+Since 1.2.2 the interrupt wakes the task at once instead of at its next 10 ms tick, and
+the frame's last byte is taken as soon as its stop bit has passed (a wait of at most
+~2 ms), not on the next tick. The lamp does
 nothing with the dial itself: the client (Lugn) decides what it controls. A line that
 toggles more than 3000 times a second is not the receiver: the firmware stops listening
 for 10 s.
@@ -521,8 +524,9 @@ for 10 s.
 `uptime_s`, `confirmed`, `reset` (`poweron`, `sw`, `panic`, `task_wdt`, `wdt`, …),
 `rssi`, `free_heap`, `min_free_heap`, `wifi_reconnects`, `board_adc{raw, mean_x100}`,
 `dial{events, seq, last, last_step, last_age_s, frames, repeats, bad_sum, bad_cmd,
-framing_errors, drops, sent, peers, flood_pauses}`, `rear{est_ma, est_ma_peak, limited}`
-and `ws{frames, torn, aborted, retx}`. The status reply carries the reset reason, the
+framing_errors, drops, sent, peers, flood_pauses, decode_us_last, decode_us_max}` (the
+`decode_us` pair, 1.2.2: microseconds from the end of an event's last frame byte to its
+datagram), `rear{est_ma, est_ma_peak, limited}` and `ws{frames, torn, aborted, retx}`. The status reply carries the reset reason, the
 board ADC, the free heap and the dial counter, so a client that polls the status needs no
 HTTP.
 

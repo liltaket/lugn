@@ -40,6 +40,7 @@ static volatile uint32_t s_drops, s_edges;
 
 static uart_dec_t s_dec;
 static dial_parser_t s_parser;
+static TaskHandle_t s_task;
 
 typedef struct { uint32_t ip; uint16_t port; int64_t seen_us; } peer_t;
 static peer_t s_peers[PEER_N];
@@ -63,9 +64,17 @@ static void IRAM_ATTR dial_isr(void *arg)
         s_drops++;
         return;
     }
+    bool was_empty = s_head == s_tail;
     s_ring[s_head].t_us = now;
     s_ring[s_head].level = lv;
     s_head = next;
+    // Wake the task at the first edge of a burst rather than at its next tick (10 ms);
+    // it drains the ring, so the next edge after that wakes it again.
+    if (was_empty && s_task) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(s_task, &woken);
+        if (woken == pdTRUE) portYIELD_FROM_ISR();
+    }
 }
 
 void dial_note_peer(uint32_t ip, uint16_t port)
@@ -125,9 +134,12 @@ static void dial_task(void *arg)
     int64_t window_start = mono_us();
     uint32_t window_edges = s_edges;
     int64_t paused_until = 0;
+    TickType_t wait = 1;
 
     for (;;) {
-        vTaskDelay(1);
+        // Edges wake the task; one tick is the longest it sleeps (flood check, resend, ADC).
+        if (wait) ulTaskNotifyTake(pdTRUE, wait);
+        wait = 1;
         int64_t now = mono_us();
 
         // A line that toggles far faster than 4800 baud is not the receiver: stop
@@ -153,15 +165,30 @@ static void dial_task(void *arg)
         int out = -1;
         bool have = false;
         dial_event_t ev;
+        uint32_t byte_start = 0;   // start of the byte that completed the event
         while (s_tail != s_head) {
             edge_rec_t e = s_ring[s_tail];
             s_tail = (uint16_t)((s_tail + 1) & (RING_SIZE - 1));
+            byte_start = s_dec.start_us;   // an edge finishes the byte open before it
             if (uart_dec_edge(&s_dec, e.t_us, e.level != 0, &out) == 1 &&
                 dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
                 have = true;
+                if (s_tail != s_head) wait = 0;   // the rest of the ring next pass, at once
                 break;   // one event per pass; the rest waits in the ring
             }
         }
+        // The frame's last byte (the checksum) has no edge after it: rather than finish it
+        // on idle at the next tick, wait out its remaining bits (at most ~2 ms) and take
+        // it on an immediate next pass, which first feeds any edges that came meanwhile.
+        if (!have && s_dec.in_frame && s_parser.n == DIAL_FRAME_LEN - 1) {
+            int32_t left = (int32_t)(s_dec.start_us + 10u * s_dec.bit_us - (uint32_t)mono_us());
+            if (left > 0 && left <= (int32_t)(10u * s_dec.bit_us)) {
+                cyc_delay_us((uint32_t)left + 20u);
+                wait = 0;
+                continue;
+            }
+        }
+        if (!have) byte_start = s_dec.start_us;
         if (!have && uart_dec_idle(&s_dec, (uint32_t)now, &out) == 1 &&
             dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
             have = true;
@@ -183,6 +210,9 @@ static void dial_task(void *arg)
             pkt[7] = 0;
             send_event(&sock, pkt, now);
             resend_at = now + RESEND_US;
+            int32_t lat = (int32_t)((uint32_t)mono_us() - (byte_start + 10u * s_dec.bit_us));
+            s_st.decode_us_last = lat > 0 ? (uint32_t)lat : 0;
+            if (s_st.decode_us_last > s_st.decode_us_max) s_st.decode_us_max = s_st.decode_us_last;
         } else if (resend_at != 0 && now >= resend_at) {
             send_event(&sock, pkt, now);
             resend_at = 0;
@@ -233,7 +263,7 @@ void dial_start(void)
     adc_config_t ac = {.mode = ADC_READ_TOUT_MODE, .clk_div = 8};
     s_adc_ok = adc_init(&ac) == ESP_OK;
 
-    xTaskCreate(dial_task, "dial", DIAL_TASK_STACK, NULL, DIAL_TASK_PRIO, NULL);
+    xTaskCreate(dial_task, "dial", DIAL_TASK_STACK, NULL, DIAL_TASK_PRIO, &s_task);
 }
 
 void dial_get_stats(dial_stats_t *out)
