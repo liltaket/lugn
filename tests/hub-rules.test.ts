@@ -455,6 +455,7 @@ describe('HubPolicyEngine', () => {
       'music',
       'foto',
       'clock',
+      'vackning',
       'info',
       'installningar',
     ]);
@@ -673,6 +674,7 @@ describe('lights, music, scenes and greeting days', () => {
       'foto',
       'kameror',
       'clock',
+      'vackning',
       'dator',
       'info',
       'installningar',

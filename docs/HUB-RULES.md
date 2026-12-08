@@ -140,8 +140,8 @@ Lugn follows: unknown never behaves as away, empty or idle.
 | `"scene": "godnatt"`                              | The greeting page: lets it in, brings it up once when the rule starts (`returnTo` Hem) and tells it which scene it is: `godmorgon`, `godnatt`, `hem` or `natt`. See below.                                                 |
 | `"tags": ["night"]`                               | Free labels on `<html>` as `data-hub-tags="night"`, for CSS (`[data-hub-tags~='night'] …`) and scripts. Lower-case, digits and `-`.                                                                                        |
 
-Pages are `home`, `halsning`, `music`, `foto`, `kameror`, `clock`, `dator`,
-`info` and `installningar`. Two of them are **conditional** and are in the pager only when a rule lets
+Pages are `home`, `halsning`, `music`, `foto`, `kameror`, `clock`,
+`vackning`, `dator`, `info` and `installningar`. Two of them are **conditional** and are in the pager only when a rule lets
 them in (`show`, or a `scene`): `halsning` (the greeting) and `dator` (the
 computer's live numbers, for someone at the computer). `focus` also takes
 `fromPages` (only take the Hub over from these pages) and `idleSeconds` (not

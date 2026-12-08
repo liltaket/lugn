@@ -1708,6 +1708,172 @@
         </section>
 
         <section
+          class="wake-section"
+          data-pages="rutiner"
+          aria-labelledby="wake-title"
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="wake-title">Väckning</h2>
+              <p>
+                Samma väckning som Godnatt och Väckning på Hubbarna. Ändringar
+                här gäller överallt.
+              </p>
+            </div>
+          </div>
+          <div class="wake-status" id="wake-status-card">
+            <p id="wake-next" role="status">Väntar på väckningsstatus…</p>
+            <div class="inline-actions">
+              <button
+                class="button button-quiet"
+                id="wake-skip"
+                type="button"
+                hidden
+              >
+                Hoppa över
+              </button>
+            </div>
+            <ul id="wake-skips" class="wake-skips"></ul>
+            <p id="wake-last" class="field-help"></p>
+          </div>
+          <form id="wake-form" class="editor-surface" novalidate>
+            <fieldset id="wake-fields">
+              <legend>Veckoschema</legend>
+              <label class="settings-toggle"
+                ><input id="wake-schedule-enabled" type="checkbox" /> Väck
+                enligt schemat</label
+              >
+              <div id="wake-days" class="wake-days"></div>
+              <p class="field-help">
+                Tiden är när du vill vara vaken. Godnatt på Hubben kan ändra en
+                enskild morgon utan att röra schemat.
+              </p>
+              <h3>Ljus</h3>
+              <div class="form-grid">
+                <label
+                  >Morgonen<select id="wake-mode">
+                    <option value="auto">Tänd ljuset automatiskt</option>
+                    <option value="button">Visa bara God morgon-knappen</option>
+                  </select></label
+                ><label
+                  >Ljuset når fullt<select id="wake-timing">
+                    <option value="reach">
+                      vid väcktiden (soluppgång innan)
+                    </option>
+                    <option value="start">efter väcktiden (börjar då)</option>
+                  </select></label
+                ><label
+                  >Soluppgång, minuter<input
+                    id="wake-sunrise"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Ljusstyrka, %<input
+                    id="wake-brightness"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Färgtemperatur, K<input
+                    id="wake-temperature"
+                    type="number"
+                    min="2000"
+                    max="6500"
+                    step="100"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <fieldset class="wake-lights" id="wake-lights">
+                <legend>Lampor</legend>
+              </fieldset>
+              <h3>Musik</h3>
+              <label class="settings-toggle"
+                ><input id="wake-music" type="checkbox" /> Spela musik från vald
+                källa</label
+              >
+              <div class="form-grid" id="wake-music-fields">
+                <label
+                  >Starta<select id="wake-music-at">
+                    <option value="sunrise">när ljuset börjar</option>
+                    <option value="wake">vid väcktiden</option>
+                  </select></label
+                ><label
+                  >Efter väcktiden, minuter<input
+                    id="wake-music-offset"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Volym, % (tomt = behåll)<input
+                    id="wake-music-volume"
+                    type="number"
+                    min="2"
+                    max="100"
+                    step="1"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <p class="field-help">
+                Paus, tyst tid och närvaro gäller fortfarande för musiken. Om
+                musiken blockeras fortsätter ljuset.
+              </p>
+              <h3>Regler</h3>
+              <label class="settings-toggle"
+                ><input id="wake-occupied" type="checkbox" /> Starta bara om
+                någon är i rummet</label
+              >
+              <div class="form-grid">
+                <label
+                  >Starta ändå om Lugn var nere i upp till, minuter<input
+                    id="wake-grace"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Godnatt släcker på, minuter<input
+                    id="wake-night"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="1"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <p class="field-help">
+                Borta-läge stoppar alltid väckningen. Ett osäkert närvaroläge
+                under soluppgången stoppar den inte.
+              </p>
+            </fieldset>
+            <p id="wake-summary" class="wake-summary" aria-live="polite"></p>
+            <div class="inline-actions">
+              <button
+                class="button button-primary"
+                id="wake-save"
+                type="submit"
+              >
+                Spara väckning</button
+              ><button
+                class="button button-quiet"
+                id="wake-reset"
+                type="button"
+              >
+                Ångra ändringar
+              </button>
+            </div>
+            <p id="wake-form-status" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section
           class="routines-section"
           data-pages="rutiner"
           aria-labelledby="routines-title"

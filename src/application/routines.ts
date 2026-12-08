@@ -182,6 +182,38 @@ export class RoutineService {
   startDefinition(definition: RoutineDefinition, provenance: Provenance): void {
     this.start(definition, provenance, null);
   }
+  /** The owned morning is in use: running, pending, snoozed or showing its button. */
+  morningBusy(): boolean {
+    return (
+      this.snoozed.has(BEDTIME_MORNING_ID) ||
+      this.pendingOccurrences.has(BEDTIME_MORNING_ID) ||
+      [...this.active.values()].some(
+        (work) => work.definition.id === BEDTIME_MORNING_ID,
+      ) ||
+      (this.bedtime?.buttonOpen() ?? false)
+    );
+  }
+  latestRun(routineId: string): RoutineRun | undefined {
+    const run = [...this.history]
+      .reverse()
+      .find((r) => r.routineId === routineId);
+    return run ? structuredClone(run) : undefined;
+  }
+  /** Owned mornings may start within their grace window; everything else within a second. */
+  private lateness(definition: RoutineDefinition): number {
+    return definition.bedtime?.owner === 'bedtime' &&
+      definition.bedtime.role === 'morning'
+      ? Math.max(MAX_LATENESS_MS, this.bedtime?.graceMs() ?? 0)
+      : MAX_LATENESS_MS;
+  }
+  /** Scheduled runs stop when away; owned mornings tolerate an uncertain room. */
+  private contextUnavailable(definition: RoutineDefinition): boolean {
+    const presence = this.options.engine.state.presence;
+    if (presence.home.state === 'away') return true;
+    return definition.bedtime?.gate === 'home'
+      ? presence.state === 'confirmed_empty'
+      : presence.state !== 'occupied';
+  }
   private lightAvailable(target: string): boolean {
     const device = this.options.engine.state.lighting.devices[target];
     return (
@@ -348,8 +380,21 @@ export class RoutineService {
   }
   private recompute(): void {
     this.next.clear();
-    for (const definition of this.definitions)
-      this.setNext(definition, Math.max(this.highWater, this.clock.now()));
+    const now = this.clock.now();
+    for (const definition of this.definitions) {
+      this.setNext(definition, Math.max(this.highWater, now));
+      // A morning missed by a restart or a forward clock step still runs within its grace.
+      const plan = definition.bedtime?.plan;
+      if (
+        definition.enabled &&
+        plan &&
+        plan.consumedAt === undefined &&
+        plan.at <= now &&
+        now - plan.at <= this.lateness(definition) &&
+        this.lateness(definition) > MAX_LATENESS_MS
+      )
+        this.next.set(definition.id, { routineId: definition.id, at: plan.at });
+    }
   }
   private arm(): void {
     if (this.disposed) return;
@@ -375,6 +420,7 @@ export class RoutineService {
       return;
     }
     this.revalidate();
+    this.bedtime?.reconcile();
     for (const occurrence of [...this.next.values()]) {
       if (occurrence.at > now) continue;
       const definition = this.definitions.find(
@@ -384,7 +430,7 @@ export class RoutineService {
       const continuation = this.snoozed.delete(definition.id);
       this.setNext(definition, now);
       if (definition.bedtime?.plan) {
-        if (now - occurrence.at <= MAX_LATENESS_MS)
+        if (now - occurrence.at <= this.lateness(definition))
           this.dispatchBedtimeOccurrence(definition, occurrence, continuation);
         this.publish();
         continue;
@@ -437,29 +483,47 @@ export class RoutineService {
           },
         };
         const captured = JSON.stringify(definition);
-        await this.options.store.update(
-          this.options.store.snapshot().generation,
-          (document) => ({
-            ...document,
-            definitions: document.definitions.map((d) =>
-              d.id === definition.id ? consumed : d,
-            ),
-          }),
-          () => {
+        const unchanged = () =>
+          JSON.stringify(
+            this.options.store
+              .snapshot()
+              .definitions.find((d) => d.id === definition.id),
+          ) === captured;
+        // An unrelated edit queued just before must not cost the morning its start.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await this.options.store.update(
+              this.options.store.snapshot().generation,
+              (document) => ({
+                ...document,
+                definitions: document.definitions.map((d) =>
+                  d.id === definition.id ? consumed : d,
+                ),
+              }),
+              () => {
+                if (!unchanged())
+                  throw new RoutineError(409, 'routines_changed');
+              },
+            );
+            break;
+          } catch (error) {
             if (
-              JSON.stringify(
-                this.options.store
-                  .snapshot()
-                  .definitions.find((d) => d.id === definition.id),
-              ) !== captured
+              attempt >= 2 ||
+              !(error instanceof RoutineError) ||
+              error.code !== 'routines_changed' ||
+              !unchanged()
             )
-              throw new RoutineError(409, 'routines_changed');
-          },
-        );
+              throw error;
+          }
+        }
       } else if (!continuation) return;
       const now = this.clock.now();
       if (!pending.valid || this.disposed) return;
-      if (now < occurrence.at || now - occurrence.at > MAX_LATENESS_MS) return;
+      if (
+        now < occurrence.at ||
+        now - occurrence.at > this.lateness(definition)
+      )
+        return;
       if (
         JSON.stringify(
           this.options.store
@@ -711,11 +775,7 @@ export class RoutineService {
         this.finish(work, 'cancelled', 'Referenced scene changed or deleted');
         continue;
       }
-      if (
-        work.scheduled &&
-        (this.options.engine.state.presence.state !== 'occupied' ||
-          this.options.engine.state.presence.home.state === 'away')
-      )
+      if (work.scheduled && this.contextUnavailable(work.definition))
         this.finish(work, 'cancelled', 'Scheduled context unavailable');
       for (const [target, id] of work.fades) {
         const fade = this.options.engine.state.music.fades[target];
@@ -765,17 +825,14 @@ export class RoutineService {
       ) > MAX_LATENESS_MS
     )
       throw new Error('Clock changed');
-    if (
-      work.scheduled &&
-      (this.options.engine.state.presence.state !== 'occupied' ||
-        this.options.engine.state.presence.home.state === 'away')
-    )
+    if (work.scheduled && this.contextUnavailable(work.definition))
       throw new Error('Scheduled context unavailable');
   }
   private wait<T>(
     work: Work,
     promise: Promise<T> | null,
     timeoutMs: number,
+    tolerateLate = false,
   ): Promise<T | undefined> {
     this.assert(work);
     const due = this.clock.now() + timeoutMs;
@@ -789,7 +846,7 @@ export class RoutineService {
       const cancel = (error: Error) => done(error);
       const timer = this.clock.setTimeout(() => {
         if (promise) done(new Error('Routine command timed out'));
-        else if (this.clock.now() - due > MAX_LATENESS_MS)
+        else if (!tolerateLate && this.clock.now() - due > MAX_LATENESS_MS)
           done(new Error('Stale delayed step'));
         else done();
       }, timeoutMs);
@@ -805,7 +862,7 @@ export class RoutineService {
       );
     }).then((value) => {
       this.assert(work);
-      if (this.clock.now() - due > MAX_LATENESS_MS)
+      if (!tolerateLate && this.clock.now() - due > MAX_LATENESS_MS)
         throw new Error('Stale delayed step');
       return value;
     });
@@ -848,12 +905,7 @@ export class RoutineService {
       )
         return false;
       if (work.scheduled) {
-        const state = this.options.engine.state;
-        if (
-          state.presence.state !== 'occupied' ||
-          state.presence.home.state === 'away'
-        )
-          return false;
+        if (this.contextUnavailable(work.definition)) return false;
         if (
           target &&
           ['music.play', 'music.selectSource', 'music.playPreset'].includes(
@@ -967,7 +1019,13 @@ export class RoutineService {
         return;
       }
       case 'delay':
-        if (step.durationMs > 0) await this.wait(work, null, step.durationMs);
+        if (step.durationMs > 0)
+          await this.wait(
+            work,
+            null,
+            step.durationMs,
+            work.definition.bedtime !== undefined,
+          );
         return;
       case 'scene':
         await this.invoke(work, 'lighting.activateScene', {
@@ -1019,6 +1077,34 @@ export class RoutineService {
         });
         return;
       case 'volume': {
+        if (work.definition.bedtime) {
+          // Optional morning music: a volume that cannot be set never stops the light.
+          if (
+            !this.options.engine.automaticMusicPlaybackAllowed(step.target) ||
+            this.options.engine.state.music.devices[step.target]
+              ?.availability === 'unavailable'
+          ) {
+            work.skippedTargets.add(step.target);
+            (work.run.warnings ??= []).push(
+              'Optional morning music blocked by policy or availability',
+            );
+            return;
+          }
+          try {
+            await this.invoke(
+              work,
+              'music.setVolume',
+              { target: step.target, volume: step.volume },
+              true,
+            );
+          } catch {
+            this.assert(work);
+            (work.run.warnings ??= []).push(
+              'Morning volume not set; music keeps its current volume',
+            );
+          }
+          return;
+        }
         if (!step.durationMs) {
           await this.invoke(
             work,
@@ -1085,12 +1171,27 @@ export class RoutineService {
           );
     const origin = this.clock.now();
     const failures = new Map<string, string>();
+    // Owned bedtime fades skip ahead after a stall instead of failing the wake.
+    const tolerant = work.definition.bedtime !== undefined;
     for (let index = 1; index <= count; index++) {
-      const due = origin + (step.durationMs * index) / count;
+      let due = origin + (step.durationMs * index) / count;
       const remaining = due - this.clock.now();
-      if (remaining > 0) await this.wait(work, null, remaining);
-      if (this.clock.now() - due > MAX_LATENESS_MS)
-        throw new Error('Stale light fade');
+      if (remaining > 0) await this.wait(work, null, remaining, tolerant);
+      if (this.clock.now() - due > MAX_LATENESS_MS) {
+        if (!tolerant) throw new Error('Stale light fade');
+        if (step.durationMs > 0) {
+          index = Math.min(
+            count,
+            Math.max(
+              index,
+              Math.floor(
+                ((this.clock.now() - origin) * count) / step.durationMs,
+              ),
+            ),
+          );
+          due = origin + (step.durationMs * index) / count;
+        }
+      }
       let available = 0;
       for (const start of starts) {
         if (
