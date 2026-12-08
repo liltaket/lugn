@@ -221,8 +221,9 @@ keep working.
 `'L'`, `1`, `0x85`, seq, cmd, step, dial id, `0`. Sent from the lamp's own port to every
 address and port that sent a STATUS request (0x04) in the last 30 s, twice, 40 ms apart:
 deduplicate on seq (the same counter as status byte 35). cmd: 1 press, 2 press and turn
-right, 3 press and turn left, 4 turn right, 5 turn left, 6 long press. step (i8) is +1
-for a click to the right and −1 to the left; ignore it for presses. See "Wireless dial".
+right, 3 press and turn left, 4 turn right, 5 turn left, 6 long press. step (i8) is the
+number of clicks, positive to the right and negative to the left: ±1 for a slow turn, up
+to ±3 for a fast one. Ignore it for presses (it may read −1 there). See "Wireless dial".
 
 ### Examples (hex)
 

@@ -9,7 +9,8 @@
 // `sum` is the low byte of the sum of bytes 0..6. The receiver repeats each event a few
 // times with the same id, so an id equal to the previous one is the same event. `cmd`:
 // 01 press, 02 press and turn right, 03 press and turn left, 04 turn right, 05 turn left,
-// 06 long press. `step` is +1 (01) or -1 (ff) for a turn; it reads ff on a long press.
+// 06 long press. `step` (i8) is the number of clicks for a turn, ±1 slowly and up to ±3
+// on a fast turn; it can read ff on a press.
 // Seen on the bar 2026-12-08 with the probe build; the command table follows K-4U's
 // ESPHome `yeelight_remote` component.
 #pragma once
