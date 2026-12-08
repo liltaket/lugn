@@ -31,6 +31,7 @@
 #include "confirm_sm.h"
 #include "cyc_time.h"
 #include "lamp_hw.h"
+#include "probe.h"
 #include "rear.h"
 #include "stream_arb.h"
 #include "stream_frame.h"
@@ -49,7 +50,12 @@ static const char *TAG = "lamp15";
 #define FW_PATCH            1
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
-#define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH)
+#if LAMP15_PROBE
+#define FW_VARIANT          "-probe"    // debug build with the hardware probe (probe.c)
+#else
+#define FW_VARIANT          ""
+#endif
+#define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH) FW_VARIANT
 
 #define WLED_UDP_PORT       21324   // realtime frames: DRGB / DRGB16
 #define CTRL_UDP_PORT       21325   // compact binary control, see PROTOCOL.md
@@ -2136,7 +2142,7 @@ static esp_err_t handle_pwmraw(httpd_req_t *req)
 static void start_http_server(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 22;
     cfg.max_open_sockets = 3;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 4096;
@@ -2172,6 +2178,9 @@ static void start_http_server(void)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {
         httpd_register_uri_handler(srv, &uris[i]);
     }
+#if LAMP15_PROBE
+    probe_register_http(srv);
+#endif
     ESP_LOGI(TAG, "HTTP server started on port 80");
 }
 
@@ -2299,4 +2308,7 @@ void app_main(void)
     wifi_start_zero_nvs();
     start_http_server();
     xTaskCreate(lamp_task, "lamp", LAMP_TASK_STACK, NULL, LAMP_TASK_PRIO, &s_lamp_task);
+#if LAMP15_PROBE
+    probe_start(&s_front_pm_cur);
+#endif
 }

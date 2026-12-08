@@ -4,7 +4,7 @@ set -eu
 dir=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-for t in confirm arb frame; do
+for t in confirm arb frame probe; do
     cc -std=c99 -Wall -Wextra -I"$dir/../main" "$dir/test_$t.c" -o "$out/$t"
     "$out/$t"
 done
