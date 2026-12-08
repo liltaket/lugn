@@ -34,6 +34,7 @@ function facts(overrides: Partial<HubFacts> = {}): HubFacts {
     musicPlaying: null,
     watching: null,
     airStuffy: null,
+    duolingo: 'off',
     ...overrides,
   };
 }

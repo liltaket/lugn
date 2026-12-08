@@ -32,6 +32,7 @@ Open the doc for the area you change, plus [GLOSSARY.md](docs/GLOSSARY.md) when 
 | Hub screens, rules, UI, DashCast             | [UI](docs/UI.md), [HUB-RULES](docs/HUB-RULES.md), [BEDTIME](docs/BEDTIME.md), [CAMERAS](docs/CAMERAS.md)           |
 | Desktop agent, computer control              | [COMPUTER](docs/COMPUTER.md), `agents/linux/README.md`, `agents/linux/protocol/`                                   |
 | Hub mouse bridge                             | [OPERATIONS § Desktop pointer on a Hub](docs/OPERATIONS.md#desktop-pointer-on-a-hub), `agents/linux/hub-pointer/`  |
+| Duolingo reminder (Duo on the Hub, red lamp) | [DUOLINGO](docs/DUOLINGO.md)                                                                                       |
 | Photos                                       | [PHOTO-BRAIN](docs/PHOTO-BRAIN.md), [PHOTO-INTELLIGENCE](docs/PHOTO-INTELLIGENCE.md)                               |
 | Capabilities and tool API                    | [TOOLS](docs/TOOLS.md)                                                                                             |
 | Routines                                     | [ROUTINES](docs/ROUTINES.md), [lugn-2/ROUTINES](docs/lugn-2/ROUTINES.md) (implementation)                          |

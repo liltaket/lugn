@@ -29,7 +29,7 @@ import type { LightingScene, RoomState } from '../core/schemas.js';
 import type { WeatherSnapshot } from '../adapters/home-assistant-weather.js';
 import type { ComputerStats } from '../adapters/computer-stats-mqtt.js';
 import type { GreetingsConfig } from '../core/greetings.js';
-import type { HubRule } from '../core/hub-rules.js';
+import type { DuolingoFact, HubRule } from '../core/hub-rules.js';
 import { HubPolicyEngine } from '../application/hub-policy.js';
 import {
   HubSettingError,
@@ -193,6 +193,8 @@ export type LugnDisplayServerOptions = {
   /** What each Hub shows, decided from the situation (docs/HUB-RULES.md). */
   hubRules?: readonly HubRule[];
   hubGreetings?: GreetingsConfig;
+  /** The Duolingo reminder's fact for the Hub rules (docs/DUOLINGO.md). */
+  duolingoFact?: () => DuolingoFact;
   /** Home Assistant's weather and sun; omitted when none is configured. */
   weatherProvider?: () => WeatherSnapshot;
   /** Resource statistics from each desktop that is reporting them. */
@@ -518,6 +520,7 @@ export class LugnDisplayServer {
         request.method === 'POST' &&
         (hubRequest.route === '/display-api/routine' ||
           hubRequest.route === '/display-api/bedtime' ||
+          hubRequest.route === '/display-api/duolingo' ||
           hubRequest.route === '/display-api/suggestion')
       ) {
         if (!isJsonRequest(request)) {
@@ -537,7 +540,9 @@ export class LugnDisplayServer {
               ? 'routines/action'
               : hubRequest.route === '/display-api/bedtime'
                 ? 'routines/bedtime'
-                : 'intelligence/suggestion',
+                : hubRequest.route === '/display-api/duolingo'
+                  ? 'duolingo/action'
+                  : 'intelligence/suggestion',
             body,
             hubProvenance(hubRequest.hub),
           );
@@ -1419,6 +1424,7 @@ export class LugnDisplayServer {
               state,
               Date.now(),
               this.options.environmentProvider?.().co2,
+              this.options.duolingoFact?.(),
             ),
           }
         : {}),

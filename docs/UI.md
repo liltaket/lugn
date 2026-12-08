@@ -534,7 +534,8 @@ The pager follows the responsiveness rules above:
   the music button. Välkommen hem shows no weather, so its tiles take the whole
   width. The `natt` scene is the time alone on a nearly black
   screen. It can be swiped away from, and an untouched Hub goes back to it
-  after two minutes.
+  after two minutes. The `duo` scene is the [Duolingo reminder](DUOLINGO.md):
+  Duo in the weather's place and Klart!, Om en timme and Inte ikväll.
 - **Dator** (`computer-page.js`) is in the pager only while a rule shows it:
   processor, graphics, memory and swap, the busiest programs, the network and
   the disk, from the [statistics publisher](../agents/linux/stats/README.md).

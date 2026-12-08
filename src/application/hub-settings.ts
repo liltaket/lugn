@@ -11,7 +11,7 @@ import {
   type HubSettingItem,
   type HubSettings,
 } from '../core/hub-settings.js';
-import type { Condition, HubRule } from '../core/hub-rules.js';
+import { conditionMentions, type HubRule } from '../core/hub-rules.js';
 import type { DisplayPowerSettingsService } from './display-power-settings-service.js';
 import type { PresenceFeedback } from './presence-feedback.js';
 
@@ -28,6 +28,8 @@ export type HubSettingsDependencies = {
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
   /** Offered only when the monitor bar's rear light has a music mode. */
   musicLight?: boolean;
+  /** Offered only when the Duolingo reminder is set up. */
+  duolingo?: boolean;
   /** Told after every change to Lugn's own settings. */
   onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
@@ -61,13 +63,6 @@ function choices(
   return [...new Set([...offered, value])]
     .sort((a, b) => a - b)
     .map((choice) => ({ value: choice, label: label(choice) }));
-}
-
-function usesAir(condition: Condition): boolean {
-  if ('air' in condition) return true;
-  if ('all' in condition) return condition.all.some(usesAir);
-  if ('any' in condition) return condition.any.some(usesAir);
-  return 'not' in condition && usesAir(condition.not);
 }
 
 export class HubSettingsService {
@@ -164,7 +159,9 @@ export class HubSettingsService {
         },
       });
     }
-    if (rules.some((rule) => rule.enabled && usesAir(rule.when)))
+    if (
+      rules.some((rule) => rule.enabled && conditionMentions(rule.when, 'air'))
+    )
       entries.push({
         item: {
           id: 'airPpm',
@@ -220,6 +217,16 @@ export class HubSettingsService {
           value: this.settings.musicLight,
         },
         apply: (value) => this.saveOwn({ musicLight: value as boolean }),
+      });
+    if (this.options.duolingo)
+      entries.push({
+        item: {
+          id: 'duolingo',
+          label: 'Duolingo-påminnelser',
+          kind: 'toggle',
+          value: this.settings.duolingo ?? true,
+        },
+        apply: (value) => this.saveOwn({ duolingo: value as boolean }),
       });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],

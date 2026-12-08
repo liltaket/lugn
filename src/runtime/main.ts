@@ -65,6 +65,17 @@ import { PresenceFeedbackSettingsStore } from './presence-feedback-settings-stor
 import { HubSettingsStore } from './hub-settings-store.js';
 import { HubSettingsService } from '../application/hub-settings.js';
 import {
+  DuolingoReminder,
+  type LessonSource,
+} from '../application/duolingo-reminder.js';
+import { DuolingoApi } from '../application/duolingo-api.js';
+import {
+  DuolingoProfileSource,
+  HomeAssistantLessonSource,
+} from '../adapters/duolingo-profile.js';
+import { duolingoHubRule } from '../core/duolingo.js';
+import { conditionMentions } from '../core/hub-rules.js';
+import {
   Stl27lMqttPresenceAdapter,
   type Stl27lPresenceMqttSubscriber,
 } from '../adapters/stl27l-mqtt-presence.js';
@@ -658,7 +669,47 @@ export async function startRuntime(
     ),
   });
   const opticalAgents = new Map<string, OpticalAgentSource>();
-  const experience = new DeviceInfoApi(
+  // The optional Duolingo reminder (docs/DUOLINGO.md). Its switch lives with
+  // the Hub settings, which are made further down.
+  const duolingoConfig = config.duolingo?.enabled ? config.duolingo : undefined;
+  const duolingoEntity =
+    duolingoConfig?.source.type === 'homeAssistant'
+      ? new HomeAssistantLessonSource(duolingoConfig.source.entityId)
+      : undefined;
+  const duolingoSettings: { current: HubSettingsService | undefined } = {
+    current: undefined,
+  };
+  let duolingoSource: LessonSource | undefined;
+  if (duolingoEntity) {
+    const entity = duolingoEntity;
+    duolingoSource = {
+      kind: 'push',
+      current: () => entity.current(),
+      subscribe: (listener) => entity.subscribe(listener),
+    };
+  } else if (duolingoConfig?.source.type === 'duolingo') {
+    const profile = new DuolingoProfileSource({
+      username: duolingoConfig.source.username,
+    });
+    duolingoSource = { kind: 'poll', read: (today) => profile.read(today) };
+  }
+  const duolingoReminder =
+    duolingoConfig && duolingoSource
+      ? new DuolingoReminder({
+          clock: systemClock,
+          config: duolingoConfig,
+          engine,
+          source: duolingoSource,
+          enabled: () => duolingoSettings.current?.own().duolingo ?? true,
+          setEnabled: async (value) => {
+            if (!duolingoSettings.current)
+              throw new Error('duolingo_switch_unavailable');
+            await duolingoSettings.current.set('duolingo', value);
+          },
+          log: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  const baseExperience = new DeviceInfoApi(
     new OpticalSwitchApi(
       new DisplayPowerApi(
         new IntelligenceApi(
@@ -672,6 +723,9 @@ export async function startRuntime(
     ),
     homeAssistantLighting.lb100 ? [homeAssistantLighting.lb100] : [],
   );
+  const experience = duolingoReminder
+    ? new DuolingoApi(baseExperience, duolingoReminder)
+    : baseExperience;
   let syncingHomeAssistantStates = false;
   let homeAssistantConnection: HomeAssistantConnection | undefined;
   const trustedMusicTargets = new Set<string>();
@@ -946,6 +1000,7 @@ export async function startRuntime(
     homeAssistantHomePresence.acceptStateChangedEvent(event);
     homeAssistantSun.acceptEvent(event);
     homeAssistantBilresa.acceptStateChangedFrame(event);
+    duolingoEntity?.acceptStateChangedEvent(event);
   };
   // Every state query is numbered when it starts. A query's states are not
   // applied once a query that started later has applied its own, and startup
@@ -990,6 +1045,7 @@ export async function startRuntime(
             homeAssistantSun.acceptState(state);
             homeAssistantWeather?.acceptState(state);
             homeAssistantPrinter?.acceptState(state);
+            duolingoEntity?.acceptState(state);
             for (const sensor of powerSensors.values())
               if (
                 typeof state === 'object' &&
@@ -1083,6 +1139,7 @@ export async function startRuntime(
         cameraService?.setConnected(false);
         // A stale wattage must not keep steering display policy.
         for (const sensor of powerSensors.values()) sensor.invalidate();
+        duolingoEntity?.invalidate();
       },
       onError: (kind) => {
         if (kind !== 'socket') return;
@@ -1392,11 +1449,16 @@ export async function startRuntime(
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
     musicLight: rearArtwork !== undefined,
-    onOwnChange: (settings) => rearLight?.setMusicEnabled(settings.musicLight),
+    duolingo: duolingoReminder !== undefined,
+    onOwnChange: (settings) => {
+      rearLight?.setMusicEnabled(settings.musicLight);
+      duolingoReminder?.settingsChanged();
+    },
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
   });
   rearLight?.setMusicEnabled(hubSettings.own().musicLight);
+  duolingoSettings.current = hubSettings;
   const covers = new SpotifyCovers();
   const displayServer = config.display
     ? new LugnDisplayServer({
@@ -1442,7 +1504,20 @@ export async function startRuntime(
         ...(photoLibrary ? { photoLibrary } : {}),
         experience,
         presenceCountCorrectionAvailable: config.presenceControl !== undefined,
-        hubRules: config.display.rules,
+        hubRules: [
+          ...config.display.rules,
+          // The reminder's own rule, unless the configured rules read it.
+          ...(duolingoConfig?.hub.enabled &&
+          duolingoReminder &&
+          !config.display.rules.some((rule) =>
+            conditionMentions(rule.when, 'duolingo'),
+          )
+            ? [duolingoHubRule(duolingoConfig)]
+            : []),
+        ],
+        ...(duolingoReminder
+          ? { duolingoFact: () => duolingoReminder.fact() }
+          : {}),
         hubGreetings: config.display.greetings,
         hubSettings,
         ...(config.lamp15?.ambilight && ambilightRequest
@@ -1606,6 +1681,7 @@ export async function startRuntime(
     wiimMusic?.start();
     await http.start();
     await displayServer?.start();
+    duolingoReminder?.start();
     await photoLibrary?.start();
     castManager?.start();
     // One shared upstream connection keeps the retrospective window warm even
@@ -1622,6 +1698,7 @@ export async function startRuntime(
     computerIntelligence.dispose();
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
+    duolingoReminder?.dispose();
     rearLight?.dispose();
     ambilightRequest?.dispose();
     rearArtwork?.dispose();
@@ -1681,6 +1758,7 @@ export async function startRuntime(
       computerIntelligence.dispose();
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
+      duolingoReminder?.dispose();
       rearLight?.dispose();
       ambilightRequest?.dispose();
       rearArtwork?.dispose();

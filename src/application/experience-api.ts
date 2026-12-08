@@ -10,6 +10,7 @@ export const experienceRoutes = [
   'intelligence/suggestion',
   'display/settings',
   'optical/settings',
+  'duolingo/action',
 ] as const;
 export type ExperienceRoute = (typeof experienceRoutes)[number];
 
@@ -21,6 +22,7 @@ export interface ExperienceApi {
     displayPower?: unknown;
     opticalSwitch?: unknown;
     deviceInfo?: unknown;
+    duolingo?: unknown;
   };
   request(
     route: ExperienceRoute,

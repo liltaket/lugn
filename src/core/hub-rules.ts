@@ -59,7 +59,13 @@ const HubPageIdSchema = z.enum(HUB_PAGE_IDS);
 export const CONDITIONAL_PAGES: readonly HubPageId[] = ['halsning', 'dator'];
 
 /** The scenes the greeting page can be in (`scene` effect). */
-export const HUB_SCENE_KINDS = ['godmorgon', 'godnatt', 'hem', 'natt'] as const;
+export const HUB_SCENE_KINDS = [
+  'godmorgon',
+  'godnatt',
+  'hem',
+  'natt',
+  'duo',
+] as const;
 export type HubSceneKind = (typeof HUB_SCENE_KINDS)[number];
 
 export const HUB_ROLES = ['bed', 'desk'] as const;
@@ -78,6 +84,13 @@ export type Weekday = (typeof WEEKDAYS)[number];
 
 /** What the computer agent says about the person at one computer. */
 export type ComputerFact = 'active' | 'idle' | 'locked' | 'offline' | 'unknown';
+
+/**
+ * The Duolingo reminder (docs/DUOLINGO.md): `nudge` while a reminder is on,
+ * else whether today's lesson is done. `off` when the add-on is not set up or
+ * switched off.
+ */
+export type DuolingoFact = 'nudge' | 'pending' | 'done' | 'unknown' | 'off';
 
 // ── Facts ───────────────────────────────────────────────────────────────
 
@@ -113,6 +126,8 @@ export type HubFacts = {
   watching: boolean | null;
   /** The air has been over the set CO₂ level for a while; null without it. */
   airStuffy: boolean | null;
+  /** The Duolingo reminder; `off` without it. */
+  duolingo: DuolingoFact;
 };
 
 const clockFormat = new Intl.DateTimeFormat('en-GB', {
@@ -160,6 +175,7 @@ export type Condition =
   | { music: 'playing' | 'quiet' }
   | { watching: boolean }
   | { air: 'stuffy' }
+  | { duolingo: 'nudge' | 'pending' | 'done' }
   | {
       time: {
         from: string;
@@ -232,6 +248,7 @@ export const ConditionSchema: z.ZodType<Condition> = z.lazy(() =>
     z.object({ music: z.enum(['playing', 'quiet']) }).strict(),
     z.object({ watching: z.boolean() }).strict(),
     z.object({ air: z.literal('stuffy') }).strict(),
+    z.object({ duolingo: z.enum(['nudge', 'pending', 'done']) }).strict(),
     z
       .object({
         time: z
@@ -473,12 +490,33 @@ export function evaluateCondition(condition: Condition, facts: HubFacts): Tri {
       ? null
       : facts.watching === condition.watching;
   if ('air' in condition) return facts.airStuffy;
+  if ('duolingo' in condition) {
+    const fact = facts.duolingo;
+    if (fact === 'unknown') return null;
+    // A reminder is on only while the lesson is still to do.
+    if (condition.duolingo === 'pending')
+      return fact === 'pending' || fact === 'nudge';
+    return fact === condition.duolingo;
+  }
   if ('time' in condition) return inTimeWindow(facts.clock, condition.time);
   const { id, role } = condition.hub;
   return (
     (id === undefined || facts.hub.id === id) &&
     (role === undefined || facts.hub.role === role)
   );
+}
+
+/** Whether a condition tests this fact anywhere in its tree (`air`, `duolingo`). */
+export function conditionMentions(
+  condition: Condition,
+  key: 'air' | 'duolingo',
+): boolean {
+  if (key in condition) return true;
+  if ('all' in condition)
+    return condition.all.some((part) => conditionMentions(part, key));
+  if ('any' in condition)
+    return condition.any.some((part) => conditionMentions(part, key));
+  return 'not' in condition && conditionMentions(condition.not, key);
 }
 
 /** Whether one rule's condition (and Hub selector) is true on these facts. */

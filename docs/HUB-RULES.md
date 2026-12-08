@@ -112,6 +112,7 @@ A condition object has exactly one key.
 | `{ "lightsOnFor": { "atLeastMinutes": 15 } }`                            | A lamp was first turned on since 06:00 today at least that long ago; one left on overnight does not count. False if none has been. `not` of it gives "until 15 minutes after".                         |
 | `{ "music": "playing" \| "quiet" }`                                      | Some music device is playing / none is. Unknown when none reports.                                                                                                                                     |
 | `{ "watching": true }`                                                   | A computer that reports (online and fresh) plays video or audio in full screen, unlocked: a film, a video or a game.                                                                                   |
+| `{ "duolingo": "nudge" \| "pending" \| "done" }`                         | The [Duolingo reminder](DUOLINGO.md#on-the-hub): `nudge` while Duo is on, `pending` while the lesson is not done (also during `nudge`). Unknown while the status is; false without the add-on.         |
 | `{ "air": "stuffy" }`                                                    | The room's CO₂ has been at or over the level set on the settings page for ten minutes, until it is 200 ppm under it. Unknown when the reading is over 30 minutes old; never while the reminder is off. |
 | `{ "time": { "from": "22:30", "to": "06:30", "days": ["fri", "sat"] } }` | The Stockholm wall clock is in the window (`from` is included, `to` is not; past midnight is fine). `days` names the day the window **starts** on.                                                     |
 | `{ "hub": { "id": "bed", "role": "bed" } }`                              | This is that Hub.                                                                                                                                                                                      |
@@ -137,7 +138,7 @@ Lugn follows: unknown never behaves as away, empty or idle.
 | `"hide": ["kameror"]`                             | These pages cannot be reached (swiping skips them, the navbar has no button to them).                                                                                                                                      |
 | `"dim": 0.4`                                      | Brightness, 1 = unchanged, 0.05 at the least. A Hub cannot dim its own panel, so a black sheet is faded over the page.                                                                                                     |
 | `"show": ["dator"]`                               | Lets a conditional page into the pager (see below).                                                                                                                                                                        |
-| `"scene": "godnatt"`                              | The greeting page: lets it in, brings it up once when the rule starts (`returnTo` Hem) and tells it which scene it is: `godmorgon`, `godnatt`, `hem` or `natt`. See below.                                                 |
+| `"scene": "godnatt"`                              | The greeting page: lets it in, brings it up once when the rule starts (`returnTo` Hem) and tells it which scene it is: `godmorgon`, `godnatt`, `hem`, `natt` or `duo`. See below.                                          |
 | `"tags": ["night"]`                               | Free labels on `<html>` as `data-hub-tags="night"`, for CSS (`[data-hub-tags~='night'] …`) and scripts. Lower-case, digits and `-`.                                                                                        |
 
 Pages are `home`, `halsning`, `music`, `foto`, `kameror`, `clock`,
@@ -216,6 +217,7 @@ which scene it is in:
 | `godnatt`   | Bedtime on the bed Hub (22:30–02:30): the few controls you need and tomorrow's weather.           |
 | `hem`       | The first 15 minutes after coming home.                                                           |
 | `natt`      | Night with every lamp off: an almost black screen with a faint clock. It can be swiped away from. |
+| `duo`       | The [Duolingo reminder](DUOLINGO.md): Duo, Duo's words and three answers. Its own rule brings it. |
 
 No scene locks a Hub: every other page stays within a swipe. While the scene is
 `natt`, a Hub that nobody has touched for two minutes goes back to the night
@@ -245,7 +247,7 @@ birthday or a day of your own. They are computed from the calendar and
 ```
 
 A birthday with a year shows the age. Open a Hub page with `#scene=godnatt`
-(also `godmorgon`, `hem`, `natt`), `&skin=jul` (`nyar`, `midsommar`, `pask`,
+(also `godmorgon`, `hem`, `natt`, `duo`), `&skin=jul` (`nyar`, `midsommar`, `pask`,
 `lucia`, `allahelgon`, `fodelsedag` with `&name=Alva&age=32`, `egen` with
 `&title=…`) or `#show=dator` to look at a page without waiting for its rule; the
 server's rules are then ignored on that page.
