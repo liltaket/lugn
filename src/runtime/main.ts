@@ -52,6 +52,7 @@ import {
   RoomDialService,
   dialExcludedTargets,
   type DialView,
+  type RoomDialEvent,
 } from '../application/room-dial.js';
 import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
@@ -846,7 +847,9 @@ export async function startRuntime(
       : undefined;
   // The bar's wireless dial drives the whole room (firmware 1.2.0).
   // The Hubs show it (the display server is made further down).
-  const dialDisplay: { show?: (view: DialView) => void } = {};
+  const dialDisplay: {
+    show?: (view: DialView, cause?: RoomDialEvent, shown?: () => void) => void;
+  } = {};
   const dialWindowTarget = config.windowLighting?.target;
   const dialRearTarget = config.lamp15?.rear.target;
   const roomDial =
@@ -864,7 +867,8 @@ export async function startRuntime(
               ambilight: ambilight.request?.preset ?? 'off',
               rearLook: rearLight?.look,
             }),
-          show: (view) => dialDisplay.show?.(view),
+          show: (view, cause, shown) =>
+            dialDisplay.show ? dialDisplay.show(view, cause, shown) : shown?.(),
           log: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
@@ -1639,8 +1643,27 @@ export async function startRuntime(
     if (mqttSubscriber) mqttSubscriber.start();
     wiimMusic?.start();
     await http.start();
+    // Each dial event logs how long it took from its datagram to the Hubs'
+    // sockets (decided: handed to the display server).
     if (displayServer)
-      dialDisplay.show = (view) => displayServer.showDial(view);
+      dialDisplay.show = (view, cause, shown) => {
+        const arrivedAt = cause?.arrivedAt;
+        const ms = () =>
+          arrivedAt === undefined
+            ? ''
+            : (systemClock.monotonicNow() - arrivedAt).toFixed(1);
+        const decided = ms();
+        displayServer.showDial(view, ({ streams, held }) => {
+          shown?.();
+          if (!cause || arrivedAt === undefined) return;
+          const step = cause.step
+            ? ` ${cause.step > 0 ? '+' : ''}${cause.step}`
+            : '';
+          console.info(
+            `[lugn] lamp15 dial: ${cause.gesture}${step} ${view.kind} on ${streams} Hub stream${streams === 1 ? '' : 's'}${held ? ` (${held} held)` : ''}: decided ${decided} ms, written ${ms()} ms after the datagram`,
+          );
+        });
+      };
     await displayServer?.start();
     await photoLibrary?.start();
     castManager?.start();

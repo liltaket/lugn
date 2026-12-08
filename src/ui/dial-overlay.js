@@ -1,6 +1,7 @@
 // The lamp15 dial on the Hub, iDrive style. Lugn pushes each dial event on
 // the state stream as a small `dial` event (display.js passes it on as
-// `lugn:dial`), ahead of any snapshot, so the Hub answers the knob at once:
+// `lugn:dial` with the moment it arrived), ahead of any snapshot, so the Hub
+// answers the knob at once:
 //
 //   brightness  a centred card: Ljusstyrka, the level the dial takes the lit
 //               lights to and a bar; gone 1.5 s after the last click.
@@ -10,8 +11,15 @@
 //               and the strip confirms it briefly.
 //   toast       what a press or a long press did.
 //
-// It sits in the middle of the 600 px canvas, clear of the navbar's top row
-// and scene dock, takes no taps, and changes only opacity and transform.
+// Made to be read across the room: large type, solid surfaces, a highlighted
+// scene in the Hub's accent. Every view is drawn in the next animation frame
+// (only the newest, if several arrive within one), and motion takes at most
+// 120 ms, so the number never trails the knob. It sits in the middle of the
+// 600 px canvas, clear of the navbar's top row and scene dock, takes no taps,
+// and changes only opacity and transform.
+//
+// Once a minute at most the Hub reports how long views took from arriving to
+// being on screen (a `dial` probe phase in Lugn's journal).
 (() => {
   'use strict';
 
@@ -28,8 +36,8 @@
 
   // Item width and gap of the scene strip (dial-overlay.css), so centring the
   // highlighted scene needs no layout read.
-  const ITEM = 184;
-  const GAP = 12;
+  const ITEM = 300;
+  const GAP = 20;
   const HIDE_MS = {
     brightness: 1500,
     browsing: 4000,
@@ -38,9 +46,16 @@
   };
   // A view that waited behind a slow stream is history by now.
   const STALE_MS = 2500;
+  const REPORT_MS = 60_000;
+  const PROBE_URL = `${location.pathname.replace(/\/?$/, '/')}display-api/probe`;
 
   let hideTimer = 0;
   let stripKey = '';
+  let frame = 0;
+  /** The newest view waiting for the next frame, with when it arrived. */
+  let pending = null;
+  const stats = { paint: [], coalesced: 0, stale: 0 };
+  let reportTimer = 0;
 
   function fit() {
     const width = window.innerWidth;
@@ -102,7 +117,11 @@
         ...view.scenes.map((scene) => {
           const item = document.createElement('span');
           item.className = 'do-scene';
-          item.textContent = scene.name;
+          // Its own box, so the name stays above the highlight layer.
+          const name = document.createElement('span');
+          name.className = 'do-scene-name';
+          name.textContent = scene.name;
+          item.append(name);
           return item;
         }),
       );
@@ -126,28 +145,98 @@
     hideLater(HIDE_MS.toast);
   }
 
+  /** Draws a view now; false when it is too old or cannot be read. */
   function show(view) {
-    if (!view || typeof view.kind !== 'string') return;
-    if (typeof view.at === 'number' && serverNow() - view.at > STALE_MS) return;
+    if (!view || typeof view.kind !== 'string') return false;
+    if (typeof view.at === 'number' && serverNow() - view.at > STALE_MS) {
+      stats.stale += 1;
+      return false;
+    }
     overlay.dataset.role = role();
     if (view.kind === 'brightness') showBrightness(view);
     else if (view.kind === 'scenes' && Array.isArray(view.scenes))
       showScenes(view);
     else if (view.kind === 'toast' && typeof view.title === 'string')
       showToast(view);
-    else return;
+    else return false;
     overlay.dataset.kind = view.kind;
     overlay.dataset.visible = 'true';
     if (overlay.hidden) overlay.hidden = false;
+    return true;
+  }
+
+  const nextFrame =
+    typeof window.requestAnimationFrame === 'function'
+      ? (callback) => window.requestAnimationFrame(callback)
+      : (callback) => window.setTimeout(callback, 16);
+
+  // A task posted from the frame callback runs once that frame is painted.
+  const afterPaint = (() => {
+    if (typeof MessageChannel !== 'function')
+      return (callback) => window.setTimeout(callback, 0);
+    const channel = new MessageChannel();
+    const callbacks = [];
+    channel.port1.onmessage = () => callbacks.shift()?.();
+    return (callback) => {
+      callbacks.push(callback);
+      channel.port2.postMessage(0);
+    };
+  })();
+
+  function draw() {
+    frame = 0;
+    const next = pending;
+    pending = null;
+    if (!next || !show(next.view)) return;
+    if (typeof next.arrivedAt === 'number')
+      afterPaint(() => note(performance.now() - next.arrivedAt));
+  }
+
+  function queue(view, arrivedAt) {
+    if (pending) stats.coalesced += 1;
+    pending = { view, arrivedAt };
+    if (!frame) frame = nextFrame(draw);
+  }
+
+  // ── Arrival to frame, reported at most once a minute ──
+
+  function note(ms) {
+    if (stats.paint.length < 600) stats.paint.push(ms);
+    if (!reportTimer) reportTimer = window.setTimeout(report, REPORT_MS);
+  }
+
+  function report() {
+    reportTimer = 0;
+    const sorted = [...stats.paint].sort((a, b) => a - b);
+    if (sorted.length === 0) return;
+    const at = (share) =>
+      Math.round(sorted[Math.floor((sorted.length - 1) * share)] * 10) / 10;
+    const data = {
+      role: role(),
+      views: sorted.length,
+      paintP50: at(0.5),
+      paintP95: at(0.95),
+      paintMax: at(1),
+      coalesced: stats.coalesced,
+      stale: stats.stale,
+    };
+    Object.assign(stats, { paint: [], coalesced: 0, stale: 0 });
+    if (typeof fetch !== 'function') return;
+    void fetch(PROBE_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ run: 'dial', phase: 'dial', data }),
+    }).catch(() => undefined);
   }
 
   window.addEventListener('lugn:dial', (event) => {
     try {
-      show(
-        typeof event.detail === 'string'
-          ? JSON.parse(event.detail)
-          : event.detail,
-      );
+      const detail = event.detail;
+      const raw =
+        detail && typeof detail === 'object' && 'data' in detail
+          ? detail.data
+          : detail;
+      queue(typeof raw === 'string' ? JSON.parse(raw) : raw, detail?.arrivedAt);
     } catch {
       // A view that cannot be read is skipped; the next one draws.
     }

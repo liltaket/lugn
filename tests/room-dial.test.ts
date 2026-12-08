@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ROOM_DIAL_BRIGHTNESS_INTERVAL_MS,
   ROOM_DIAL_BROWSE_SETTLE_MS,
-  ROOM_DIAL_COALESCE_MS,
+  ROOM_DIAL_SCENE_MIN_INTERVAL_MS,
+  ROOM_DIAL_SHOWN_WAIT_MS,
   RoomDialService,
   dialExcludedTargets,
   dialSceneOrder,
   type DialView,
+  type RoomDialEvent,
 } from '../src/application/room-dial.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
@@ -55,7 +58,11 @@ const order = [
   'scene.custom_b',
 ];
 
-function setup(devices: Record<string, Device>, currentScene: string | null) {
+function setup(
+  devices: Record<string, Device>,
+  currentScene: string | null,
+  sceneDetentsPerStep = 2,
+) {
   const clock = new FakeClock(0);
   const lighting = {
     currentScene,
@@ -65,10 +72,14 @@ function setup(devices: Record<string, Device>, currentScene: string | null) {
   const calls: Array<{ name: string; input: unknown; source?: string }> = [];
   const logs: string[] = [];
   const views: DialView[] = [];
+  const causes: Array<RoomDialEvent | undefined> = [];
+  let holdShown = false;
+  const held: Array<() => void> = [];
   const service = new RoomDialService({
     clock,
     config: {
       brightnessStep: 5,
+      sceneDetentsPerStep,
       pressScene: 'scene.dynamic',
       longPressScene: 'scene.dynamic',
     },
@@ -93,10 +104,26 @@ function setup(devices: Record<string, Device>, currentScene: string | null) {
     lighting: () => lighting,
     scenes: () => scenes,
     excludedTargets: () => ['lighting.window'],
-    show: (view) => views.push(view),
+    // On its way to the Hubs at once unless a test holds it.
+    show: (view, cause, shown) => {
+      views.push(view);
+      causes.push(cause);
+      if (holdShown) held.push(shown!);
+      else shown?.();
+    },
     log: (message) => logs.push(message),
   });
-  return { clock, lighting, calls, logs, views, service };
+  return {
+    clock,
+    lighting,
+    calls,
+    logs,
+    views,
+    causes,
+    service,
+    held,
+    holdShown: (hold: boolean) => (holdShown = hold),
+  };
 }
 
 const scenesSelected = (calls: Array<{ name: string; input: unknown }>) =>
@@ -137,7 +164,7 @@ describe('room dial', () => {
     ).toEqual([]);
   });
 
-  it('turns a burst of clicks into one batched brightness change, shown at once', async () => {
+  it('sends the first click at once and the rest at most every interval', async () => {
     const s = setup(
       {
         'lighting.desk': on(40),
@@ -153,37 +180,54 @@ describe('room dial', () => {
       },
       'scene.dynamic',
     );
-    s.service.handle({ gesture: 'right' });
-    // The Hub sees the dial's own target at once: (45 + 100) / 2.
+    const first: RoomDialEvent = { gesture: 'right', arrivedAt: 12.5 };
+    s.service.handle(first);
+    // The Hub sees the dial's own target at once: (45 + 100) / 2, and hears
+    // which event it answers.
     expect(s.views).toEqual([{ kind: 'brightness', percent: 73, lights: 2 }]);
-    s.service.handle({ gesture: 'right' });
-    s.clock.advanceBy(100);
-    s.service.handle({ gesture: 'right' });
-    expect(s.views.at(-1)).toEqual({
-      kind: 'brightness',
-      percent: 78,
-      lights: 2,
-    });
-    expect(s.calls).toEqual([]);
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS - 100);
-    await s.service.idle();
+    expect(s.causes).toEqual([first]);
     expect(s.calls).toEqual([
       {
         name: 'lighting.setMany',
         input: {
           changes: [
-            { target: 'lighting.desk', values: { brightness: 55 } },
+            { target: 'lighting.desk', values: { brightness: 45 } },
             { target: 'lighting.bed', values: { brightness: 100 } },
           ],
         },
         source: 'lugn.dial',
       },
     ]);
-    expect(s.logs).toEqual(['lamp15 dial: turn +15 % on 2 lights']);
-
-    // The next burst starts from what the dial set, before feedback arrives,
-    // and never goes below 1 %: the dial does not switch lights off.
+    // Every further click shows at once; the lights follow on the interval.
+    s.service.handle({ gesture: 'right' });
+    expect(s.views.at(-1)).toEqual({
+      kind: 'brightness',
+      percent: 75,
+      lights: 2,
+    });
+    s.clock.advanceBy(40);
+    s.service.handle({ gesture: 'right' });
+    expect(s.views.at(-1)).toEqual({
+      kind: 'brightness',
+      percent: 78,
+      lights: 2,
+    });
+    expect(s.calls).toHaveLength(1);
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS - 40);
+    expect(s.calls.map((call) => call.input)).toEqual([
+      expect.anything(),
+      // The bed is at 100 % already.
+      { changes: [{ target: 'lighting.desk', values: { brightness: 55 } }] },
+    ]);
+    expect(s.logs).toEqual([
+      'lamp15 dial: turn +5 % on 2 lights',
+      'lamp15 dial: turn +10 % on 1 light',
+    ]);
+    // A quiet interval ends the turn: the next click goes at once again.
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     s.calls.length = 0;
+    // The next turn starts from what the dial set, before feedback arrives,
+    // and never goes below 1 %: the dial does not switch lights off.
     for (let click = 0; click < 12; click++)
       s.service.handle({ gesture: 'left' });
     expect(s.views.at(-1)).toEqual({
@@ -191,9 +235,15 @@ describe('room dial', () => {
       percent: 21,
       lights: 2,
     });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     await s.service.idle();
     expect(s.calls.map((call) => call.input)).toEqual([
+      {
+        changes: [
+          { target: 'lighting.desk', values: { brightness: 50 } },
+          { target: 'lighting.bed', values: { brightness: 95 } },
+        ],
+      },
       {
         changes: [
           { target: 'lighting.desk', values: { brightness: 1 } },
@@ -207,7 +257,7 @@ describe('room dial', () => {
     const s = setup({}, 'scene.all_off');
     s.service.handle({ gesture: 'right' });
     expect(s.views).toEqual([{ kind: 'brightness', percent: null, lights: 0 }]);
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     await s.service.idle();
     expect(s.calls).toEqual([]);
     expect(s.logs).toEqual(['lamp15 dial: turn +5 %: nothing to change']);
@@ -217,12 +267,11 @@ describe('room dial', () => {
     const s = setup({ 'lighting.desk': on(50) }, 'scene.dynamic');
     s.service.handle({ gesture: 'right', step: 3 });
     s.service.handle({ gesture: 'right', step: 1 });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await s.service.idle();
+    s.clock.advanceBy(2 * ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     s.service.handle({ gesture: 'left', step: -9 });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
     await s.service.idle();
     expect(s.calls.map((call) => call.input)).toEqual([
+      { changes: [{ target: 'lighting.desk', values: { brightness: 65 } }] },
       { changes: [{ target: 'lighting.desk', values: { brightness: 70 } }] },
       { changes: [{ target: 'lighting.desk', values: { brightness: 45 } }] },
     ]);
@@ -249,6 +298,10 @@ describe('room dial', () => {
       { kind: 'toast', title: 'Helt släckt', detail: null },
       { kind: 'toast', title: 'Dynamisk', detail: null },
     ]);
+    expect(s.causes).toEqual([
+      { gesture: 'press', step: -1 },
+      { gesture: 'press' },
+    ]);
     expect(s.logs).toEqual([
       'lamp15 dial: press, 1 light on -> scene.all_off',
       'lamp15 dial: press, room dark -> scene.dynamic',
@@ -269,45 +322,70 @@ describe('room dial', () => {
     ]);
   });
 
-  it('browses scenes with press and turn and selects once the knob is still', async () => {
+  it('browses one scene per two detents and selects once the knob is still', async () => {
     const s = setup({ 'lighting.desk': on(10) }, 'scene.music');
     const strip = dialSceneOrder(scenes);
-    // A fast press-and-turn still moves one scene per event.
-    s.service.handle({ gesture: 'press_right', step: 3 });
+    const index = () =>
+      s.views.map((view) => view.kind === 'scenes' && view.index);
+    // One detent shows the strip on the current scene; the second moves.
     s.service.handle({ gesture: 'press_right' });
-    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS - 1);
+    s.clock.advanceBy(50);
     s.service.handle({ gesture: 'press_right' });
-    s.service.handle({ gesture: 'press_left' });
-    expect(s.views.map((view) => view.kind === 'scenes' && view.index)).toEqual(
-      [5, 6, 7, 6],
-    );
+    expect(index()).toEqual([4, 5]);
     expect(s.views[0]).toEqual({
       kind: 'scenes',
       scenes: strip,
-      index: 5,
+      index: 4,
       state: 'browsing',
     });
+    // Too soon after the last move: no second scene, and the extra detents
+    // are not kept beyond one short of a step.
+    s.clock.advanceBy(ROOM_DIAL_SCENE_MIN_INTERVAL_MS - 50);
+    s.service.handle({ gesture: 'press_right', step: 3 });
+    s.clock.advanceBy(50);
+    s.service.handle({ gesture: 'press_right' });
+    expect(index()).toEqual([4, 5, 5, 6]);
+    // A turn back starts the count again.
+    s.service.handle({ gesture: 'press_left' });
+    s.clock.advanceBy(ROOM_DIAL_SCENE_MIN_INTERVAL_MS);
+    s.service.handle({ gesture: 'press_left', step: -1 });
+    expect(index()).toEqual([4, 5, 5, 6, 6, 5]);
     // Nothing is selected while browsing.
     s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS - 1);
     await s.service.idle();
     expect(s.calls).toEqual([]);
     s.clock.advanceBy(1);
     await s.service.idle();
-    expect(scenesSelected(s.calls)).toEqual(['scene.custom_a']);
+    expect(scenesSelected(s.calls)).toEqual(['scene.dynamic']);
     expect(s.views.at(-1)).toEqual({
       kind: 'scenes',
       scenes: strip,
-      index: 6,
+      index: 5,
       state: 'selected',
     });
-    expect(s.logs.at(-1)).toBe('lamp15 dial: press and turn -> scene.custom_a');
+    // The knob's stillness selected it, not an event.
+    expect(s.causes.at(-1)).toBeUndefined();
+    expect(s.logs.at(-1)).toBe('lamp15 dial: press and turn -> scene.dynamic');
+  });
+
+  it('with one detent per step, a fast event still moves one scene', () => {
+    const s = setup({ 'lighting.desk': on(10) }, 'scene.music', 1);
+    s.service.handle({ gesture: 'press_right', step: 3 });
+    s.clock.advanceBy(ROOM_DIAL_SCENE_MIN_INTERVAL_MS);
+    s.service.handle({ gesture: 'press_right', step: 3 });
+    s.service.handle({ gesture: 'press_right' });
+    expect(s.views.map((view) => view.kind === 'scenes' && view.index)).toEqual(
+      [5, 6, 6],
+    );
   });
 
   it('wraps, starts from the ends outside the strip, and a press selects at once', async () => {
     const s = setup({ 'lighting.desk': on(10) }, 'scene.all_off');
+    // The first event enters the strip at its end.
     s.service.handle({ gesture: 'press_left' });
     expect(s.views.at(-1)).toMatchObject({ index: order.length - 1 });
-    s.service.handle({ gesture: 'press_right' });
+    s.clock.advanceBy(ROOM_DIAL_SCENE_MIN_INTERVAL_MS);
+    s.service.handle({ gesture: 'press_right', step: 2 });
     expect(s.views.at(-1)).toMatchObject({ index: 0 });
     s.service.handle({ gesture: 'press' });
     await s.service.idle();
@@ -321,33 +399,63 @@ describe('room dial', () => {
 
   it('a browse ending where it began selects nothing, and a plain turn drops it', async () => {
     const s = setup({ 'lighting.desk': on(40) }, 'scene.music');
-    s.service.handle({ gesture: 'press_right' });
-    s.service.handle({ gesture: 'press_left' });
+    s.service.handle({ gesture: 'press_right', step: 2 });
+    s.clock.advanceBy(ROOM_DIAL_SCENE_MIN_INTERVAL_MS);
+    s.service.handle({ gesture: 'press_left', step: -2 });
     s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS);
     await s.service.idle();
     expect(s.calls).toEqual([]);
     expect(s.views.at(-1)).toMatchObject({ index: 4, state: 'selected' });
 
-    s.service.handle({ gesture: 'press_right' });
+    s.service.handle({ gesture: 'press_right', step: 2 });
     s.service.handle({ gesture: 'right' });
     s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS);
     await s.service.idle();
     expect(s.calls.map((call) => call.name)).toEqual(['lighting.setMany']);
   });
 
-  it('a press runs after the turn before it', async () => {
+  it('lets the Hubs have a view before the lights do their work, but not for long', async () => {
+    const s = setup({ 'lighting.desk': on(40) }, 'scene.everyday_light');
+    s.holdShown(true);
+    s.service.handle({ gesture: 'right' });
+    expect(s.views).toHaveLength(1);
+    expect(s.calls).toEqual([]);
+    // On its way to the Hubs: the click goes to the lights at once.
+    s.held.shift()!();
+    expect(s.calls).toHaveLength(1);
+    // A press waits for its toast to leave, at most ROOM_DIAL_SHOWN_WAIT_MS.
+    s.service.handle({ gesture: 'press' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(s.views.at(-1)).toEqual({
+      kind: 'toast',
+      title: 'Helt släckt',
+      detail: null,
+    });
+    expect(s.calls).toHaveLength(1);
+    s.clock.advanceBy(ROOM_DIAL_SHOWN_WAIT_MS);
+    await s.service.idle();
+    expect(scenesSelected(s.calls)).toEqual(['scene.all_off']);
+    // A view shown late changes nothing.
+    for (const shown of s.held.splice(0)) shown();
+    expect(s.calls).toHaveLength(2);
+  });
+
+  it('a press sends the clicks waiting for the interval first', async () => {
     const s = setup({ 'lighting.desk': on(40) }, 'scene.dynamic');
+    s.service.handle({ gesture: 'right' });
     s.service.handle({ gesture: 'right' });
     s.service.handle({ gesture: 'press' });
     await s.service.idle();
     expect(s.calls.map((call) => call.name)).toEqual([
       'lighting.setMany',
+      'lighting.setMany',
       'lighting.activateScene',
     ]);
     // Nothing is left for the timer.
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     await s.service.idle();
-    expect(s.calls).toHaveLength(2);
+    expect(s.calls).toHaveLength(3);
   });
 
   it('logs a missing scene and a failed action instead of throwing', async () => {
@@ -356,6 +464,7 @@ describe('room dial', () => {
       clock: s.clock,
       config: {
         brightnessStep: 5,
+        sceneDetentsPerStep: 2,
         pressScene: 'scene.missing',
         longPressScene: 'scene.dynamic',
       },
@@ -438,6 +547,7 @@ describe('room dial through the real capability layer', () => {
       clock,
       config: {
         brightnessStep: 5,
+        sceneDetentsPerStep: 2,
         pressScene: 'scene.dynamic',
         longPressScene: 'scene.dynamic',
       },
@@ -449,7 +559,7 @@ describe('room dial through the real capability layer', () => {
     await flushAll(clock);
     service.handle({ gesture: 'right' });
     service.handle({ gesture: 'right' });
-    clock.advanceBy(ROOM_DIAL_COALESCE_MS);
+    clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
     await service.idle();
     await flushAll(clock);
     const desk = engine.state.lighting.devices['lighting.desk']!;

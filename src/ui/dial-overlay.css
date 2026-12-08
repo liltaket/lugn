@@ -1,10 +1,13 @@
-/* The lamp15 dial on the Hub (dial-overlay.js). On the dashboard's 600 px
-   canvas, in the middle band between the navbar's top row (to 72 px) and its
-   scene dock (from 506 px), above the pages and the navbar, under the night
-   dimming sheet. Only opacity and transform change. */
+/* The lamp15 dial on the Hub (dial-overlay.js), made to be read across the
+   room. On the dashboard's 600 px canvas, in the middle band between the
+   navbar's top row (to 72 px) and its scene dock (from 506 px), above the
+   pages and the navbar, under the night dimming sheet. Only opacity and
+   transform change, and no motion takes longer than 120 ms. */
 .dial-overlay {
   --W: 1024px;
-  --do-rgb: 226, 184, 126;
+  --do-rgb: 231, 188, 120;
+  --do-ink: #fbfcf8;
+  --do-soft: rgba(251, 252, 248, 0.82);
   position: absolute;
   left: 0;
   top: 0;
@@ -12,59 +15,60 @@
   height: 600px;
   z-index: 30;
   pointer-events: none;
-  color: #eef1e8;
+  color: var(--do-ink);
   font-family: system-ui, sans-serif;
   opacity: 0;
-  transition: opacity 220ms ease-out;
+  transition: opacity 120ms ease-out;
 }
 .dial-overlay[data-role='desk'] {
   --do-rgb: 164, 199, 210;
 }
 .dial-overlay[data-visible='true'] {
   opacity: 1;
-  transition-duration: 90ms;
+  transition-duration: 60ms;
 }
 
-/* A soft shade behind whatever shows, so it reads over a photo or a cover. */
+/* A shade behind whatever shows, so it reads over a photo or a cover. */
 .dial-overlay::before {
   content: '';
   position: absolute;
   inset: 0;
   background: radial-gradient(
-    46% 42% at 50% 50%,
-    rgba(10, 14, 13, 0.55),
-    rgba(10, 14, 13, 0) 100%
+    56% 50% at 50% 50%,
+    rgba(8, 11, 10, 0.72),
+    rgba(8, 11, 10, 0) 100%
   );
 }
-/* The strip runs edge to edge, so its shade is a band across the middle. */
+/* The strip runs edge to edge, so its shade is a solid band across the
+   middle. */
 .dial-overlay[data-kind='scenes']::before {
   background: linear-gradient(
     to bottom,
-    rgba(10, 14, 13, 0) 160px,
-    rgba(10, 14, 13, 0.97) 214px,
-    rgba(10, 14, 13, 0.97) 386px,
-    rgba(10, 14, 13, 0) 440px
+    rgba(8, 11, 10, 0) 150px,
+    rgba(8, 11, 10, 0.97) 180px,
+    rgba(8, 11, 10, 0.97) 420px,
+    rgba(8, 11, 10, 0) 450px
   );
 }
 
-/* ── Brightness and toast: one centred glass card ── */
+/* ── Brightness and toast: one centred card ── */
 .do-card {
   position: absolute;
   left: 50%;
   top: 300px;
-  width: 360px;
+  width: 560px;
   box-sizing: border-box;
-  padding: 22px 30px 24px;
-  border-radius: 28px;
-  background: rgb(28, 37, 35);
+  padding: 26px 40px 30px;
+  border-radius: 36px;
+  background: rgb(20, 27, 25);
   box-shadow:
-    inset 0 0 0 1px rgba(238, 241, 232, 0.1),
-    0 18px 48px rgba(0, 0, 0, 0.45);
+    inset 0 0 0 2px rgba(251, 252, 248, 0.14),
+    0 20px 56px rgba(0, 0, 0, 0.55);
   display: grid;
   justify-items: center;
-  gap: 10px;
-  transform: translate(-50%, -50%) scale(0.96);
-  transition: transform 220ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  gap: 12px;
+  transform: translate(-50%, -50%) scale(0.97);
+  transition: transform 100ms ease-out;
 }
 .dial-overlay[data-visible='true'] .do-card {
   transform: translate(-50%, -50%) scale(1);
@@ -74,64 +78,73 @@
   display: none;
 }
 .do-label {
-  font-size: 17px;
-  letter-spacing: 0.02em;
-  color: rgba(238, 241, 232, 0.64);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--do-soft);
 }
 .do-value {
   display: flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 6px;
   font-variant-numeric: tabular-nums;
 }
 .do-value-number {
-  font-size: 84px;
-  font-weight: 300;
-  line-height: 0.95;
+  font-size: 168px;
+  font-weight: 600;
+  line-height: 0.9;
+  letter-spacing: -0.02em;
 }
 .do-value-unit {
-  font-size: 30px;
-  font-weight: 300;
-  color: rgba(238, 241, 232, 0.64);
+  font-size: 56px;
+  font-weight: 500;
+  color: var(--do-soft);
 }
 .do-bar {
   position: relative;
   width: 100%;
-  height: 8px;
-  border-radius: 4px;
+  height: 20px;
+  border-radius: 10px;
   overflow: hidden;
-  background: rgba(238, 241, 232, 0.1);
+  background: rgba(251, 252, 248, 0.16);
 }
 .do-bar-fill {
   position: absolute;
   inset: 0;
-  border-radius: 4px;
+  border-radius: 10px;
   background: rgb(var(--do-rgb));
   transform-origin: left center;
   transform: scaleX(0);
-  transition: transform 160ms ease-out;
+  transition: transform 80ms linear;
 }
 .do-meta {
-  min-height: 20px;
-  font-size: 15px;
-  color: rgba(238, 241, 232, 0.64);
+  min-height: 32px;
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--do-soft);
 }
 /* A toast is a title and a line, without number or bar. */
 .dial-overlay[data-kind='toast'] .do-value,
 .dial-overlay[data-kind='toast'] .do-bar {
   display: none;
 }
+.dial-overlay[data-kind='toast'] .do-card {
+  padding: 34px 40px 38px;
+}
 .dial-overlay[data-kind='toast'] .do-label {
-  font-size: 34px;
-  font-weight: 400;
-  letter-spacing: 0;
-  color: #eef1e8;
+  font-size: 64px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--do-ink);
+}
+.dial-overlay[data-kind='toast'] .do-meta {
+  font-size: 28px;
 }
 .dial-overlay[data-kind='toast'] .do-meta:empty {
   display: none;
 }
 
-/* ── Scene strip: press and turn ── */
+/* ── Scene strip: press and turn, three scenes in view ── */
 .do-strip {
   position: absolute;
   left: 0;
@@ -145,78 +158,81 @@
 .do-strip-window {
   position: relative;
   width: 100%;
-  height: 96px;
+  height: 170px;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(
     to right,
     transparent 0,
-    #000 22%,
-    #000 78%,
+    #000 9%,
+    #000 91%,
     transparent 100%
   );
   mask-image: linear-gradient(
     to right,
     transparent 0,
-    #000 22%,
-    #000 78%,
+    #000 9%,
+    #000 91%,
     transparent 100%
   );
 }
 .do-track {
   position: absolute;
   left: 50%;
-  top: 0;
-  height: 96px;
+  top: 10px;
+  height: 150px;
   display: flex;
-  gap: 12px;
-  transition: transform 240ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  gap: 20px;
+  transition: transform 120ms ease-out;
 }
 .do-scene {
   position: relative;
-  flex: 0 0 184px;
-  height: 96px;
+  flex: 0 0 300px;
+  height: 150px;
   box-sizing: border-box;
-  padding: 0 14px;
+  padding: 0 20px;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-radius: 24px;
-  background: rgb(28, 37, 35);
-  box-shadow: inset 0 0 0 1px rgba(238, 241, 232, 0.08);
-  font-size: 20px;
+  border-radius: 32px;
+  background: rgb(38, 48, 45);
+  font-size: 40px;
+  font-weight: 600;
   white-space: nowrap;
-  text-overflow: ellipsis;
-  color: rgba(238, 241, 232, 0.6);
-  transform: scale(0.9);
-  transition: transform 240ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  color: rgba(251, 252, 248, 0.5);
+  transform: scale(0.86);
+  transition: transform 120ms ease-out;
 }
-/* The highlight is a layer of its own that fades by opacity. */
+/* The highlight is a solid layer of the accent that fades by opacity; the
+   name on it turns dark so it reads at a glance. */
 .do-scene::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: rgba(var(--do-rgb), 0.22);
-  box-shadow: inset 0 0 0 2px rgba(var(--do-rgb), 0.85);
+  background: rgb(var(--do-rgb));
   opacity: 0;
-  transition: opacity 200ms;
+  transition: opacity 80ms;
+}
+.do-scene-name {
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .do-scene[data-on='true'] {
-  color: #eef1e8;
-  transform: scale(1.06);
+  color: rgb(14, 20, 18);
+  transform: scale(1);
 }
 .do-scene[data-on='true']::before {
   opacity: 1;
 }
-.do-strip[data-state='selected'] .do-scene[data-on='true']::before {
-  background: rgba(var(--do-rgb), 0.5);
-}
 .do-strip-state {
-  font-size: 15px;
-  color: rgba(238, 241, 232, 0.64);
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--do-soft);
 }
 .do-strip[data-state='selected'] .do-strip-state {
+  font-weight: 700;
   color: rgb(var(--do-rgb));
 }
 

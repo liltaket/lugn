@@ -79,9 +79,12 @@ Hub reports the interruption (cause, length, whether the notice showed) as a
 The stream also carries `dial` events: what the bar's wireless dial does,
 written to every open stream as a named SSE event (`event: dial`) the moment
 the dial service decides it, ahead of and apart from the coalesced snapshots,
-so the Hub answers the knob without waiting for the lights. A blocked stream
-keeps only the newest one and sends it before the held snapshot once drained.
-Hubs that poll do not get them. See [The dial on the Hub](#the-dial-on-the-hub).
+so the Hub answers the knob without waiting for the lights (the dial's light
+change waits until the view is on its way). It is compressed and flushed like
+every message, and the stream's socket sends small writes at once (no Nagle
+delay). A blocked stream keeps only the newest one and sends it before the
+held snapshot once drained. Hubs that poll do not get them. See
+[The dial on the Hub](#the-dial-on-the-hub).
 
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
 Reported music volume is labelled `Nu`, or `Senast` when the player or Lugn is
@@ -594,24 +597,38 @@ When the bar's wireless dial is used ([LIGHTING § The wireless dial](LIGHTING.m
 every open Hub, desk and bed, shows what it does, iDrive style
 (`dial-overlay.js`, `dial-overlay.css`, fed by the stream's `dial` event):
 
-- **Turn**: a centred card, **Ljusstyrka**, the level in large figures, a bar
-  and the number of lights (`7 lampor`). The level is the dial's own target,
-  the mean of the lit lights after the click, not what the lamps report yet.
-  With no light on it shows a dash and _Ingen lampa är tänd_. It fades 1.5 s
-  after the last click.
-- **Press and turn**: a horizontal strip of the scenes in the dial's order with
-  the highlighted one in the middle, larger and in the Hub's accent; _Vrid och
-  vänta för att välja_. Nothing is selected while it moves. Once the knob has
-  been still for 700 ms (or is pressed) Lugn selects it and the strip shows
-  _Valt_ for 1.3 s.
+It is made to be read across the room: large type on solid surfaces.
+
+- **Turn**: a centred card, **Ljusstyrka**, the level in large figures, a thick
+  bar and the number of lights (`7 lampor`). The level is the dial's own
+  target, the mean of the lit lights after the click, not what the lamps report
+  yet; it changes with every event, before the lights do. With no light on it
+  shows a dash and _Ingen lampa är tänd_. It fades 1.5 s after the last click.
+- **Press and turn**: a strip of large scene cards in the dial's order, about
+  three in view, with the highlighted one in the middle, full size and filled
+  with the Hub's accent (dark text); _Vrid och vänta för att välja_. Nothing is
+  selected while it moves. Once the knob has been still for 700 ms (or is
+  pressed) Lugn selects it and the strip shows _Valt_ for 1.3 s.
 - **Press / long press**: a short card with the scene the press selects
   (_Helt släckt_, _Dynamisk_), or for a long press _Dynamisk_ with _Tar
   tillbaka alla lampor_.
 
 It lies above the pages and under the night dimming, in the band between the
 navbar's top row and its scene dock that [Hub rules](HUB-RULES.md) keep for
-the page, takes no taps and changes only opacity and transform. A view that
-reaches the Hub more than 2.5 s late (by the server's clock) is not drawn.
+the page, takes no taps and changes only opacity and transform. Each view is
+drawn in the next animation frame (only the newest when several arrive within
+one frame), and no motion takes longer than 120 ms, so the number never trails
+the knob. A view that reaches the Hub more than 2.5 s late (by the server's
+clock) is not drawn.
+
+The Hub times each view from the stream message's arrival to the task after
+its frame (about when it is painted) and reports it at most once a minute as
+a `dial` probe phase in Lugn's journal: `hub probe hub=<id>
+{"run":"dial","phase":"dial","data":{"role","views","paintP50","paintP95","paintMax","coalesced","stale"}}`
+(milliseconds; `coalesced`: views replaced before their frame; `stale`: views
+dropped as late). Lugn's own side, from the datagram to the Hub sockets, is
+its `lamp15 dial: …` log line (see
+[LIGHTING](LIGHTING.md#the-wireless-dial-a-whole-room-control)).
 `scripts/preview-hub.mjs` shows one with `POST /__fixture/dial` and the view as
 JSON (`"repeat": true` keeps it up).
 

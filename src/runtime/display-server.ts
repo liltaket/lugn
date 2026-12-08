@@ -97,6 +97,8 @@ const PROBE_PHASES = [
   'error',
   // An interrupted connection to Lugn, reported once it is back.
   'link',
+  // How fast the dial overlay drew (dial-overlay.js), at most once a minute.
+  'dial',
 ] as const;
 /** Small, shallow JSON: a phase is a few dozen numbers and short strings. */
 function isSmallJson(value: unknown, depth = 0): boolean {
@@ -329,7 +331,9 @@ export class LugnDisplayServer {
   private readonly observedDisplayRequests = new Set<string>();
   private readonly eventStreams = new Map<ServerResponse, string>();
   /** Writes a `dial` event on one open Hub stream. */
-  private readonly dialWriters = new Set<(json: string) => void>();
+  private readonly dialWriters = new Set<
+    (json: string, done?: () => void) => 'written' | 'held' | 'closed'
+  >();
   private nextDeliveryRevision = 0;
   private readonly instanceId = randomUUID();
   /** Agent WebSocket origin per Hub, added to that Hub's CSP connect-src. */
@@ -378,12 +382,33 @@ export class LugnDisplayServer {
   /**
    * Shows the lamp15 dial on every live Hub at once: a small `dial` event on
    * each open state stream, ahead of any snapshot (see docs/UI.md). `at` is
-   * the server time, so a Hub can drop a view that arrives late.
+   * the server time, so a Hub can drop a view that arrives late. `written`
+   * hears, once every stream that could take the event has handed it to its
+   * socket, how many did and how many hold it for a slow Hub.
    */
-  showDial(view: object): void {
-    if (this.dialWriters.size === 0) return;
+  showDial(
+    view: object,
+    written?: (outcome: { streams: number; held: number }) => void,
+  ): void {
     const json = JSON.stringify({ ...view, at: Date.now() });
-    for (const write of this.dialWriters) write(json);
+    let streams = 0;
+    let held = 0;
+    // One for this loop, so nothing reports before every stream is asked.
+    let pending = 1;
+    const settle = (): void => {
+      pending -= 1;
+      if (pending === 0) written?.({ streams, held });
+    };
+    for (const write of this.dialWriters) {
+      pending += 1;
+      const outcome = write(json, settle);
+      if (outcome === 'written') streams += 1;
+      else {
+        if (outcome === 'held') held += 1;
+        settle();
+      }
+    }
+    settle();
   }
 
   async start(): Promise<void> {
@@ -1481,6 +1506,8 @@ export class LugnDisplayServer {
       vary: 'accept-encoding',
     });
     packer?.pipe(response);
+    // Small messages such as the dial's leave at once, not after an ACK.
+    request.socket.setNoDelay(true);
     this.eventStreams.set(response, hub.id);
     // A publish that changes nothing the page shows (only counters and
     // evaluation clocks) is not sent; the heartbeat always is.
@@ -1537,17 +1564,23 @@ export class LugnDisplayServer {
       draining = true;
       (blocked() ?? sink).once('drain', caughtUp);
     };
-    const write = (message: string): void => {
-      if (!sink.write(message)) awaitDrain();
+    const write = (message: string, done?: () => void): void => {
+      if (!sink.write(message, done && (() => done()))) awaitDrain();
     };
-    const sendDial = (json: string): void => {
-      if (response.destroyed || packer?.destroyed) return;
+    // Written at once, compressed with a sync flush like every message: the
+    // write's callback runs once the bytes are on their way to the socket.
+    const sendDial = (
+      json: string,
+      done?: () => void,
+    ): 'written' | 'held' | 'closed' => {
+      if (response.destroyed || packer?.destroyed) return 'closed';
       if (blocked()) {
         heldDial = json;
         awaitDrain();
-        return;
+        return 'held';
       }
-      write(`event: dial\ndata: ${json}\n\n`);
+      write(`event: dial\ndata: ${json}\n\n`, done);
+      return 'written';
     };
     const send = (heartbeat = false): void => {
       if (response.destroyed || packer?.destroyed) return;

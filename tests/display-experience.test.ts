@@ -182,7 +182,14 @@ describe('Hub experience authorization and delivery', () => {
     const bed = await open('bed');
     const desk = await open('desk');
     const before = Date.now();
-    f.server.showDial({ kind: 'brightness', percent: 62, lights: 7 });
+    const written = new Promise((resolve) =>
+      f.server.showDial(
+        { kind: 'brightness', percent: 62, lights: 7 },
+        resolve,
+      ),
+    );
+    // Both streams hand it to their sockets, then it is reported once.
+    await expect(written).resolves.toEqual({ streams: 2, held: 0 });
     for (const reader of [bed, desk]) {
       const chunk = new TextDecoder().decode((await reader.read()).value);
       const match = /^event: dial\ndata: (.*)\n\n$/.exec(chunk);
@@ -198,6 +205,8 @@ describe('Hub experience authorization and delivery', () => {
     }
     // Closed streams are forgotten; showing on none is harmless.
     await vi.waitFor(() => expect(f.unsubscribe).toHaveBeenCalledTimes(2));
-    f.server.showDial({ kind: 'toast', title: 'Dynamisk', detail: null });
+    const none = vi.fn();
+    f.server.showDial({ kind: 'toast', title: 'Dynamisk', detail: null }, none);
+    expect(none).toHaveBeenCalledWith({ streams: 0, held: 0 });
   });
 });

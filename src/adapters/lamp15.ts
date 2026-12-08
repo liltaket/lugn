@@ -71,6 +71,8 @@ export const Lamp15DialConfigSchema = z
     enabled: z.boolean().default(true),
     /** Brightness change per detent of a turn, in percentage points. */
     brightnessStep: z.number().int().min(1).max(25).default(5),
+    /** Detents of a press-and-turn per scene step: 1 is the most sensitive. */
+    sceneDetentsPerStep: z.number().int().min(1).max(4).default(2),
     /** Scene a press turns a dark room on with. */
     pressScene: SceneIdSchema.default('scene.dynamic'),
     /** Scene a long press selects. */
@@ -252,8 +254,14 @@ const provenance = {
  */
 const dialMissGraceMs = 1_000;
 
-/** A new wireless dial event, after deduplication. */
-export type Lamp15DialInput = Lamp15DialEvent & { receivedAt: number };
+/**
+ * A new wireless dial event, after deduplication: `receivedAt` on the wall
+ * clock, `arrivedAt` monotonic (ms) for measuring what follows it.
+ */
+export type Lamp15DialInput = Lamp15DialEvent & {
+  receivedAt: number;
+  arrivedAt: number;
+};
 
 /** What Lugn has seen of the wireless dial since it started. */
 export type Lamp15DialStats = {
@@ -700,6 +708,7 @@ export class Lamp15Controller {
    * bookkeeping and can never disturb the light path.
    */
   private receiveDial(bytes: Uint8Array, address: string): void {
+    const arrivedAt = this.clock.monotonicNow();
     if (this.closed || address !== this.address) return;
     const event = decodeDialEvent(bytes);
     if (!event) return;
@@ -722,7 +731,7 @@ export class Lamp15Controller {
     stats.lastAt = receivedAt;
     for (const listener of this.dialListeners)
       try {
-        listener({ ...event, receivedAt });
+        listener({ ...event, receivedAt, arrivedAt });
       } catch (error) {
         this.log(
           `lamp15 dial listener failed: ${error instanceof Error ? error.message : String(error)}`,

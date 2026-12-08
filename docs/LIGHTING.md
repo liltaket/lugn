@@ -233,15 +233,15 @@ counter) and never replays a missed one: a jump in the counter, in an event or
 in a status reply (counted once it has stayed ahead for 1 s), is only counted.
 The lamp itself does nothing with the dial. Lugn turns it into whole-room
 actions through the capability layer, as a physical remote (`actor
-physical_remote`, id `lamp15-dial`, source `lugn.dial`), so every action is a human one with the same override and hold rules
-as a Hub tap:
+physical_remote`, id `lamp15-dial`, source `lugn.dial`), so every action is a
+human one with the same override and hold rules as a Hub tap:
 
-| Gesture                     | Action                                                                                                                                                                                                           | Capability                          |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Turn right / left           | Every light that is on, `brightnessStep` (5) percentage points brighter or dimmer per detent, kept within 1-100 %                                                                                                | `lighting.setMany` `{ brightness }` |
-| Press                       | Any light on: Helt släckt (`scene.all_off`); otherwise `pressScene` (Dynamisk). While browsing: selects the highlighted scene at once                                                                            | `lighting.activateScene`            |
-| Long press                  | `longPressScene` (Dynamisk), also when it is already the scene: a new revision takes every light back from manual changes (a press reaches Dynamisk too)                                                         | `lighting.activateScene`            |
-| Press and turn right / left | Browses the scenes in the Hub's order (Mysljus, Vardagsljus, Filmkväll, Fokus, Musik, Dynamisk, then other scenes by name), wrapping, without selecting; Helt släckt and the sleep scene are left out. See below | `lighting.activateScene`            |
+| Gesture                     | Action                                                                                                                                                                                                                                                      | Capability                          |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Turn right / left           | Every light that is on, `brightnessStep` (5) percentage points brighter or dimmer per detent, kept within 1-100 %                                                                                                                                           | `lighting.setMany` `{ brightness }` |
+| Press                       | Any light on: Helt släckt (`scene.all_off`); otherwise `pressScene` (Dynamisk). While browsing: selects the highlighted scene at once                                                                                                                       | `lighting.activateScene`            |
+| Long press                  | `longPressScene` (Dynamisk), also when it is already the scene: a new revision takes every light back from manual changes (a press reaches Dynamisk too)                                                                                                    | `lighting.activateScene`            |
+| Press and turn right / left | Browses the scenes in the Hub's order (Mysljus, Vardagsljus, Filmkväll, Fokus, Musik, Dynamisk, then other scenes by name), one per `sceneDetentsPerStep` (2) detents, wrapping, without selecting; Helt släckt and the sleep scene are left out. See below | `lighting.activateScene`            |
 
 A light counts as on when Lugn wants it on (or, without an intent, reports it
 on) and it is not unavailable; the outward-facing window light is never
@@ -256,8 +256,27 @@ starts from the reported brightness, which lags behind a fast turn: the dial
 starts from the value it set itself within the last 2 s. A turn event's
 `step` is its signed detent count: ±1 for a slow turn, ±2 or ±3 on a fast one
 (seen on the bar), counted up to 5; the gesture gives the direction. A press
-may carry a step (it reads −1) and is a press all the same. Turn events within
-150 ms become one change.
+may carry a step (it reads −1) and is a press all the same.
+
+A turn's first click goes to the lights at once; while the knob keeps turning,
+the clicks since the last change go out at most every 80 ms (about 12 changes
+a second), and a quiet 80 ms ends the turn, so the next click is immediate
+again. The lights wait only for the Hubs: each view is handed to the Hub
+streams first (it waits for nothing else) and the light change follows once it
+is on its way, at most 20 ms later. A light change's engine work is
+synchronous and would otherwise hold the Hubs' bytes back (measured on a
+desktop: 0.2 ms from datagram to the Hub sockets instead of 1.8 ms, more on
+the Pi).
+
+Lamps take a new value at that rate without a backlog: the lamp15 bar, the
+LB100, WLED strips and Govee lights through Lugn's Govee companion each send
+one command at a time per light and skip any that a newer one has replaced
+before its turn, so at most one stale value is in flight. Home Assistant
+lights have no queue in Lugn: each change is its own service call on the one
+WebSocket, in order, so the last one wins. What stays is each path's own
+round trip, which Lugn cannot shorten: Home Assistant's call to the device
+(and the device's transition), and for Govee the companion's cancel request
+before every write.
 
 `lighting.setMany` exists for the dial's speed. One `lighting.set` per light
 made the engine publish its state twice per light before the lamps were even
@@ -269,18 +288,33 @@ piled up into 40 % jumps. `lighting.setMany` sets each light exactly as
 for the whole batch: 1 publication instead of 14 before the lamps are asked
 (measured in `tests/room-dial.test.ts`; the synchronous part went from about
 19 ms to 2-4 ms on a desktop). Each lamp's own answer is still one publication
-when it arrives. During a prelight it falls back to one change after another.
+when it arrives, and that is now the dial's main cost: turning steadily at 12
+changes a second over seven lights makes about 170 publications a second,
+which kept a desktop's event loop about a quarter busy, almost all of it the
+engine handling lamp feedback (state validation about a third, scene
+reconciliation about two fifths). On the Pi a long, fast turn can fill the
+event loop; the dial then slows down by itself (late timers send more clicks
+at once) rather than queueing. During a prelight `lighting.setMany` falls back
+to one change after another.
 
-Press-and-turn browses like iDrive: each event moves the highlight one scene
-(however fast the turn), starting from the current scene, or from either end
-when the current scene is not in the strip. Nothing is selected while the knob
-moves; the highlighted scene is selected once the knob has been still for
+Press-and-turn browses like iDrive, starting from the current scene, or from
+either end when the current scene is not in the strip (the first event enters
+it there). Every `sceneDetentsPerStep` detents (a fast event's ±2 or ±3 count
+as that many) move the highlight one scene, but at most one scene per event
+and per 100 ms; detents beyond that are dropped rather than saved, so a fast
+spin never runs ahead of the strip, and a turn back starts the count again.
+With the default 2, the first detent shows the strip on the current scene.
+Nothing is selected while the knob moves; the highlighted scene is selected once the knob has been still for
 700 ms, or at once with a press. A browse that ends on the current scene
 selects nothing, and a plain turn drops the browse. A long press did not come
 through in the first field session, so nothing depends on it alone: a press in
 a dark room also selects Dynamisk. Scene selections run one at a time, in
 order, and are answered once committed, like the Hub's. Each action is logged
-as `lamp15 dial: <gesture> -> <action>`.
+as `lamp15 dial: <gesture> -> <action>`, and each event as how long it took
+from its datagram to the Hub streams, for example `lamp15 dial: right +1
+brightness on 2 Hub streams: decided 0.4 ms, written 0.9 ms after the
+datagram` (decided: handed to the display server; written: on its way to the
+sockets; `held` counts a slow Hub's stream that keeps it until it drains).
 
 Every Hub that is open shows what the dial does
 ([UI § The dial on the Hub](UI.md#the-dial-on-the-hub)): the brightness the
@@ -293,15 +327,17 @@ short note for a press or long press.
   "dial": {
     "enabled": true,
     "brightnessStep": 5,
+    "sceneDetentsPerStep": 2,
     "pressScene": "scene.dynamic",
     "longPressScene": "scene.dynamic"
   }
 }
 ```
 
-All settings are optional and default as shown; `enabled: false` turns the
-actions off (Lugn still counts the events). A missing scene is
-logged and ignored.
+All settings are optional and default as shown; `brightnessStep` is 1-25
+percentage points per detent and `sceneDetentsPerStep` 1-4 (1 is the most
+sensitive). `enabled: false` turns the actions off (Lugn still counts the
+events). A missing scene is logged and ignored.
 
 #### Rear light: music and accent gradients
 

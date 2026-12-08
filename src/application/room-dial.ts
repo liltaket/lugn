@@ -7,6 +7,8 @@ import type { CapabilityInvocation } from './capabilities.js';
 export type RoomDialConfig = {
   /** Brightness change per detent, in percentage points. */
   brightnessStep: number;
+  /** Detents of a press-and-turn per scene step (1-4). */
+  sceneDetentsPerStep: number;
   /** Scene a press turns a dark room on with. */
   pressScene: string;
   /** Scene a long press selects. */
@@ -56,21 +58,40 @@ export type RoomDialOptions = {
    * the lamp15 rear while the screen ambilight or the music look streams.
    */
   excludedTargets?: () => readonly string[];
-  /** Shows the dial on the Hubs; must not block. */
-  show?: (view: DialView) => void;
+  /**
+   * Shows the dial on the Hubs; must not block. `cause` is the event that
+   * led to the view, absent for one the knob's stillness brought. `shown`,
+   * when given, is called once the view is on its way to every Hub: the
+   * lights wait for it (at most `ROOM_DIAL_SHOWN_WAIT_MS`), because their
+   * synchronous engine work would otherwise hold the Hubs' bytes back.
+   */
+  show?: (view: DialView, cause?: RoomDialEvent, shown?: () => void) => void;
   log?: (message: string) => void;
 };
 
 /**
  * A dial event as the lamp15 controller hands it on. `step` is the signed
  * detent count of a turn (±1, ±2 or ±3 on a fast turn); absent counts as one.
+ * `arrivedAt` is when its datagram arrived (monotonic ms), for the latency
+ * log.
  */
-export type RoomDialEvent = { gesture: Lamp15DialGesture; step?: number };
+export type RoomDialEvent = {
+  gesture: Lamp15DialGesture;
+  step?: number;
+  arrivedAt?: number;
+};
 
-/** Turn clicks within this window become one brightness change. */
-export const ROOM_DIAL_COALESCE_MS = 150;
+/**
+ * A turn's first click goes to the lights at once; while the knob keeps
+ * turning, the clicks since are sent at most this often.
+ */
+export const ROOM_DIAL_BRIGHTNESS_INTERVAL_MS = 80;
 /** The highlighted scene is chosen once the knob has been still this long. */
 export const ROOM_DIAL_BROWSE_SETTLE_MS = 700;
+/** The longest the lights wait for a view to be on its way to the Hubs. */
+export const ROOM_DIAL_SHOWN_WAIT_MS = 20;
+/** Press-and-turn moves the highlight at most once per event and this often. */
+export const ROOM_DIAL_SCENE_MIN_INTERVAL_MS = 100;
 /** The most detents one event counts for. */
 export const ROOM_DIAL_MAX_DETENTS = 5;
 /**
@@ -144,12 +165,15 @@ type Lit = Array<[string, RoomState['lighting']['devices'][string]]>;
  * - turn: brightness of every light that is on, `brightnessStep` per detent
  *   (an event's `step`, at most `ROOM_DIAL_MAX_DETENTS`), all lights in one
  *   `lighting.setMany`, clamped 1-100: the dial never switches a light on or
- *   off. Clicks within `ROOM_DIAL_COALESCE_MS` become one change;
+ *   off. The first click is sent at once, the clicks after it at most every
+ *   `ROOM_DIAL_BRIGHTNESS_INTERVAL_MS`;
  * - press: Helt släckt when any light is on, else `pressScene`;
  * - long press: `longPressScene` (Dynamisk), which takes every light back;
- * - press and turn: browses the scenes in the Hub's order (one per event)
- *   without selecting them; the highlighted one is selected once the knob
- *   has been still for `ROOM_DIAL_BROWSE_SETTLE_MS`, or at once on a press.
+ * - press and turn: browses the scenes in the Hub's order without selecting
+ *   them, one scene per `sceneDetentsPerStep` detents (at most one per event
+ *   and per `ROOM_DIAL_SCENE_MIN_INTERVAL_MS`); the highlighted one is
+ *   selected once the knob has been still for `ROOM_DIAL_BROWSE_SETTLE_MS`,
+ *   or at once on a press.
  *   A plain turn or a long press while browsing drops the browse.
  *
  * Every event is shown on the Hubs at once (`show`); scene selections run
@@ -162,6 +186,9 @@ export class RoomDialService {
     order: Array<{ id: string; name: string }>;
     index: number;
     timer: TimerHandle | undefined;
+    /** Signed detents towards the next step, fewer than a whole step. */
+    detents: number;
+    movedAt: number;
   } | null = null;
   private queue: Promise<void> = Promise.resolve();
   private readonly recent = new Map<
@@ -169,6 +196,8 @@ export class RoomDialService {
     { brightness: number; at: number }
   >();
   private disposed = false;
+  private showsInFlight = 0;
+  private readonly afterShown: Array<() => void> = [];
 
   constructor(private readonly options: RoomDialOptions) {}
 
@@ -180,31 +209,42 @@ export class RoomDialService {
         this.dropBrowse();
         this.brightnessClicks +=
           (event.gesture === 'right' ? 1 : -1) * detents(event.step);
-        this.timer ??= this.options.clock.setTimeout(
-          () => this.flush(),
-          ROOM_DIAL_COALESCE_MS,
-        );
-        this.showBrightness(this.plan(this.brightnessClicks));
+        // The Hubs first: they show where this click takes the lights. A
+        // turn's first click then goes to the lights at once.
+        this.showBrightness(this.plan(this.brightnessClicks), event);
+        if (this.timer === undefined) {
+          this.armBrightness();
+          this.whenShown(() => this.sendClicks());
+        }
         return;
       case 'press_right':
       case 'press_left':
         this.flush();
-        this.step(event.gesture === 'press_right' ? 1 : -1);
+        this.step(
+          event.gesture === 'press_right' ? 1 : -1,
+          detents(event.step),
+          event,
+        );
         return;
       case 'press':
         this.flush();
-        if (this.browse) this.choose();
-        else this.enqueue(() => this.toggle());
+        if (this.browse) this.choose(event);
+        else this.enqueue(() => this.toggle(event));
         return;
       case 'long_press':
         this.flush();
         this.dropBrowse();
         this.enqueue(() =>
-          this.activate(this.options.config.longPressScene, 'long press', {
-            kind: 'toast',
-            title: this.sceneName(this.options.config.longPressScene),
-            detail: 'Tar tillbaka alla lampor',
-          }),
+          this.activate(
+            this.options.config.longPressScene,
+            'long press',
+            {
+              kind: 'toast',
+              title: this.sceneName(this.options.config.longPressScene),
+              detail: 'Tar tillbaka alla lampor',
+            },
+            event,
+          ),
         );
         return;
     }
@@ -222,10 +262,33 @@ export class RoomDialService {
     this.dropBrowse();
   }
 
-  /** Runs the turn clicks collected so far. */
+  /**
+   * While the knob turns, sends the clicks collected since the last change
+   * every `ROOM_DIAL_BRIGHTNESS_INTERVAL_MS`; a quiet interval ends it.
+   */
+  private armBrightness(): void {
+    this.timer = this.options.clock.setTimeout(() => {
+      if (this.brightnessClicks === 0) {
+        this.timer = undefined;
+        return;
+      }
+      // Still turning: the next change once the newest view is out.
+      this.whenShown(() => {
+        if (this.disposed) return;
+        this.sendClicks();
+        this.armBrightness();
+      });
+    }, ROOM_DIAL_BRIGHTNESS_INTERVAL_MS);
+  }
+
+  /** Sends the turn clicks collected so far, and stops the interval. */
   private flush(): void {
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
+    this.sendClicks();
+  }
+
+  private sendClicks(): void {
     const clicks = this.brightnessClicks;
     this.brightnessClicks = 0;
     if (clicks !== 0) this.adjust(clicks);
@@ -279,18 +342,24 @@ export class RoomDialService {
     return plan;
   }
 
-  private showBrightness(plan: ReadonlyArray<{ brightness: number }>): void {
-    this.show({
-      kind: 'brightness',
-      lights: plan.length,
-      percent:
-        plan.length === 0
-          ? null
-          : Math.round(
-              plan.reduce((sum, light) => sum + light.brightness, 0) /
-                plan.length,
-            ),
-    });
+  private showBrightness(
+    plan: ReadonlyArray<{ brightness: number }>,
+    cause: RoomDialEvent,
+  ): void {
+    this.show(
+      {
+        kind: 'brightness',
+        lights: plan.length,
+        percent:
+          plan.length === 0
+            ? null
+            : Math.round(
+                plan.reduce((sum, light) => sum + light.brightness, 0) /
+                  plan.length,
+              ),
+      },
+      cause,
+    );
   }
 
   private adjust(clicks: number): void {
@@ -321,7 +390,15 @@ export class RoomDialService {
       );
   }
 
-  private step(direction: 1 | -1): void {
+  /**
+   * Press and turn: `count` detents towards `direction`. A whole
+   * `sceneDetentsPerStep` moves the highlight one scene, at most once per
+   * event and per `ROOM_DIAL_SCENE_MIN_INTERVAL_MS`; detents beyond that are
+   * not kept, so a fast spin never runs ahead of the strip. A turn back
+   * starts the count again.
+   */
+  private step(direction: 1 | -1, count: number, cause: RoomDialEvent): void {
+    const now = this.options.clock.monotonicNow();
     let browse = this.browse;
     if (!browse) {
       const order = dialSceneOrder(this.options.scenes());
@@ -329,48 +406,71 @@ export class RoomDialService {
       const current = order.findIndex(
         (scene) => scene.id === this.options.lighting().currentScene,
       );
+      // From outside the strip the first event enters it: right at the
+      // first scene, left at the last.
       browse = this.browse = {
         order,
-        // From outside the strip, right starts at the first, left at the last.
-        index: current >= 0 ? current : direction > 0 ? -1 : order.length,
+        index: current >= 0 ? current : direction > 0 ? 0 : order.length - 1,
         timer: undefined,
+        detents: 0,
+        movedAt: current >= 0 ? -Infinity : now,
       };
+      if (current < 0) count = 0;
     }
     if (browse.timer !== undefined)
       this.options.clock.clearTimeout(browse.timer);
-    const length = browse.order.length;
-    browse.index = (((browse.index + direction) % length) + length) % length;
+    const perStep = this.options.config.sceneDetentsPerStep;
+    if (Math.sign(browse.detents) === -direction) browse.detents = 0;
+    browse.detents += direction * count;
+    if (Math.abs(browse.detents) >= perStep) {
+      if (now - browse.movedAt >= ROOM_DIAL_SCENE_MIN_INTERVAL_MS) {
+        const length = browse.order.length;
+        browse.index =
+          (((browse.index + direction) % length) + length) % length;
+        browse.movedAt = now;
+        browse.detents -= direction * perStep;
+      }
+      browse.detents =
+        direction * Math.min(Math.abs(browse.detents), perStep - 1);
+    }
     browse.timer = this.options.clock.setTimeout(
       () => this.choose(),
       ROOM_DIAL_BROWSE_SETTLE_MS,
     );
-    this.show({
-      kind: 'scenes',
-      scenes: browse.order,
-      index: browse.index,
-      state: 'browsing',
-    });
+    this.show(
+      {
+        kind: 'scenes',
+        scenes: browse.order,
+        index: browse.index,
+        state: 'browsing',
+      },
+      cause,
+    );
   }
 
   /** Selects the highlighted scene (the knob has settled, or a press). */
-  private choose(): void {
+  private choose(cause?: RoomDialEvent): void {
     const browse = this.browse;
     if (!browse) return;
     if (browse.timer !== undefined)
       this.options.clock.clearTimeout(browse.timer);
     this.browse = null;
     const chosen = browse.order[browse.index]!;
-    this.show({
+    const view: DialView = {
       kind: 'scenes',
       scenes: browse.order,
       index: browse.index,
       state: 'selected',
-    });
+    };
+    this.show(view, cause);
     if (chosen.id === this.options.lighting().currentScene) {
       this.log(`lamp15 dial: browse ended on the current ${chosen.id}`);
       return;
     }
-    this.enqueue(() => this.activate(chosen.id, 'press and turn'));
+    this.enqueue(async () => {
+      await this.shown();
+      await this.activate(chosen.id, 'press and turn');
+    });
   }
 
   private dropBrowse(): void {
@@ -380,7 +480,7 @@ export class RoomDialService {
     this.browse = null;
   }
 
-  private async toggle(): Promise<void> {
+  private async toggle(cause: RoomDialEvent): Promise<void> {
     const lit = this.litTargets().length;
     const sceneId = lit > 0 ? 'scene.all_off' : this.options.config.pressScene;
     await this.activate(
@@ -389,6 +489,7 @@ export class RoomDialService {
         ? `press, ${lit} light${lit === 1 ? '' : 's'} on`
         : 'press, room dark',
       { kind: 'toast', title: this.sceneName(sceneId), detail: null },
+      cause,
     );
   }
 
@@ -396,13 +497,17 @@ export class RoomDialService {
     sceneId: string,
     why: string,
     view?: DialView,
+    cause?: RoomDialEvent,
   ): Promise<void> {
     if (!this.options.scenes().some((scene) => scene.id === sceneId)) {
       this.log(`lamp15 dial: ${why}: no scene ${sceneId}`);
       return;
     }
     this.recent.clear();
-    if (view) this.show(view);
+    if (view) {
+      this.show(view, cause);
+      await this.shown();
+    }
     this.log(`lamp15 dial: ${why} -> ${sceneId}`);
     await this.options.capabilities.invoke(
       'lighting.activateScene',
@@ -418,14 +523,46 @@ export class RoomDialService {
     );
   }
 
-  private show(view: DialView): void {
+  /**
+   * Shows a view on the Hubs. Until it is on its way to them (or for
+   * `ROOM_DIAL_SHOWN_WAIT_MS` at most), light changes wait: their engine work
+   * is synchronous and would hold the Hubs' bytes back.
+   */
+  private show(view: DialView, cause?: RoomDialEvent): void {
+    const show = this.options.show;
+    if (!show) return;
+    let done = false;
+    let wait: TimerHandle | undefined;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      if (wait !== undefined) this.options.clock.clearTimeout(wait);
+      this.showsInFlight -= 1;
+      if (this.showsInFlight === 0)
+        for (const action of this.afterShown.splice(0)) action();
+    };
+    this.showsInFlight += 1;
     try {
-      this.options.show?.(view);
+      show(view, cause, finish);
     } catch (error) {
       this.log(
         `lamp15 dial: display failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+      finish();
+      return;
     }
+    if (!done)
+      wait = this.options.clock.setTimeout(finish, ROOM_DIAL_SHOWN_WAIT_MS);
+  }
+
+  /** Runs `action` once no view is still on its way to the Hubs. */
+  private whenShown(action: () => void): void {
+    if (this.showsInFlight === 0) action();
+    else this.afterShown.push(action);
+  }
+
+  private shown(): Promise<void> {
+    return new Promise((resolve) => this.whenShown(resolve));
   }
 
   private log(message: string): void {
