@@ -249,7 +249,10 @@ The player is `musicTarget`, else the first configured one. A turn starts from
 the volume the dial set within the last 2 s, else the reported one, and sends
 its first click at once and the clicks after it at most every 100 ms; a press
 decides between play and pause the same way, so a second press before the
-player has reported the first one still toggles. Without a player, or with an
+player has reported the first one still toggles. On the computer input the
+press and the next track go to the desktop player
+([COMPUTER § Previous, next and seek](COMPUTER.md#previous-next-and-seek)), and
+whether it plays is that player's playback, not the receiver's. Without a player, or with an
 unavailable one or one that reports no volume, the Hub says so and nothing is
 sent; a refused command (a source that cannot skip, say) shows as a note on the
 Hub. The music policy treats every dial command as a human one, like the Hub's

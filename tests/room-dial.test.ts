@@ -66,6 +66,7 @@ function setup(
   currentScene: string | null,
   sceneDetentsPerStep = 2,
   music?: Record<string, DeviceMusicState>,
+  computerPlayback?: RoomState['music']['computerPlayback'],
 ) {
   const clock = new FakeClock(0);
   const lighting = {
@@ -113,7 +114,14 @@ function setup(
     },
     lighting: () => lighting,
     scenes: () => scenes,
-    ...(music ? { music: () => music } : {}),
+    ...(music
+      ? {
+          music: () => ({
+            devices: music,
+            ...(computerPlayback ? { computerPlayback } : {}),
+          }),
+        }
+      : {}),
     excludedTargets: () => ['lighting.window'],
     // On its way to the Hubs at once unless a test holds it.
     show: (view, cause, shown) => {
@@ -705,6 +713,36 @@ describe('room dial, music layout', () => {
       'music.play',
     ]);
     expect(dial.views.at(-1)).toMatchObject({ title: 'Spelar' });
+  });
+
+  it("on the computer input a press follows the desktop player's playback", () => {
+    const route = {
+      active: true,
+      deviceId: 'kuffe',
+      playback: 'paused' as const,
+      canPause: true,
+      canResume: true,
+      pending: false,
+      lastCommand: null,
+    };
+    // The receiver plays its input on, while the desktop player is paused.
+    const dial = setup(
+      {},
+      null,
+      2,
+      { 'music.room': player({ source: 'PC', title: null }) },
+      { 'music.room': route },
+    );
+    dial.service.handle({ gesture: 'press' });
+    dial.clock.advanceBy(300);
+    expect(musicCalls(dial.calls).map((call) => call.name)).toEqual([
+      'music.play',
+    ]);
+    expect(dial.views.at(-1)).toEqual({
+      kind: 'toast',
+      title: 'Spelar',
+      detail: 'PC',
+    });
   });
 
   it('a double press skips to the next track and plays or pauses nothing', () => {

@@ -77,8 +77,11 @@ export type RoomDialOptions = {
   lighting: () => RoomState['lighting'];
   /** The scenes there are now, in any order. */
   scenes: () => ReadonlyArray<{ id: string; name: string }>;
-  /** The music players now (music layout); none without it. */
-  music?: () => Readonly<Record<string, DeviceMusicState>>;
+  /**
+   * The music players now (music layout), with the computer route of a
+   * player on the computer input; none without it.
+   */
+  music?: () => Pick<RoomState['music'], 'devices' | 'computerPlayback'>;
   /**
    * Lights the dial leaves alone now: the outward-facing window light, and
    * the lamp15 rear while the screen ambilight or the music look streams.
@@ -472,12 +475,21 @@ export class RoomDialService {
     }, ROOM_DIAL_VOLUME_INTERVAL_MS);
   }
 
-  /** The player the dial controls, when it has one. */
-  private player(): { target: string; device: DeviceMusicState } | undefined {
-    const devices = this.options.music?.() ?? {};
+  /**
+   * The player the dial controls, when it has one, and whether it plays: on
+   * the computer input that is the desktop player's playback (Lugn sends a
+   * press there, see docs/COMPUTER.md), not the receiver's.
+   */
+  private player():
+    { target: string; device: DeviceMusicState; playing: boolean } | undefined {
+    const music = this.options.music?.();
+    const devices = music?.devices ?? {};
     const target = this.options.config.musicTarget ?? Object.keys(devices)[0];
     const device = target === undefined ? undefined : devices[target];
-    return target !== undefined && device ? { target, device } : undefined;
+    if (target === undefined || !device) return;
+    const route = music?.computerPlayback?.[target];
+    const playback = route?.active ? route.playback : device.observed.playback;
+    return { target, device, playing: playback === 'playing' };
   }
 
   /**
@@ -489,6 +501,7 @@ export class RoomDialService {
     | {
         target: string;
         device: DeviceMusicState;
+        playing: boolean;
         base: number;
         percent: number;
       }
@@ -574,7 +587,7 @@ export class RoomDialService {
     const playing =
       this.recentPlayback && now - this.recentPlayback.at <= recentMs
         ? this.recentPlayback.playing
-        : player.device.observed.playback === 'playing';
+        : player.playing;
     this.recentPlayback = { playing: !playing, at: now };
     this.music(
       playing ? 'music.pause' : 'music.play',
