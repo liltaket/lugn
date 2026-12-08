@@ -266,9 +266,13 @@ streams first (it waits for nothing else) and the light change follows once it
 is on its way, at most 20 ms later. A light change's engine work is
 synchronous and would otherwise hold the Hubs' bytes back (measured on a
 desktop: 0.2 ms from datagram to the Hub sockets instead of 1.8 ms, more on
-the Pi). A turn's changes are `immediate` (reason `Wireless dial turn`): no
-fade on lamp15, LB100 and WLED, Govee's immediate path, and Home Assistant's
-shortest transition (0.1 s), so no lamp fades behind the knob. Scenes the dial
+the Pi). A turn's changes (reason `Wireless dial turn`) carry their own short
+fade instead of each lamp's usual one, `turnFadeMs` (100 ms, about one change
+interval), so the steps blend into a smooth ramp while the light still keeps
+up with the knob: lamp15 and LB100 fade for that long, WLED gets it as `tt` in
+its 100 ms steps, and Home Assistant (Govee lights included) as `transition`,
+at least 0.1 s. A lamp without fade control switches at once. `turnFadeMs: 0`
+sends turns `immediate`, as the entry prelight is sent. Scenes the dial
 selects keep their usual fades.
 
 Lamps take a new value at that rate without a backlog: the lamp15 bar, the
@@ -318,6 +322,14 @@ from its datagram to the Hub streams, for example `lamp15 dial: right +1
 brightness on 2 Hub streams: decided 0.4 ms, written 0.9 ms after the
 datagram` (decided: handed to the display server; written: on its way to the
 sockets; `held` counts a slow Hub's stream that keeps it until it drains).
+Once a turn has sent nothing for 1 s, one line gives each light's time from
+the change being sent to the lamp's matching report, median/longest over the
+changes it answered and answered/sent, and the lights that answered none:
+`lamp15 dial: turn feedback desk 30/50 ms (9/12), govee_table 230/410 ms
+(4/12); no feedback: bed`. It uses the lamps' own reports; a lamp that skipped
+a replaced value answers fewer than it was sent. Lamps on Lugn's own firmware
+report with their reply to the command, so their time is Lugn's queue plus one
+UDP round trip, not the end of the fade.
 
 Every Hub that is open shows what the dial does
 ([UI § The dial on the Hub](UI.md#the-dial-on-the-hub)): the brightness the
@@ -331,6 +343,7 @@ short note for a press or long press.
     "enabled": true,
     "brightnessStep": 5,
     "sceneDetentsPerStep": 2,
+    "turnFadeMs": 100,
     "pressScene": "scene.dynamic",
     "longPressScene": "scene.dynamic"
   }
@@ -339,8 +352,8 @@ short note for a press or long press.
 
 All settings are optional and default as shown; `brightnessStep` is 1-25
 percentage points per detent and `sceneDetentsPerStep` 1-4 (1 is the most
-sensitive). `enabled: false` turns the actions off (Lugn still counts the
-events). A missing scene is logged and ignored.
+sensitive), `turnFadeMs` 0-400 ms. `enabled: false` turns the actions off
+(Lugn still counts the events). A missing scene is logged and ignored.
 
 #### Rear light: music and accent gradients
 

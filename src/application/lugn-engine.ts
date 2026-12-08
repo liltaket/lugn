@@ -138,6 +138,11 @@ export type EngineOptions = {
   /** Policy volume changes on a playing player fade by default; false sends them at once. */
   musicAutomaticFades?: boolean;
   convergenceTimeoutMs?: number;
+  /**
+   * Fade of the wireless dial's brightness turns (`dialTurnReason`), in ms;
+   * 0 sends them `immediate`. Default 100.
+   */
+  dialTurnFadeMs?: number;
   retryDelayMs?: number;
   continuityMs?: number;
   roomSessionContinuityMs?: number;
@@ -814,6 +819,7 @@ export class LugnEngine {
   private musicVolumeEnableIntentRevision = 0;
   private readonly lastMusicDecisionContexts = new Map<string, string>();
   private readonly convergenceTimeoutMs: number;
+  private readonly dialTurnFadeMs: number;
   private readonly retryDelayMs: number;
   private readonly continuityMs: number;
   private readonly switchFeedbackTimeoutMs: number;
@@ -932,6 +938,7 @@ export class LugnEngine {
     options: EngineOptions = {},
   ) {
     this.convergenceTimeoutMs = options.convergenceTimeoutMs ?? 60_000;
+    this.dialTurnFadeMs = options.dialTurnFadeMs ?? 100;
     this.retryDelayMs = options.retryDelayMs ?? 2_000;
     this.holds = new AutomationHolds(clock);
     this.continuityMs = options.continuityMs ?? 20 * 60_000;
@@ -4717,11 +4724,15 @@ export class LugnEngine {
           id: command.id,
           target,
           values,
-          // A preview is only useful if it is there before the person is, and
-          // a dial turn only feels direct if no lamp fades behind the knob.
-          ...(reason === prelightCommandReason || reason === dialTurnReason
+          // A preview is only useful if it is there before the person is. A
+          // dial turn fades about one change interval, so its steps blend
+          // while the lamp keeps up with the knob (0: no fade).
+          ...(reason === prelightCommandReason ||
+          (reason === dialTurnReason && this.dialTurnFadeMs === 0)
             ? { immediate: true }
-            : {}),
+            : reason === dialTurnReason
+              ? { transitionMs: this.dialTurnFadeMs }
+              : {}),
           // Existing adapters retain their command shape; only the Govee composite consumes guards.
           ...(this.adapter.goveeCapabilities ? { isCurrent } : {}),
           ...(staticControlId && staticColor

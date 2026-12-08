@@ -107,6 +107,14 @@ describe('lamp15 native lighting', () => {
     const dim = Buffer.from(s.lamp.sent(0x01).at(-1)!);
     expect(dim.readUInt16LE(5)).toBe(1);
     expect(dim.readUInt16LE(9)).toBe(0);
+    // A command's own fade (the dial's turns) replaces the configured one.
+    await s.adapter.dispatch({
+      id: 'c3',
+      target: front,
+      values: { brightness: 30 },
+      transitionMs: 100,
+    });
+    expect(Buffer.from(s.lamp.sent(0x01).at(-1)!).readUInt16LE(9)).toBe(100);
     expect(s.haCalls).toEqual([]);
   });
 

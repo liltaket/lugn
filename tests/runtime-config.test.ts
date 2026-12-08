@@ -477,6 +477,7 @@ describe('runtime configuration cross references', () => {
         enabled: true,
         brightnessStep: 5,
         sceneDetentsPerStep: 2,
+        turnFadeMs: 100,
         pressScene: 'scene.dynamic',
         longPressScene: 'scene.dynamic',
       },
@@ -485,13 +486,19 @@ describe('runtime configuration cross references', () => {
       loadConfig(
         lampConfig({
           ...lamp15,
-          dial: { enabled: false, brightnessStep: 10, sceneDetentsPerStep: 1 },
+          dial: {
+            enabled: false,
+            brightnessStep: 10,
+            sceneDetentsPerStep: 1,
+            turnFadeMs: 0,
+          },
         }),
       ).lamp15?.dial,
     ).toEqual({
       enabled: false,
       brightnessStep: 10,
       sceneDetentsPerStep: 1,
+      turnFadeMs: 0,
       pressScene: 'scene.dynamic',
       longPressScene: 'scene.dynamic',
     });
@@ -524,6 +531,8 @@ describe('runtime configuration cross references', () => {
       { ...lamp15, dial: { sceneDetentsPerStep: 0 } },
       { ...lamp15, dial: { sceneDetentsPerStep: 5 } },
       { ...lamp15, dial: { sceneDetentsPerStep: 1.5 } },
+      { ...lamp15, dial: { turnFadeMs: -1 } },
+      { ...lamp15, dial: { turnFadeMs: 401 } },
       { ...lamp15, dial: { pressScene: 'dynamic' } },
       { ...lamp15, dial: { volume: true } },
       { ...lamp15, unknown: true },

@@ -448,6 +448,7 @@ export async function startRuntime(
       ? {}
       : { musicVolumeSettingsGeneration: volumeSettingsStore.generation }),
     prelight: config.prelight,
+    ...(config.lamp15 ? { dialTurnFadeMs: config.lamp15.dial.turnFadeMs } : {}),
     ...(config.windowLighting === undefined
       ? {}
       : { windowLighting: config.windowLighting }),
@@ -872,10 +873,20 @@ export async function startRuntime(
           log: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
-  const stopRoomDial =
+  const stopDialEvents =
     roomDial && lamp15
       ? lamp15.onDial((event) => roomDial.handle(event))
       : undefined;
+  // The lamps' own reports time each turn's changes (one log line a turn).
+  const stopDialFeedback = roomDial
+    ? (goveeLighting ?? homeAssistantLighting).subscribe((observation) =>
+        roomDial.noteObservation(observation),
+      )
+    : undefined;
+  const stopRoomDial = (): void => {
+    stopDialEvents?.();
+    stopDialFeedback?.();
+  };
   // The screen ambilight asks the display server whether to run; Dynamisk
   // decides, and the rear's own look steps aside meanwhile.
   const ambilightRequest = config.lamp15?.ambilight

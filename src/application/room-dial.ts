@@ -1,6 +1,7 @@
 import { dialTurnReason } from '../core/command-reasons.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import type { Lamp15DialGesture } from '../core/lamp15.js';
+import { lightingFeedbackMatches } from '../core/lighting-feedback.js';
 import type { RoomState } from '../core/schemas.js';
 import type { CapabilityInvocation } from './capabilities.js';
 
@@ -91,6 +92,11 @@ export const ROOM_DIAL_BRIGHTNESS_INTERVAL_MS = 80;
 export const ROOM_DIAL_BROWSE_SETTLE_MS = 700;
 /** The longest the lights wait for a view to be on its way to the Hubs. */
 export const ROOM_DIAL_SHOWN_WAIT_MS = 20;
+/**
+ * A turn's per-light feedback times are logged once no change has gone out
+ * for this long.
+ */
+export const ROOM_DIAL_FEEDBACK_QUIET_MS = 1_000;
 /** Press-and-turn moves the highlight at most once per event and this often. */
 export const ROOM_DIAL_SCENE_MIN_INTERVAL_MS = 100;
 /** The most detents one event counts for. */
@@ -203,6 +209,20 @@ export class RoomDialService {
   >();
   private disposed = false;
   private showsInFlight = 0;
+  /**
+   * The current turn's brightness changes per light, and how long each light
+   * took to report one (ms), for the turn's feedback line.
+   */
+  private feedback: {
+    lights: Map<
+      string,
+      {
+        sent: Array<{ brightness: number; at: number; answered: boolean }>;
+        latencies: number[];
+      }
+    >;
+    timer: TimerHandle | undefined;
+  } | null = null;
   private readonly afterShown: Array<() => void> = [];
 
   constructor(private readonly options: RoomDialOptions) {}
@@ -265,7 +285,35 @@ export class RoomDialService {
     this.disposed = true;
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.feedback?.timer !== undefined)
+      this.options.clock.clearTimeout(this.feedback.timer);
+    this.feedback = null;
     this.dropBrowse();
+  }
+
+  /**
+   * A lamp's report (the lighting adapter's feedback). During a turn, a
+   * brightness that matches one the dial sent that light, and that no newer
+   * report has answered, times that change: from sending to this report.
+   */
+  noteObservation(observation: {
+    target: string;
+    values: { brightness?: number | undefined };
+  }): void {
+    const light = this.feedback?.lights.get(observation.target);
+    const brightness = observation.values.brightness;
+    if (!light || brightness === undefined) return;
+    for (let index = light.sent.length - 1; index >= 0; index -= 1) {
+      const change = light.sent[index]!;
+      if (change.answered) return;
+      if (!lightingFeedbackMatches('brightness', change.brightness, brightness))
+        continue;
+      light.latencies.push(this.options.clock.monotonicNow() - change.at);
+      // Older changes are answered by this one, or were skipped.
+      for (let older = index; older >= 0; older -= 1)
+        light.sent[older]!.answered = true;
+      return;
+    }
   }
 
   /**
@@ -384,6 +432,7 @@ export class RoomDialService {
         : `lamp15 dial: turn ${sign}${delta} % on ${changes.length} light${changes.length === 1 ? '' : 's'}`,
     );
     if (changes.length === 0) return;
+    this.noteSent(changes, now);
     // One batched call: one engine publication for every light. Not awaited:
     // a slow lamp must not hold the next click back, and a failure shows on
     // that lamp and in the command ledger.
@@ -394,6 +443,61 @@ export class RoomDialService {
           `lamp15 dial: brightness failed: ${error instanceof Error ? error.message : String(error)}`,
         ),
       );
+  }
+
+  /** Remembers a turn's changes for its feedback line. */
+  private noteSent(
+    changes: ReadonlyArray<{ target: string; values: { brightness: number } }>,
+    at: number,
+  ): void {
+    const feedback = (this.feedback ??= {
+      lights: new Map(),
+      timer: undefined,
+    });
+    for (const { target, values } of changes) {
+      let light = feedback.lights.get(target);
+      if (!light) {
+        light = { sent: [], latencies: [] };
+        feedback.lights.set(target, light);
+      }
+      light.sent.push({ brightness: values.brightness, at, answered: false });
+    }
+    if (feedback.timer !== undefined)
+      this.options.clock.clearTimeout(feedback.timer);
+    feedback.timer = this.options.clock.setTimeout(
+      () => this.logFeedback(),
+      ROOM_DIAL_FEEDBACK_QUIET_MS,
+    );
+  }
+
+  /**
+   * One line per turn: each light's time from sending a change to its
+   * matching report (median/longest over the changes it answered, then
+   * answered/sent), and the lights that answered none.
+   */
+  private logFeedback(): void {
+    const feedback = this.feedback;
+    this.feedback = null;
+    if (!feedback) return;
+    const name = (target: string) => target.replace(/^lighting\./, '');
+    const answered: string[] = [];
+    const silent: string[] = [];
+    for (const [target, light] of [...feedback.lights].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (light.latencies.length === 0) {
+        silent.push(name(target));
+        continue;
+      }
+      const sorted = [...light.latencies].sort((a, b) => a - b);
+      const median = sorted[Math.floor((sorted.length - 1) / 2)]!;
+      answered.push(
+        `${name(target)} ${Math.round(median)}/${Math.round(sorted.at(-1)!)} ms (${sorted.length}/${light.sent.length})`,
+      );
+    }
+    this.log(
+      `lamp15 dial: turn feedback ${answered.length > 0 ? answered.join(', ') : 'none'}${silent.length > 0 ? `; no feedback: ${silent.join(', ')}` : ''}`,
+    );
   }
 
   /**

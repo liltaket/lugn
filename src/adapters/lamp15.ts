@@ -71,6 +71,11 @@ export const Lamp15DialConfigSchema = z
     enabled: z.boolean().default(true),
     /** Brightness change per detent of a turn, in percentage points. */
     brightnessStep: z.number().int().min(1).max(25).default(5),
+    /**
+     * Fade of each brightness change of a turn, in ms; 0 switches at once.
+     * About one change interval, so the steps blend while the light keeps up.
+     */
+    turnFadeMs: z.number().int().min(0).max(400).default(100),
     /** Detents of a press-and-turn per scene step: 1 is the most sensitive. */
     sceneDetentsPerStep: z.number().int().min(1).max(4).default(2),
     /** Scene a press turns a dark room on with. */
@@ -489,9 +494,10 @@ export class Lamp15Controller {
     const off = values.power === false || values.brightness === 0;
     const transitionMs = command.immediate
       ? 0
-      : isFront
-        ? this.config.front.transitionMs
-        : this.config.rear.transitionMs;
+      : (command.transitionMs ??
+        (isFront
+          ? this.config.front.transitionMs
+          : this.config.rear.transitionMs));
     this.commandGeneration++;
     let build: (seq: number) => Uint8Array;
     let after: () => void = () => undefined;

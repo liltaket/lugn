@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ROOM_DIAL_BRIGHTNESS_INTERVAL_MS,
   ROOM_DIAL_BROWSE_SETTLE_MS,
+  ROOM_DIAL_FEEDBACK_QUIET_MS,
   ROOM_DIAL_SCENE_MIN_INTERVAL_MS,
   ROOM_DIAL_SHOWN_WAIT_MS,
   RoomDialService,
@@ -15,6 +16,7 @@ import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js'
 import { CapabilityRegistry } from '../src/application/capabilities.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
+import { dialTurnReason } from '../src/core/command-reasons.js';
 import type { RoomState } from '../src/core/schemas.js';
 
 type Device = RoomState['lighting']['devices'][string];
@@ -414,6 +416,41 @@ describe('room dial', () => {
     expect(s.calls.map((call) => call.name)).toEqual(['lighting.setMany']);
   });
 
+  it("logs each light's feedback time once a turn has been quiet", () => {
+    const s = setup(
+      {
+        'lighting.desk': on(40),
+        'lighting.govee_table': on(60),
+        'lighting.bed': on(20),
+      },
+      'scene.dynamic',
+    );
+    const report = (target: string, brightness: number) =>
+      s.service.noteObservation({ target, values: { brightness } });
+    s.service.handle({ gesture: 'right' }); // 45, 65, 25 at 0 ms
+    s.clock.advanceBy(30);
+    report('lighting.desk', 45);
+    s.service.handle({ gesture: 'right' });
+    s.clock.advanceBy(ROOM_DIAL_BRIGHTNESS_INTERVAL_MS - 30); // 50, 70, 30 at 80 ms
+    s.clock.advanceBy(50);
+    report('lighting.desk', 50);
+    // An old value (a step the lamp skipped) after a newer one counts nothing.
+    report('lighting.govee_table', 70);
+    report('lighting.govee_table', 65);
+    // Other properties and other lights are ignored.
+    s.service.noteObservation({ target: 'lighting.desk', values: {} });
+    report('lighting.window', 30);
+    expect(s.logs.filter((line) => line.includes('feedback'))).toEqual([]);
+    s.clock.advanceBy(ROOM_DIAL_FEEDBACK_QUIET_MS);
+    expect(s.logs.filter((line) => line.includes('feedback'))).toEqual([
+      'lamp15 dial: turn feedback desk 30/50 ms (2/2), govee_table 50/50 ms (1/2); no feedback: bed',
+    ]);
+    // After the line the turn is over: reports change nothing.
+    report('lighting.bed', 30);
+    s.clock.advanceBy(ROOM_DIAL_FEEDBACK_QUIET_MS);
+    expect(s.logs.filter((line) => line.includes('feedback'))).toHaveLength(1);
+  });
+
   it('lets the Hubs have a view before the lights do their work, but not for long', async () => {
     const s = setup({ 'lighting.desk': on(40) }, 'scene.everyday_light');
     s.holdShown(true);
@@ -494,10 +531,14 @@ describe('room dial', () => {
   });
 });
 
-function engineSetup(lights: string[]) {
+function engineSetup(
+  lights: string[],
+  options: { dialTurnFadeMs?: number } = {},
+) {
   const clock = new FakeClock(Date.parse('2026-12-08T20:00:00+01:00'));
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
+    ...options,
     adapter,
     deviceIds: lights,
     scenes: [
@@ -585,7 +626,7 @@ describe('room dial through the real capability layer', () => {
     engine.dispose();
   });
 
-  it('sends a turn without a fade and a scene with its usual one', async () => {
+  it("sends a turn with the dial's short fade and a scene with its usual one", async () => {
     const { clock, adapter, engine, capabilities } = engineSetup([
       'lighting.ceiling',
       'lighting.desk',
@@ -610,7 +651,11 @@ describe('room dial through the real capability layer', () => {
     await flushAll(clock);
     const turn = adapter.dispatched.slice(before);
     expect(turn.map((command) => command.target)).toEqual(['lighting.desk']);
-    expect(turn.every((command) => command.immediate === true)).toBe(true);
+    expect(
+      turn.every(
+        (command) => command.transitionMs === 100 && !command.immediate,
+      ),
+    ).toBe(true);
 
     const afterTurn = adapter.dispatched.length;
     service.handle({ gesture: 'press' });
@@ -618,8 +663,37 @@ describe('room dial through the real capability layer', () => {
     await flushAll(clock);
     const scene = adapter.dispatched.slice(afterTurn);
     expect(scene.length).toBeGreaterThan(0);
-    expect(scene.some((command) => command.immediate === true)).toBe(false);
+    expect(
+      scene.some(
+        (command) =>
+          command.immediate === true || command.transitionMs !== undefined,
+      ),
+    ).toBe(false);
     service.dispose();
+    engine.dispose();
+  });
+
+  it('sends a turn immediate when its fade is 0', async () => {
+    const lights = ['lighting.ceiling', 'lighting.desk'];
+    const { clock, adapter, engine, capabilities } = engineSetup(lights, {
+      dialTurnFadeMs: 0,
+    });
+    await engine.activateScene('scene.dynamic', { type: 'user', id: 'test' });
+    await flushAll(clock);
+    const before = adapter.dispatched.length;
+    await capabilities.invoke(
+      'lighting.setMany',
+      { changes: [{ target: 'lighting.desk', values: { brightness: 60 } }] },
+      {
+        actor: { type: 'physical_remote', id: 'lamp15-dial' },
+        source: 'lugn.dial',
+        reason: dialTurnReason,
+      },
+    );
+    const turn = adapter.dispatched.slice(before);
+    expect(turn).toHaveLength(1);
+    expect(turn[0]).toMatchObject({ immediate: true });
+    expect(turn[0]).not.toHaveProperty('transitionMs');
     engine.dispose();
   });
 
