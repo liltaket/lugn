@@ -279,6 +279,26 @@ client pushes them after a reboot. Measure with the RAW command (0x05) or `d0_*`
    random points of the period looked the same as the tick-locked ones), and none from
    rewriting duties 100 to 250 times a second while the light stays put.
 
+**Measured on this strip** (2026-12-08, webcam, white channels only; the light driven
+through the realtime stream so the client's own state was left alone; the camera's tone
+curve measured first and every colour reading taken at a matched pixel level, below
+clipping):
+
+- Each white channel lights from 2 counts of 13,000 at 2 kHz. Ten starts from dark at
+  that level all lit, within ±2 % of each other, and the level reached from above matched
+  the one reached from dark.
+- At the very bottom the two channels together give more light than the sum of each
+  alone, and a minor channel switched off by split gating moved the colour hard: with the
+  defaults (`d0` 0, `floor` 13, `split_on`/`split_off` 20/10) 4000 K at low brightness
+  came out as cold white alone and 3500 K at permille 30 as warm white alone.
+- With `d0_cw=1`, `d0_ww=1`, `floor=3`, `split_on=0`, `split_off=0` the cold share of the
+  light stayed within about 0.05 (about 10 mired) from permille 1 to 1000 at 3000, 4000 and
+  5500 K, and permille 1 is about ten times darker than with the defaults. `d0` 2 made
+  3000 K too cold at the bottom, `d0` 0 too warm.
+
+The firmware defaults stay as they are (split gating also serves the RGB channels); the
+client pushes these values after every boot (Lugn: `lb100.boot.calib`).
+
 ## Strip response
 
 Measured 2026-12-08 with a webcam (exposure, gain and white balance locked, 10 ms exposure,
@@ -348,24 +368,34 @@ per-LED geometry) is a follow-up.
   about 7 blackouts a second at 30 KB/s), and the render loop no longer asks the Wi-Fi core
   for the RSSI on every status reply (a cached value, refreshed every 5 s). Neither is
   verified on hardware yet.
-- **Broadcast reception stops** (found 2026-12-08 with 0.1.19 to 0.1.23): a while after
-  joining, the lamp stops receiving broadcast frames (UDP to the subnet broadcast, ARP
-  requests) while unicast keeps working. Any host whose ARP entry for the lamp expired then
-  asks by broadcast and loses it: this explained an "unreachable while idle" episode, and
-  a Wi-Fi host that met the lamp after the loss could not reach it at all. With a diagnostic build (`POST /diag`, since
-  removed): a station restart restored it every time; flash work (the boot record write,
-  event log writes, protection changes) was often followed by the loss within seconds, a
-  sector erase and a protection toggle once were not; it also happened once with no flash
-  work at all, about 135 s after joining. A missed group key update is the remaining
-  suspect. Since 0.1.22 the lamp rejoins 2 s after flash work while associated (`rejoins`
-  in `/info`, about 3 to 6 s without network, the light untouched; `POST /rejoin` does it
-  by hand), and since 0.1.24 it sends a gratuitous ARP every 30 s (`garps`), so a host that
-  talks to it keeps a fresh ARP entry and never needs to ask by broadcast. On 0.1.24 the
-  loss was there right after the post-install rejoin and stayed for the whole 8-minute
-  watch, while the gratuitous ARP kept a Wi-Fi host's entry `REACHABLE`, so the rejoin is not
-  a cure. Since 0.1.25 the lamp also announces itself (its status frame with its MAC, to
-  UDP 21327, every 30 s and after joining; PROTOCOL.md): a client that knows the MAC (Lugn's
-  `lb100.mac`) finds it at any address without sending a broadcast the lamp would miss.
+- **Broadcast reception stopped** (found 2026-12-08 with 0.1.19 to 0.1.27; fixed in
+  0.1.29): a while after joining, the lamp stopped receiving broadcast frames (UDP to the
+  subnet broadcast, ARP requests, mDNS) while unicast kept working. Any host whose ARP entry
+  for the lamp expired then asked by broadcast and lost it, and a Wi-Fi host that met the
+  lamp after the loss could not reach it at all. A station restart cured it until the next
+  time. 0.1.26 added counters (`bc_rx`, `mac_resets`, the group key's state in `/info`),
+  which caught it on 0.1.27, four times in 12 minutes: the group key's receive replay
+  counter jumped from the access point's real packet number (about 0x1c3xxxx) to a wrong
+  one (0xfb0000001610, 0xffffffffd8b4), and from that second every broadcast from the
+  access point was dropped as a replay. The Wi-Fi library (closed `librwnx`) accepts a
+  protected frame only above the stored packet number and then stores the frame's, and
+  now and then it reads that number from the wrong place in a frame: one wrong value,
+  0xfb00005e5d12, holds the bytes `5e 00 00 fb` of the mDNS multicast address
+  01:00:5e:00:00:fb. The jumps did not line up with the MAC's own resets. The firmware now
+  checks the counters every 250 ms (`pn_guard`, `pn_fix` and `pn_bad` in `/info`, cause 17
+  in `/log`): a value of 2^40 or more is put back to the last plausible one at once, and a
+  step of more than 4096 is put back when the counter then stands still for a second.
+  0.1.28 only caught steps above 2^24 and missed one of 46306, which left the lamp deaf
+  for 60 s. On 0.1.29, in 20 minutes: 20 values put back, no station restart, and every
+  5-second sample found the last broadcast less than 100 ms old. Earlier mitigations stay:
+  a gratuitous ARP every 30 s (`garps`, since 0.1.24), the announce on UDP 21327 (since
+  0.1.25: a client that knows the MAC, Lugn's `lb100.mac`, finds the lamp at any address
+  without a broadcast), and, since 0.1.26, a watchdog that restarts the station when no
+  broadcast arrived for 60 s while the gateway answers (cause 16; spaced 120 s, doubling
+  to an hour). The rejoin 2 s after every flash write (0.1.22 to 0.1.25) is gone: it did
+  not cure the loss and cost an outage each time.
+- **Slow `/info` answers**: on 0.1.29, 3 of about 240 `GET /info` requests in 20 minutes
+  took longer than 2 s (the next one answered normally). Not investigated.
 - **Uploads right after a promotion** (2026-12-08 soaks, 30 KB/s, same image re-uploaded
   20 s after it confirmed): the event log showed the gateway going silent about 2 s into
   the upload (during the body erase), the receive stalling for 30 s, a station restart

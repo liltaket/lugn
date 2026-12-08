@@ -34,6 +34,10 @@ enum {
     EV_TH_DERATE,      // over-temperature guard capped the light; arg = chip degC * 10
     EV_TH_CUT,         // over-temperature guard turned every channel off; arg = chip degC * 10
     EV_TH_CLEAR,       // the chip cooled down, light back to normal; arg = chip degC * 10
+    EV_BC_DEAF,        // no broadcast/multicast frame for BC_DEAF_S while unicast works: station
+                       // restarted (no reboot); arg = seconds without one
+    EV_PN_FIX,         // a group key's replay counter held an implausible value and was put back
+                       // (at most one entry per 10 min, /info counts all); arg = its bits 32-47
 };
 
 typedef struct {

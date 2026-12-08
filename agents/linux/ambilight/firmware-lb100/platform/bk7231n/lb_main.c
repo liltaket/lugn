@@ -60,8 +60,12 @@ typedef char lb_ap_key_needs_8_chars[sizeof(LB_AP_KEY) >= 9 ? 1 : -1];
 #define NET_REBOOT_S 900               // no IP for this long (any state): reboot
 #define HEAP_LOW 6144                  // free heap below this for HEAP_LOW_S: reboot
 #define HEAP_LOW_S 30
-#define FL_REJOIN_AFTER_MS 2000       // rejoin this long after flash work while associated
+#define BC_DEAF_S 60                   // no broadcast/multicast frame this long, unicast fine: rejoin
+#define BC_ARM_FRAMES 20               // ... once this LAN has shown that much group traffic this boot
+#define BC_HEAL_GAP_S 120              // spacing of such rejoins: doubles each time it comes back ...
+#define BC_HEAL_GAP_MAX_S 3600         // ... up to this, and starts over after this long without one
 #define FL_YIELD_MS 20                 // pause after each sector erase in bulk flash work
+#define FL_IO_CHUNK 256u               // cap single interrupt-masked flash read/write burst
 #define OTA_RECV_TIMEOUT_S 30          // TCP backs off past 5 s while flash erases stall the CPU
 #define RX_PROBE_AFTER_S 20            // nothing received this long: ping the gateway
 #define RX_PROBE_EVERY_S 10
@@ -119,13 +123,32 @@ static volatile bool s_ota_busy = false;
 static uint32_t s_beacon_ip = 0;
 static volatile bool s_promoting = false;
 static beken_mutex_t s_fl_mtx;          // flash protection depth
+static beken_mutex_t s_fl_io_mtx;       // serializes flash controller register access
 static beken_mutex_t s_rs_mtx;          // boot record log
 static int s_fl_depth = 0;
+// Link diagnostics below lwIP (see __wrap_rwxl_reset_patch and lb_netif_input).
+static volatile uint32_t s_mac_resets;          // every LMAC soft reset (ours included)
+static volatile uint32_t s_mac_resets_own;      // those inside one of our station (re)start windows
+static volatile uint32_t s_mac_reset_ms;        // when the supervisor last saw the count move
+static volatile uint32_t s_sta_start_ms;        // last wifi_start_sta / wifi_start_ap (0: none)
+static volatile uint32_t s_pn_fix, s_pn_fix_ms;      // group replay counters put back (pn_guard), last one
+static uint64_t s_pn_bad;                           // the last implausible value put back
+static volatile uint32_t s_bc_rx, s_bc_ms, s_echo_rx;   // group-addressed frames in, last one, own broadcasts relayed back
+extern uint8_t rx_fifo_over_flow_count, phy_error_count, phy_interface_underrun_count;   // librwnx (hal_machw.o)
 
 // ---------------------------------------------------------------------------------------
 // Time: milliseconds since boot (rtos tick, 2 ms) extended to 64-bit microseconds.
 // ---------------------------------------------------------------------------------------
 static uint32_t now_ms(void) { return rtos_get_time(); }
+
+// Milliseconds from `then` to `now`, 0 when `then` is ahead. Stamps are kept non-zero with
+// `| 1u`, which can put one 1 ms past the clock: a plain `now - then` read in the same tick
+// wraps to about 49 days.
+static uint32_t since_ms(uint32_t now, uint32_t then)
+{
+    int32_t d = (int32_t)(now - then);
+    return d > 0 ? (uint32_t)d : 0u;
+}
 
 static int64_t now_us(void)
 {
@@ -145,16 +168,19 @@ static int64_t now_us(void)
 static void fl_begin(void)
 {
     rtos_lock_mutex(&s_fl_mtx);
-    if (s_fl_depth++ == 0) bk_flash_enable_security(FLASH_PROTECT_NONE);
+    if (s_fl_depth++ == 0) {
+        rtos_lock_mutex(&s_fl_io_mtx);
+        bk_flash_enable_security(FLASH_PROTECT_NONE);
+        rtos_unlock_mutex(&s_fl_io_mtx);
+    }
     rtos_unlock_mutex(&s_fl_mtx);
 }
 
-// Flash work while associated (any erase, write or protection change) often leaves the
-// Wi-Fi deaf to broadcast frames: ARP requests and UDP discovery go unanswered while unicast
-// keeps working, so hosts whose ARP entry expired lose the lamp. Seen on hardware
-// 2026-12-08 after the boot record write, event log writes and protection changes; a
-// station restart cured it every time. The supervisor rejoins shortly after flash work.
-static volatile uint32_t s_fl_touched_ms = 0;   // last flash work while associated (0: none)
+// The Wi-Fi can go deaf to broadcast frames while unicast keeps working (ARP requests and
+// UDP discovery go unanswered, so hosts whose ARP entry expired lose the lamp). The cause
+// found: a garbage packet number in the group key's replay counter (pn_guard puts it
+// back). As a last resort the supervisor watches the group-addressed frames themselves
+// (lb_netif_input) and rejoins when they stop while unicast works (README "Known issues").
 static volatile bool s_rejoin_req = false;      // POST /rejoin
 static volatile uint32_t s_rejoins = 0;
 static volatile uint32_t s_garps = 0;          // gratuitous ARPs sent (see garp_cb)
@@ -164,8 +190,9 @@ static void fl_end(void)
 {
     rtos_lock_mutex(&s_fl_mtx);
     if (s_fl_depth > 0 && --s_fl_depth == 0) {
+        rtos_lock_mutex(&s_fl_io_mtx);
         bk_flash_enable_security(FLASH_UNPROTECT_LAST_BLOCK);
-        if (s_has_ip) s_fl_touched_ms = rtos_get_time() | 1u;
+        rtos_unlock_mutex(&s_fl_io_mtx);
     }
     rtos_unlock_mutex(&s_fl_mtx);
 }
@@ -174,7 +201,9 @@ static bool fl_erase(uint32_t addr)
 {
     if (!fl_write_allowed(addr, FL_SECTOR) || (addr & (FL_SECTOR - 1))) return false;
     fl_begin();
+    rtos_lock_mutex(&s_fl_io_mtx);
     flash_ctrl(CMD_FLASH_ERASE_SECTOR, &addr);
+    rtos_unlock_mutex(&s_fl_io_mtx);
     fl_end();
     return true;
 }
@@ -183,12 +212,35 @@ static bool fl_write(uint32_t addr, const void *buf, uint32_t len)
 {
     if (!fl_write_allowed(addr, len)) return false;
     fl_begin();
-    flash_write((char *)buf, len, addr);
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len) {
+        uint32_t n = len > FL_IO_CHUNK ? FL_IO_CHUNK : len;
+        rtos_lock_mutex(&s_fl_io_mtx);
+        flash_write((char *)p, n, addr);
+        rtos_unlock_mutex(&s_fl_io_mtx);
+        addr += n;
+        p += n;
+        len -= n;
+        // Let Wi-Fi core and lwIP run between 256-byte bursts during sector writes.
+        if (len) rtos_delay_milliseconds(2);
+    }
     fl_end();
     return true;
 }
 
-static void fl_read(uint32_t addr, void *buf, uint32_t len) { flash_read((char *)buf, len, addr); }
+static void fl_read(uint32_t addr, void *buf, uint32_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    while (len) {
+        uint32_t n = len > FL_IO_CHUNK ? FL_IO_CHUNK : len;
+        rtos_lock_mutex(&s_fl_io_mtx);
+        flash_read((char *)p, n, addr);
+        rtos_unlock_mutex(&s_fl_io_mtx);
+        addr += n;
+        p += n;
+        len -= n;
+    }
+}
 
 static uint32_t fl_crc(uint32_t addr, uint32_t len, uint8_t *tmp)
 {
@@ -199,6 +251,7 @@ static uint32_t fl_crc(uint32_t addr, uint32_t len, uint8_t *tmp)
         crc = rbl_crc32(crc, tmp, n);
         addr += n;
         len -= n;
+        if (len) rtos_delay_milliseconds(2);
     }
     return crc;
 }
@@ -263,6 +316,7 @@ static void rs_save(void)
     rtos_lock_mutex(&s_rs_mtx);
     s_rs.seq++;
     rescue_encode(&s_rs, rec);
+    fl_begin();
     if (s_log_idx >= LOG_N) {
         uint32_t other = s_log_addr == FL_LOG_A ? FL_LOG_B : FL_LOG_A;
         fl_erase(other);
@@ -271,6 +325,7 @@ static void rs_save(void)
     }
     fl_write(s_log_addr + s_log_idx * RESCUE_REC_LEN, rec, RESCUE_REC_LEN);
     s_log_idx++;
+    fl_end();
     rtos_unlock_mutex(&s_rs_mtx);
 }
 
@@ -315,12 +370,14 @@ static void ev_log(uint8_t cause, uint32_t arg)
     uint8_t rec[EV_REC_LEN];
     ev_encode(&e, rec);
     rtos_lock_mutex(&s_ev_mtx);
+    fl_begin();
     if (s_ev_idx >= EV_N) {
         fl_erase(FL_EVLOG);
         s_ev_idx = 0;
     }
     fl_write(FL_EVLOG + s_ev_idx * EV_REC_LEN, rec, EV_REC_LEN);
     s_ev_idx++;
+    fl_end();
     rtos_unlock_mutex(&s_ev_mtx);
 }
 
@@ -363,12 +420,13 @@ static void rescue_at_boot(void)
 static void confirm_and_promote(void)
 {
     bool promote = rescue_healthy(&s_rs);
+    fl_begin();
     rs_save();
-    if (!promote) return;
+    if (!promote) { fl_end(); return; }
     s_promoting = true;                       // set before looking at the upload flag (see ota)
-    if (s_ota_busy) { s_promoting = false; return; }   // slot 0 is being rewritten: next boot
+    if (s_ota_busy) { s_promoting = false; fl_end(); return; }   // slot 0 is being rewritten: next boot
     uint8_t *tmp = os_malloc(FL_SECTOR);
-    if (!tmp) { s_promoting = false; return; }
+    if (!tmp) { s_promoting = false; fl_end(); return; }
     rbl_hdr_t h;
     fl_read(FL_HDRSAVE, tmp, RBL_HDR_LEN);
     if (rbl_parse(tmp, FL_SLOT_SIZE, &h) == RBL_OK && h.pkg_crc == s_rs.run_crc) {
@@ -383,6 +441,7 @@ static void confirm_and_promote(void)
         }
     }
     os_free(tmp);
+    fl_end();
     s_promoting = false;
 }
 
@@ -658,6 +717,31 @@ static int json_info(char *b, int cap)
     rtos_unlock_mutex(&s_lamp_mtx);
     lb_sys_t sys;
     fill_sys(&sys);
+    // Read-only MAC / GTK state for diagnosing broadcast loss without UART.
+    // dbg_phy (0xC000055C, bit 1) and tx_bw (0xC0000310, bit 7) are set by hal_machw_init()
+    // and dropped to 0 if rwnxl_violence_reset_patch() runs after a flash interrupt blackout.
+    uint32_t mac_rx = 0, mac_c1 = 0, mac_dbg = 0, mac_bw = 0;
+    uint32_t gtk_v = 0, gtk_mask = 0, gtk_ki = 0, gtk_hw = 0, gtk_ci = 0;
+    uint32_t gtk_pn_lo = 0, gtk_pn_hi = 0;
+    VIF_INF_PTR v = rwm_mgmt_vif_type2ptr(VIF_STA);
+    if (v && v->active) {
+        mac_rx = *(const volatile uint32_t *)0xC0000060u;
+        mac_c1 = *(const volatile uint32_t *)0xC000004Cu;
+        mac_dbg = *(const volatile uint32_t *)0xC000055Cu;
+        mac_bw = *(const volatile uint32_t *)0xC0000310u;
+        for (uint32_t i = 0; i < 4; ++i)
+            if (v->key_info[i].valid) gtk_mask |= (1u << i);
+        struct key_info_tag *k = v->default_key;
+        if (k) {
+            gtk_v = k->valid ? 1u : 0u;
+            gtk_ki = k->key_idx;
+            gtk_hw = k->hw_key_idx;
+            gtk_ci = k->cipher;
+            uint64_t pn = k->rx_pn[0];
+            gtk_pn_lo = (uint32_t)pn;
+            gtk_pn_hi = (uint32_t)(pn >> 32);
+        }
+    }
     return snprintf(b, cap,
         "{\"fw\":\"" FW_VERSION "\",\"uptime_s\":%u,\"boot_id\":%u,\"reset\":%u,\"rssi\":%d,"
         "\"rescue\":{\"confirmed\":%d,\"safe\":%d,\"run_crc\":%u,\"golden_crc\":%u,\"unhealthy\":%u,\"trial_boots\":%u},"
@@ -671,7 +755,10 @@ static int json_info(char *b, int cap)
         "\"therm_trips\":%u,\"temp_invalid\":%u},"
         "\"link\":{\"gw_sent\":%u,\"gw_replies\":%u,\"gw_ago_ms\":%u,\"rx_ago_ms\":%u,\"disc\":%u,\"bcn_lost\":%u,"
         "\"conn\":%u,\"got_ip\":%u,\"fail\":%u,\"last_evt\":%u,\"kicks\":%u,\"rejoins\":%u,\"garps\":%u,\"announces\":%u,\"arp_rx\":%u,\"tdet_open\":%u,\"boot_seq\":%u,\"ev_idx\":%u,"
-        "\"lwip_mem\":[%u,%u,%u]},"
+        "\"lwip_mem\":[%u,%u,%u],"
+        "\"mac\":[%u,%u,%u,%u],\"gtk\":[%u,%u,%u,%u,%u,%u,%u],"
+        "\"mac_resets\":%u,\"mac_resets_own\":%u,\"mac_reset_ago_ms\":%u,\"rx_fifo_ovf\":%u,\"phy_err\":%u,\"phy_underrun\":%u,"
+        "\"bc_rx\":%u,\"bc_ago_ms\":%u,\"echo_rx\":%u,\"pn_fix\":%u,\"pn_fix_ago_ms\":%u,\"pn_bad\":[%u,%u]},"
         "\"tick\":{\"n\":%u,\"ms\":%u,\"max\":%u,\"gt6\":%u,\"gt10\":%u,\"gt20\":%u,\"gt50\":%u,\"work_max\":%u}}",
         (unsigned)sys.uptime_s, (unsigned)s_boot_id, s_reset_reason, sys.rssi,
         sys.confirmed, sys.safe_mode, (unsigned)s_rs.run_crc, (unsigned)s_rs.golden_crc, s_rs.unhealthy, s_rs.trial_boots,
@@ -692,6 +779,18 @@ static int json_info(char *b, int cap)
         // lwIP's own 16 KB heap (MEM_SIZE): every received frame is allocated here, so an
         // exhausted one is deaf to everything. Used, peak, failed allocations.
         (unsigned)lwip_stats.mem.used, (unsigned)lwip_stats.mem.max, (unsigned)lwip_stats.mem.err,
+        (unsigned)mac_rx, (unsigned)mac_c1, (unsigned)mac_dbg, (unsigned)mac_bw,
+        (unsigned)gtk_v, (unsigned)gtk_mask, (unsigned)gtk_ki, (unsigned)gtk_hw, (unsigned)gtk_ci,
+        (unsigned)gtk_pn_lo, (unsigned)gtk_pn_hi,
+        // LMAC soft resets (all, and those caused by our own station starts), and the LMAC's
+        // own error counters (u8, the SDK resets the modem and the count at 20).
+        (unsigned)s_mac_resets, (unsigned)s_mac_resets_own, (unsigned)(s_mac_reset_ms ? since_ms(now_ms(), s_mac_reset_ms) : 0),
+        (unsigned)rx_fifo_over_flow_count, (unsigned)phy_error_count, (unsigned)phy_interface_underrun_count,
+        // Group-addressed frames reaching lwIP: count, ms since the last one (0: none yet), and
+        // our own broadcasts relayed back by the access point.
+        (unsigned)s_bc_rx, (unsigned)(s_bc_ms ? since_ms(now_ms(), s_bc_ms) : 0), (unsigned)s_echo_rx,
+        (unsigned)s_pn_fix, (unsigned)(s_pn_fix_ms ? since_ms(now_ms(), s_pn_fix_ms) : 0),
+        (unsigned)(uint32_t)s_pn_bad, (unsigned)(uint32_t)(s_pn_bad >> 32),
         (unsigned)s_tk_n, (unsigned)s_tk_ms, (unsigned)s_tk_max, (unsigned)s_tk_gt[0], (unsigned)s_tk_gt[1],
         (unsigned)s_tk_gt[2], (unsigned)s_tk_gt[3], (unsigned)s_pwm_max);
 }
@@ -840,9 +939,8 @@ static const char *ota_receive(int fd, int len, bool window_all, const char *pre
             }
             if (sector_full) idx++;
         }
-        // As OpenBeken: yield between partial chunks. A full-speed upload without it left the
-        // Wi-Fi receive path dead (twice, on hardware); this caps it near OpenBeken's rate.
-        if (!err && (got % FL_SECTOR) != 0) rtos_delay_milliseconds(10);
+        // As OpenBeken: yield after every recv chunk, including right after a sector write.
+        if (!err) rtos_delay_milliseconds(10);
     }
     if (!err && (!hdr_ok || got != want)) err = "incomplete image";
     if (!err && crc != h.pkg_crc) err = "package CRC mismatch";
@@ -857,6 +955,7 @@ static const char *ota_receive(int fd, int len, bool window_all, const char *pre
             back = rbl_crc32(back, sec, k);
             a += k;
             left -= k;
+            if (left) rtos_delay_milliseconds(2);
         }
         if (back != h.pkg_crc) err = "flash read-back CRC mismatch";
     }
@@ -882,7 +981,6 @@ static const char *ota_receive(int fd, int len, bool window_all, const char *pre
     fl_end();
 out:
     s_ota_got = got;
-    s_ota_busy = false;
     if (sec0) os_free(sec0);
     if (sec) os_free(sec);
     if (chunk) os_free(chunk);
@@ -932,7 +1030,7 @@ static void http_handle(int fd)
     char *cl = strstr(req, "Content-Length:");
     if (!cl) cl = strstr(req, "content-length:");
     if (cl) clen = atoi(cl + 15);
-    static char out[1800];
+    static char out[2400];
     bool post = !strcmp(method, "POST");
     if (!strcmp(path, "/info")) {
         json_info(out, sizeof(out));
@@ -953,11 +1051,14 @@ static void http_handle(int fd)
             // A receive that stalls usually means the Wi-Fi transmit path died mid-upload
             // (the lamp still hears broadcasts, so the RX watchdog stays quiet). Nothing is
             // armed after a failed receive, so a reboot is safe and ends the deaf period.
+            // Keep s_ota_busy set across the drain so the supervisor cannot race with a
+            // station restart (EV_GW_KICK) right before reboot_for(EV_OTA_FAIL).
             if (!strcmp(err, "receive failed")) {
                 bk_printf("lb100: OTA receive failed, rebooting\r\n");
                 rtos_delay_milliseconds(300);
                 reboot_for(EV_OTA_FAIL, s_ota_got / 1024u);
             }
+            s_ota_busy = false;
             return;
         }
         http_send(fd, "200 OK", "text/plain", "armed; rebooting\n");
@@ -1046,6 +1147,7 @@ static void wifi_start_sta(void)
         w.dhcp_mode = DHCP_CLIENT;
     }
     w.wifi_retry_interval = 100;
+    s_sta_start_ms = rtos_get_time() | 1u;   // bk_wlan_start_sta resets the MAC: count it as ours
     bk_wlan_start(&w);
     bk_wlan_dtim_rf_ps_mode_disable();
 }
@@ -1064,6 +1166,7 @@ static void wifi_start_ap(void)
     os_strcpy(w.gateway_ip_addr, "192.168.4.1");
     os_strcpy(w.dns_server_ip_addr, "192.168.4.1");
     w.wifi_retry_interval = 100;
+    s_sta_start_ms = rtos_get_time() | 1u;
     bk_wlan_start(&w);
 }
 
@@ -1078,11 +1181,66 @@ static uint32_t rx_count(void)
 }
 
 // Gratuitous ARP: the lamp announces its own address every GARP_EVERY_S. Its broadcast
-// reception can stop (2026-12-08: after flash work, and at random times after joining,
-// possibly a missed group key update) while unicast keeps working; hosts whose ARP entry
-// then expired asked by broadcast and lost the lamp. A host that talks to the lamp keeps
+// reception could stop (2026-12-08, a poisoned group replay counter: pn_guard) while
+// unicast keeps working; hosts whose ARP entry then expired asked by broadcast and lost
+// the lamp. A host that talks to the lamp keeps
 // its entry fresh from these announcements and never needs to ask.
 extern void *net_get_sta_handle(void);
+
+// ---------------------------------------------------------------------------------------
+// Link diagnostics below lwIP (read only, RAM counters, no flash).
+//
+// MAC resets: the closed LMAC (librwnx.a, hal_machw_gen_handler) answers an RX FIFO
+// overflow, a dead TX DMA on any AC, a dead beacon TX DMA or a dead RX header DMA with
+// hal_assert_rec() -> rwnxl_reset_handle(): a full soft reset of the MAC (registers backed
+// up and restored, RX/TX descriptor rings rebuilt, pending TX confirmations flushed) while
+// the association stays up. Nothing tells the application. Every such reset calls the open
+// rwxl_reset_patch() (driver/rw_pub/rw_platf_pub.c), linked by --wrap (build.sh writes
+// components.mk), so it can be counted here. bk_wlan_start_sta() also resets the MAC, so
+// the resets inside the window of our own station (re)starts are counted apart.
+//
+// Group-addressed frames: every IPv4/ARP frame lwIP gets passes netif->input; the hook
+// counts frames whose destination MAC is broadcast or multicast before handing them on,
+// so a lamp that stopped receiving broadcasts shows it in seconds (bc_ago_ms).
+// ---------------------------------------------------------------------------------------
+void __real_rwxl_reset_patch(void);
+#define MAC_RESET_OWN_MS 8000                   // a station start resets the MAC within this
+
+// Runs inside rwnxl_reset_handle with FIQ and IRQ masked: counters only.
+void __wrap_rwxl_reset_patch(void)
+{
+    s_mac_resets++;
+    if (s_sta_start_ms && since_ms(rtos_get_time(), s_sta_start_ms) < MAC_RESET_OWN_MS) s_mac_resets_own++;
+    __real_rwxl_reset_patch();
+}
+
+static netif_input_fn s_netif_input_orig;
+
+static err_t lb_netif_input(struct pbuf *p, struct netif *inp)
+{
+    if (p && p->len >= 14) {
+        const uint8_t *e = (const uint8_t *)p->payload;
+        if (e[0] & 1) {                            // group bit of the destination MAC
+            if (inp && os_memcmp(e + 6, inp->hwaddr, 6) == 0) {
+                s_echo_rx++;                       // our own GARP/announce relayed back by the AP
+            } else {
+                s_bc_rx++;
+                s_bc_ms = rtos_get_time() | 1u;
+            }
+        }
+    }
+    return s_netif_input_orig(p, inp);
+}
+
+// (Re)install the hook on the station netif (the SDK may set netif->input again on a
+// restart). Called from the supervisor.
+static void netif_hook_check(void)
+{
+    struct netif *n = (struct netif *)net_get_sta_handle();
+    if (!n || !n->input || n->input == lb_netif_input) return;
+    s_netif_input_orig = n->input;
+    n->input = lb_netif_input;                      // one aligned word store: atomic on ARM9
+}
 
 // Announce: the lamp's status frame, unsolicited (seq 0), broadcast to LB_ANNOUNCE_PORT
 // with the GARP. The lamp's broadcast transmit works when its broadcast reception does not,
@@ -1205,6 +1363,93 @@ static void send_beacon(void)
     close(s);
 }
 
+// ---------------------------------------------------------------------------------------
+// Group replay-counter guard.
+//
+// The closed RX path (rxu_cntrl_frame_handle in librwnx) accepts a protected frame only
+// when its packet number is above key->rx_pn[tid], and then stores it. Now and then it
+// reads that number from the wrong place in a frame (one garbage value held the bytes of
+// the mDNS multicast address), and a value above the access point's real counter, stored
+// in the group key, makes every later broadcast look like a replay: the lamp stays deaf to
+// ARP requests and discovery until the access point's counter passes it (never, for most
+// values) or the key is installed again (a rejoin). Seen 2026-12-08: 0xfb0000001610 and
+// 0xffffffffd8b4, and once only 46306 above a real counter near 0x1c40000.
+//
+// So, per key and TID, every 250 ms: a value at or above 2^40 (60 frames/s for 580 years)
+// is put back at once to the last plausible one. A step of more than PN_STEP_MAX becomes
+// a candidate: when the counter moves past it, a later frame got through and it was
+// real; when it stands still for PN_DEAF_MS, it is put back. A real step that large
+// followed by a quiet second (a quiet LAN after frames were missed) is put back too, which
+// costs nothing: a lower counter accepts the next frame. Counter values that go down (the
+// key installed again) are accepted as they are.
+// ---------------------------------------------------------------------------------------
+#define PN_IMPLAUSIBLE (1ull << 40)
+#define PN_STEP_MAX 4096u                       // frames a real counter may move between looks
+#define PN_DEAF_MS 1000u                        // a candidate that blocks frames this long goes
+#define PN_LOG_GAP_MS 600000u                   // event log entries at most this often
+#define PN_KEYS ((int)(sizeof(((struct vif_info_tag *)0)->key_info) / sizeof(struct key_info_tag)))
+
+typedef struct {
+    uint64_t good;      // last plausible value (0: none yet)
+    uint64_t cand;      // a large step under watch (0: none)
+    uint32_t cand_ms;
+} pn_track_t;
+
+static void pn_put_back(struct key_info_tag *k, int i, int t, uint64_t bad, uint64_t good, uint32_t ms)
+{
+    static uint32_t logged_ms;
+    GLOBAL_INT_DECLARATION();
+    GLOBAL_INT_DISABLE();
+    bool same = k->rx_pn[t] == bad;             // the RX task did not move it meanwhile
+    if (same) k->rx_pn[t] = good;
+    GLOBAL_INT_RESTORE();
+    if (!same) return;
+    s_pn_fix++;
+    s_pn_fix_ms = ms | 1u;
+    s_pn_bad = bad;
+    bk_printf("lb100: key %d tid %d replay counter %08x%08x put back\r\n", i, t,
+              (unsigned)(bad >> 32), (unsigned)bad);
+    if (!logged_ms || since_ms(ms, logged_ms) >= PN_LOG_GAP_MS) {
+        logged_ms = ms | 1u;
+        ev_log(EV_PN_FIX, (uint32_t)(bad >> 32));
+    }
+}
+
+static void pn_guard(uint32_t ms)
+{
+    static pn_track_t tr[PN_KEYS][TID_MAX];
+    VIF_INF_PTR v = rwm_mgmt_vif_type2ptr(VIF_STA);
+    if (!v || !v->active) return;
+    for (int i = 0; i < PN_KEYS; ++i) {
+        struct key_info_tag *k = &v->key_info[i];
+        if (!k->valid) {
+            os_memset(tr[i], 0, sizeof(tr[i]));
+            continue;
+        }
+        for (int t = 0; t < TID_MAX; ++t) {
+            pn_track_t *s = &tr[i][t];
+            uint64_t pn = k->rx_pn[t];          // may tear against the RX task: a torn value
+                                                // only delays the decision to the next look
+            if (pn >= PN_IMPLAUSIBLE) {
+                pn_put_back(k, i, t, pn, s->good, ms);
+                s->cand = 0;
+            } else if (pn <= s->good || !s->good || pn - s->good <= PN_STEP_MAX) {
+                s->good = pn;                   // normal step, first value, or key installed again
+                s->cand = 0;
+            } else if (!s->cand) {
+                s->cand = pn;
+                s->cand_ms = ms;
+            } else if (pn > s->cand) {
+                s->good = pn;                   // frames got through above it: it was real
+                s->cand = 0;
+            } else if (since_ms(ms, s->cand_ms) >= PN_DEAF_MS) {
+                pn_put_back(k, i, t, pn, s->good, ms);
+                s->cand = 0;
+            }
+        }
+    }
+}
+
 static void supervisor_task(beken_thread_arg_t arg)
 {
     (void)arg;
@@ -1214,9 +1459,13 @@ static void supervisor_task(beken_thread_arg_t arg)
     uint32_t gw_n = 0, gw_seen = 0, gw_kick = 0;   // gateway: replies counted, last reply, station kick (ms)
     uint32_t last_garp = 0;                         // last gratuitous ARP (0: announce now)
     uint32_t sta_planned_ms = 0;                    // a rejoin we started: its outage is not logged
+    uint32_t mac_resets_seen = 0;                   // s_mac_resets as last seen (timestamps the change)
+    uint32_t bc_seen = 0, bc_last_n = 0;            // last group-addressed frame (supervisor clock), count then
+    uint32_t bc_heal_ms = 0, bc_heal_gap_s = BC_HEAL_GAP_S;   // last broadcast heal, current spacing
     for (;;) {
         rtos_delay_milliseconds(250);
         uint32_t ms = now_ms();
+        pn_guard(ms);
         int32_t up_s = (int32_t)(ms / 1000u);
         bool lamp_ok = s_safe || (s_lamp_alive_ms != 0 && ms - s_lamp_alive_ms < 2000);
         // Watchdog: fed only while the lamp loop runs (or in safe mode); flash work for
@@ -1231,7 +1480,7 @@ static void supervisor_task(beken_thread_arg_t arg)
                 uint32_t down_s = (ms - s_ip_lost_ms) / 1000u;
                 // Log an outage (at most one record per 5 min, so a flapping link cannot
                 // cycle the reboot history out of the log).
-                if (had_ip && (!sta_planned_ms || ms - sta_planned_ms >= 30000u) && down_s >= 5 && (!ip_back_logged || ms - ip_back_logged >= 300000u)) {
+                if (had_ip && (!sta_planned_ms || since_ms(ms, sta_planned_ms) >= 30000u) && down_s >= 5 && (!ip_back_logged || ms - ip_back_logged >= 300000u)) {
                     ip_back_logged = ms;
                     ev_log(EV_IP_BACK, down_s);
                 }
@@ -1294,7 +1543,12 @@ static void supervisor_task(beken_thread_arg_t arg)
             probe_gateway();
         }
         gw_poll(ms);
-        if (s_has_ip && (!last_garp || (ms - last_garp) / 1000u >= GARP_EVERY_S)) {
+        netif_hook_check();
+        if (s_mac_resets != mac_resets_seen) {
+            mac_resets_seen = s_mac_resets;
+            s_mac_reset_ms = ms | 1u;
+        }
+        if (s_has_ip && (!last_garp || since_ms(ms, last_garp) / 1000u >= GARP_EVERY_S)) {
             last_garp = ms | 1u;
             tcpip_callback(garp_cb, NULL);
             announce();
@@ -1338,17 +1592,38 @@ static void supervisor_task(beken_thread_arg_t arg)
             s_has_ip = false;
             s_ip_lost_ms = ms;
             sta_kick = ms;
-            s_fl_touched_ms = 0;             // the restart below also cures flash deafness
             if (feed) bk_wdg_reload();       // the restart is a few SDK round trips
             wifi_start_sta();
         }
-        // Rejoin after flash work (see fl_end) or on request: the light is untouched, the
-        // link drops for a few seconds. Never during an upload or a promotion.
-        uint32_t ft = s_fl_touched_ms;
-        if (!busy && s_has_ip && (s_rejoin_req || (ft && ms - ft >= FL_REJOIN_AFTER_MS))) {
-            bk_printf("lb100: rejoining (%s)\r\n", s_rejoin_req ? "requested" : "after flash work");
+        // Broadcast watchdog. Group-addressed frames reach lwIP through lb_netif_input; on a
+        // LAN that has shown group traffic this boot (BC_ARM_FRAMES), none for BC_DEAF_S
+        // while the gateway answers echoes (unicast both ways) means the lamp went deaf to
+        // broadcasts: restart the station (new association and keys; the light is untouched).
+        // Rate-limited, with the spacing doubling while it keeps coming back.
+        uint32_t bcn = s_bc_rx;
+        if (bcn != bc_last_n || !s_has_ip || !bc_seen) {
+            bc_last_n = bcn;
+            bc_seen = ms | 1u;               // (re)starts the wait with every frame and every new IP
+        }
+        bool bc_deaf_now = s_has_ip && bcn >= BC_ARM_FRAMES && since_ms(ms, bc_seen) / 1000u >= BC_DEAF_S &&
+                           gw_seen && gw_silent_s < GW_PING_EVERY_S * 3;
+        bool bc_heal = false;
+        if (bc_heal_ms && since_ms(ms, bc_heal_ms) / 1000u >= BC_HEAL_GAP_MAX_S) {
+            bc_heal_ms = 0;                  // an hour without one: the next is a first again
+            bc_heal_gap_s = BC_HEAL_GAP_S;
+        }
+        if (bc_deaf_now && !busy && (!bc_heal_ms || since_ms(ms, bc_heal_ms) / 1000u >= bc_heal_gap_s)) {
+            if (bc_heal_ms) bc_heal_gap_s = bc_heal_gap_s * 2u > BC_HEAL_GAP_MAX_S ? BC_HEAL_GAP_MAX_S : bc_heal_gap_s * 2u;
+            bc_heal_ms = ms | 1u;
+            ev_log(EV_BC_DEAF, since_ms(ms, bc_seen) / 1000u);   // before the rejoin: it reassociates anyway
+            bc_heal = true;
+        }
+        // Rejoin on request or for the broadcast watchdog: the light is untouched, the link
+        // drops for a few seconds. Never during an upload or a promotion.
+        if (!busy && s_has_ip && (s_rejoin_req || bc_heal)) {
+            bk_printf("lb100: rejoining (%s)\r\n", s_rejoin_req ? "requested" : "broadcast deaf");
             s_rejoin_req = false;
-            s_fl_touched_ms = 0;
+            bc_seen = 0;
             s_rejoins++;
             sta_planned_ms = ms | 1u;
             s_has_ip = false;
@@ -1406,6 +1681,7 @@ const char *CFG_GetOpenBekenHostName(void) { return "lb100"; }
 void user_main(void)
 {
     rtos_init_mutex(&s_fl_mtx);
+    rtos_init_mutex(&s_fl_io_mtx);
     rtos_init_mutex(&s_rs_mtx);
     rtos_init_mutex(&s_ev_mtx);
     // FIRST: decide normal / safe / rescue (may reboot into the golden image). Flash is
@@ -1448,7 +1724,9 @@ void user_main(void)
     rtos_create_thread(&t, BEKEN_APPLICATION_PRIORITY, "hw", hw_task, 1536, 0);
     rtos_create_thread(&t, BEKEN_APPLICATION_PRIORITY, "http", http_task, 4096, 0);
     if (!s_safe) {
-        rtos_create_thread(&t, 4, "lamp", lamp_task, 3072, 0);
+        // Keep lamp below wpas_thread (THD_WPAS_PRIORITY=5; Beken inverts priority numbers)
+        // so rendering cannot preempt EAPOL / GTK rekey handling.
+        rtos_create_thread(&t, BEKEN_DEFAULT_WORKER_PRIORITY, "lamp", lamp_task, 3072, 0);
     }
     bk_printf("lb100 " FW_VERSION " up: reset %u, %s, run %08x golden %08x\r\n", s_reset_reason,
               s_safe ? "SAFE MODE" : ((s_rs.flags & RS_CONFIRMED) ? "confirmed" : "trial"), (unsigned)s_rs.run_crc,

@@ -146,20 +146,31 @@ also while the lamp has stopped receiving broadcasts (README, known issues).
   `cmd_gen`), stream (owner, kind, fps, counters), PWM (period, duties, `limited`), `hw` (`temp_raw`, `temp_c10`, read counters, `key`/`ir` pin levels and edge counts; the over-temperature guard: `therm` 0 normal / 1 derated / 2 cut, `therm_pm` output scale, `temp_max_c10` since boot, `therm_trips`, `temp_invalid` rejected readings), `link`:
   gateway echo (`gw_sent`, `gw_replies`, `gw_ago_ms`), `rx_ago_ms` (since lwIP last counted
   a received packet), SDK Wi-Fi events since boot (`disc` disconnects, `bcn_lost` beacon
-  losses, `conn`, `got_ip`, `fail`, `last_evt` the last event code), `rejoins` (station restarts after flash work or `POST /rejoin`), `garps` (gratuitous ARPs sent), `arp_rx` (ARP packets received), `kicks` (station
+  losses, `conn`, `got_ip`, `fail`, `last_evt` the last event code), `rejoins` (station restarts by the broadcast watchdog or `POST /rejoin`), `garps` (gratuitous ARPs sent), `arp_rx` (ARP packets received), `kicks` (station
   restarts by the two-way check), `tdet_open` (the SDK's temperature compensation holds the
   ADC: stuck at 1 means it hangs), `boot_seq` and `ev_idx` (event log position),
   `lwip_mem` (lwIP's 16 KB heap, which holds every received frame: used, peak, failed
-  allocations).
+  allocations), `mac` (MAC registers: RX control, control 1, `dbg_phy`, `tx_bw`), `gtk`
+  (the station's default group key: valid, installed-key mask, key index, hardware index,
+  cipher, receive packet number low and high word), `mac_resets` and `mac_resets_own` (LMAC
+  soft resets, and those within 8 s of our own station start), `mac_reset_ago_ms`,
+  `rx_fifo_ovf`, `phy_err`, `phy_underrun` (the LMAC's own counters), `bc_rx` and
+  `bc_ago_ms` (broadcast and multicast frames that reached lwIP, ms since the last one),
+  `echo_rx` (our own broadcasts relayed back by the access point), `pn_fix`,
+  `pn_fix_ago_ms` and `pn_bad` (group key replay counters put back, ms since the last one,
+  its bad value as low and high word; README "Known issues").
 - `POST /rejoin`: restart the Wi-Fi station (new association and DHCP; the light keeps
-  running). Cures the lost broadcast reception (README "Known issues").
+  running).
 - `GET /log`: the event log (README "Event log"), oldest first, one record per line:
   `boot up_s cause reset rssi sta heap heap_min gw_ago rx_ago disc kicks arg`. `boot` is
   the boot's sequence number (`/info` `boot_seq`), `gw_ago` 65535 = no reply this boot.
   Causes: 1 boot (arg = boot flags), 2 update armed, 3 upload broke off (arg = KB), 4
   `/reboot`, 5 trial without IP, 6 no IP for 15 min, 7 gateway silent (arg = s), 8 nothing
   received (arg = s), 9 heap low (arg = bytes), 10 station restart (arg = s silent), 11
-  gateway answers again (arg = s silent), 12 IP back (arg = s without), 13 over-temperature derate, 14 over-temperature cut, 15 cooled down (13 to 15: arg = chip degC × 10).
+  gateway answers again (arg = s silent), 12 IP back (arg = s without), 13 over-temperature derate, 14 over-temperature cut, 15 cooled down (13 to 15: arg = chip degC × 10),
+  16 station restarted for lost broadcast reception (arg = s without a broadcast), 17 a group
+  key's replay counter put back (arg = bits 32 to 47 of the bad value; at most one record per
+  10 min).
 - `GET /calib`, `POST /calib?<key>=<value>&…`: the calibration (README "Calibration"):
   `period`, `d0_r|g|b|cw|ww`, `cap_*`, `total_cap`, `floor`, `split_on`, `split_off`,
   `gamma` (×100), `wb_r|g|b`, `lum_cw`, `lum_ww`, `cold_k`, `warm_k`, `lum_norm`,

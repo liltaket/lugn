@@ -25,6 +25,10 @@ cp "$here"/../firmware-native/main/stream_arb.h "$here"/../firmware-native/main/
     [ -n "${LB_TEST_HANG_S:-}" ] && echo "#define LB_TEST_HANG_S $LB_TEST_HANG_S"
     true
 } > "$app/include/lb_build.h"
+# The SDK's application.mk includes apps/<app>/components.mk after its own LFLAGS: count the
+# LMAC's soft resets (lb_main.c __wrap_rwxl_reset_patch). rwnx.o calls rwxl_reset_patch as an
+# undefined symbol, so --wrap reaches it without touching the SDK.
+echo 'LFLAGS += -Wl,-wrap,rwxl_reset_patch' > "$app/components.mk"
 
 # The SDK's packaging script uses bash syntax but is run with sh: give it bash.
 shim=$(mktemp -d)
