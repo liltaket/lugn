@@ -6,7 +6,7 @@ The sections to open instead of the whole file:
 
 - [Goals](#goals) — what lighting must guarantee
 - [Scenes](#scenes) — room-wide presets, including dedicated WLED CCT white strips
-- [Monitor light bar on native firmware (lamp15)](#monitor-light-bar-on-native-firmware-lamp15), [Cleverio LB100 strip on native firmware](#cleverio-lb100-strip-on-native-firmware) — lights Lugn drives directly over UDP, the LB100's device details
+- [Monitor light bar on native firmware (lamp15)](#monitor-light-bar-on-native-firmware-lamp15), [Cleverio LB100 strip on native firmware](#cleverio-lb100-strip-on-native-firmware) — lights Lugn drives directly over UDP, the LB100's device details; [the bar's wireless dial](#the-wireless-dial-a-whole-room-control) as a whole-room control
 - [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
 - [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
 - [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
@@ -209,10 +209,73 @@ Optional settings and defaults:
   `fall_ms`, `tick_hz`), `calib`, `front` and `back` parameters. The lamp keeps
   them in RAM only.
 - `music`: see below.
+- `dial`: the wireless dial, see below.
 
 State comes from the status reply (target values, so a fade reads as its end
 point). Values Lugn sent read back exactly; a clamped colour temperature reads
 back as the one requested. A change made by another client on the LAN shows up within one poll as an external change.
+
+From firmware 1.2.0 the status reply also carries operating information
+(PROTOCOL.md "0x84 status reply", bytes 30-35): the reset reason, the board
+ADC, the free heap and the dial's event counter, so Lugn needs no HTTP for
+them. Older replies (30 bytes) still work; the new values are then unknown.
+Lugn decodes them, and the RSSI (byte 24, also on older firmware); what the
+board ADC measures is not known (a steady raw ~115), so it is not read as a
+temperature. Lugn does not read `GET /ops`.
+
+#### The wireless dial: a whole-room control
+
+The bar's wireless dial (the "puck") reaches the lamp, and firmware 1.2.0
+sends each event as a 0x85 datagram to every client that asked for its status
+in the last 30 s; Lugn's status poll keeps it one. Lugn takes events only from
+the lamp it uses, drops the second copy of each (deduplicated on the event
+counter) and never replays a missed one: a jump in the counter, in an event or
+in a status reply (counted once it has stayed ahead for 1 s), is only counted.
+The lamp itself does nothing with the dial. Lugn turns it into whole-room
+actions through the capability layer, as a physical remote (`actor
+physical_remote`, id `lamp15-dial`, source `lugn.dial`), so every action is a human one with the same override and hold rules
+as a Hub tap:
+
+| Gesture                     | Action                                                                                                                                                                                     | Capability                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Turn right / left           | Every light that is on, `brightnessStep` (5) percentage points brighter or dimmer per detent, kept within 1-100 %                                                                          | `lighting.set` `{ brightness }` per light |
+| Press                       | Any light on: Helt släckt (`scene.all_off`); otherwise `pressScene` (Dynamisk)                                                                                                             | `lighting.activateScene`                  |
+| Long press                  | `longPressScene` (Dynamisk), also when it is already the scene: a new revision takes every light back from manual changes (a press reaches Dynamisk too)                                   | `lighting.activateScene`                  |
+| Press and turn right / left | The next or previous scene in the Hub's order (Mysljus, Vardagsljus, Filmkväll, Fokus, Musik, Dynamisk, then other scenes by name), wrapping; Helt släckt and the sleep scene are left out | `lighting.activateScene`                  |
+
+A light counts as on when Lugn wants it on (or, without an intent, reports it
+on) and it is not unavailable; the outward-facing window light is never
+counted or dimmed. Lugn has no room-wide brightness capability, so a turn is
+one `lighting.set` per lit light, the same request as a lamp slider on the
+Hub: it becomes a brightness override on that light (Dynamisk then leaves the
+light as it is until a scene, or Dynamisk again, is selected) and never
+switches a light on or off. `lighting.adjust` is not used because it starts from the reported
+brightness, which lags behind a fast turn: the dial starts from the value it
+set itself within the last 2 s. A turn event's `step` is its signed detent
+count: ±1 for a slow turn, ±2 or ±3 on a fast one (seen on the bar), counted
+up to 5; the gesture gives the direction. A press may carry a step (it reads
+−1) and is a press all the same. Turn events within 150 ms become one change.
+Press-and-turn counts one scene per event however fast the turn, and events
+within 150 ms also become one step (three events are three scenes). A long
+press did not come through in the first field session, so nothing depends on
+it alone: a press in a dark room also selects Dynamisk. Scene
+selections run one at a time, in order, and are answered once committed, like
+the Hub's. Each action is logged as `lamp15 dial: <gesture> -> <action>`.
+
+```json
+"lamp15": {
+  "dial": {
+    "enabled": true,
+    "brightnessStep": 5,
+    "pressScene": "scene.dynamic",
+    "longPressScene": "scene.dynamic"
+  }
+}
+```
+
+All settings are optional and default as shown; `enabled: false` turns the
+actions off (Lugn still counts the events). A missing scene is
+logged and ignored.
 
 #### Rear light: music and accent gradients
 

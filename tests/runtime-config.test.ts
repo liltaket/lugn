@@ -473,6 +473,25 @@ describe('runtime configuration cross references', () => {
         fps: 25,
         excludeScenes: [],
       },
+      dial: {
+        enabled: true,
+        brightnessStep: 5,
+        pressScene: 'scene.dynamic',
+        longPressScene: 'scene.dynamic',
+      },
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          dial: { enabled: false, brightnessStep: 10 },
+        }),
+      ).lamp15?.dial,
+    ).toEqual({
+      enabled: false,
+      brightnessStep: 10,
+      pressScene: 'scene.dynamic',
+      longPressScene: 'scene.dynamic',
     });
     expect(
       loadConfig(
@@ -499,6 +518,9 @@ describe('runtime configuration cross references', () => {
       },
       { ...lamp15, boot: { calib: { unknown_gain: 1 } } },
       { ...lamp15, music: { fps: 120 } },
+      { ...lamp15, dial: { brightnessStep: 0 } },
+      { ...lamp15, dial: { pressScene: 'dynamic' } },
+      { ...lamp15, dial: { volume: true } },
       { ...lamp15, unknown: true },
     ])
       expect(() => loadConfig(lampConfig(invalid))).toThrow(

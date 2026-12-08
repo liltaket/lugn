@@ -48,6 +48,7 @@ import {
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
 import { AmbilightRequest } from '../application/lamp15-ambilight.js';
 import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import { RoomDialService } from '../application/room-dial.js';
 import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
 import { createLb100Transport } from './lb100-transport.js';
@@ -839,6 +840,26 @@ export async function startRuntime(
           onDecision: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
+  // The bar's wireless dial drives the whole room (firmware 1.2.0).
+  const roomDial =
+    config.lamp15?.dial.enabled && lamp15
+      ? new RoomDialService({
+          clock: systemClock,
+          config: config.lamp15.dial,
+          capabilities,
+          lighting: () => engine.state.lighting,
+          scenes: () => Array.from(engine.scenes.values()),
+          excludedTargets: () => {
+            const window = config.windowLighting?.target;
+            return window === undefined ? [] : [window];
+          },
+          log: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  const stopRoomDial =
+    roomDial && lamp15
+      ? lamp15.onDial((event) => roomDial.handle(event))
+      : undefined;
   // The screen ambilight asks the display server whether to run; Dynamisk
   // decides, and the rear's own look steps aside meanwhile.
   const ambilightRequest = config.lamp15?.ambilight
@@ -1624,6 +1645,8 @@ export async function startRuntime(
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
     rearLight?.dispose();
+    stopRoomDial?.();
+    roomDial?.dispose();
     ambilightRequest?.dispose();
     rearArtwork?.dispose();
     artworkPalette?.dispose();
@@ -1683,6 +1706,8 @@ export async function startRuntime(
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
       rearLight?.dispose();
+      stopRoomDial?.();
+      roomDial?.dispose();
       ambilightRequest?.dispose();
       rearArtwork?.dispose();
       artworkPalette?.dispose();
