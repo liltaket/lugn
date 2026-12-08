@@ -128,6 +128,8 @@ let presetBusy = false;
 let presetReturnFocus = null;
 let presetConfirmationAction = null;
 let routineDraft = null;
+let wakeDraft = null;
+let wakeOriginal = null;
 let routineOriginal = null;
 let routineGeneration = null;
 let routinePreviewRevision = 0;
@@ -3958,6 +3960,7 @@ function initializeLugn2() {
     if (overview?.cameraDashboard) renderCameraWeb();
   };
   window.addEventListener('hashchange', () => navigate(true));
+  initializeWake();
   navigate();
   l2('routine-new').addEventListener('click', () => openRoutine());
   l2('routine-night').addEventListener('click', () =>
@@ -4705,6 +4708,336 @@ async function routineAction(id, action) {
       'Begäran mottagen. Körningsstatus visas från servern; enheternas rapporter bekräftar läget.';
   });
 }
+const WAKE_DAYS = [
+  'Måndag',
+  'Tisdag',
+  'Onsdag',
+  'Torsdag',
+  'Fredag',
+  'Lördag',
+  'Söndag',
+];
+const wakeDayFormat = new Intl.DateTimeFormat('sv-SE', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'Europe/Stockholm',
+});
+const wakeClockFormat = new Intl.DateTimeFormat('sv-SE', {
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'Europe/Stockholm',
+});
+const WAKE_REASONS = {
+  'Condition false: occupied': 'ingen var i rummet',
+  'Condition false: home': 'ingen var hemma',
+  'Scheduled context unavailable': 'borta eller tomt rum',
+  'Human intervention': 'avbruten av en manuell ändring',
+  'Cancelled explicitly': 'avbruten',
+  'Occurrence skipped': 'överhoppad',
+  'Occurrence snoozed': 'snoozad',
+  'Clock changed': 'klockan ändrades',
+  bedtime_lights_unavailable: 'lamporna svarade inte',
+  'Definition changed or disabled': 'inställningarna ändrades',
+};
+function wakeData() {
+  const value = overview?.routines?.bedtime;
+  return value && typeof value === 'object' && value.settings ? value : null;
+}
+function wakeDirty() {
+  return wakeDraft !== null && !same(wakeDraft, wakeOriginal);
+}
+function capitalized(text) {
+  return text.replace(/^./, (letter) => letter.toLocaleUpperCase('sv-SE'));
+}
+function wakeDateLabel(date) {
+  const [year, month, day] = date.split('-').map(Number);
+  return wakeDayFormat.format(Date.UTC(year, month - 1, day, 12));
+}
+function fillWakeForm(data) {
+  const settings = wakeDraft;
+  l2('wake-schedule-enabled').checked = settings.schedule.enabled;
+  const days = l2('wake-days');
+  if (!days.children.length)
+    WAKE_DAYS.forEach((name, index) => {
+      const row = node('div', 'wake-day');
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.id = `wake-day-${index}`;
+      const label = node('label', '', name);
+      label.htmlFor = toggle.id;
+      const time = document.createElement('input');
+      time.type = 'time';
+      time.id = `wake-day-time-${index}`;
+      time.setAttribute('aria-label', `Väcktid ${name.toLowerCase()}`);
+      row.append(toggle, label, time);
+      days.append(row);
+    });
+  settings.schedule.days.forEach((time, index) => {
+    l2(`wake-day-${index}`).checked = time !== null;
+    const input = l2(`wake-day-time-${index}`);
+    // An unchecked day keeps a suggested time ready for when it is turned on.
+    input.value = time ?? (input.value || (index < 5 ? '07:00' : '09:00'));
+  });
+  l2('wake-mode').value = settings.mode;
+  l2('wake-timing').value = settings.light.timing;
+  l2('wake-sunrise').value = String(settings.light.sunriseMinutes);
+  l2('wake-brightness').value = String(settings.light.brightness);
+  l2('wake-temperature').value = String(settings.light.colorTemperature);
+  const lights = l2('wake-lights');
+  const chosen = new Set(settings.light.targets ?? data.defaultTargets);
+  const choices = [...new Set([...data.lightChoices, ...chosen])];
+  lights.replaceChildren(node('legend', '', 'Lampor'));
+  for (const target of choices) {
+    const label = node('label', 'settings-toggle');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = target;
+    input.checked = chosen.has(target);
+    label.append(input, ` ${displayTarget(target)}`);
+    lights.append(label);
+  }
+  l2('wake-music').checked = settings.music.enabled;
+  l2('wake-music-at').value = settings.music.at;
+  l2('wake-music-offset').value = String(settings.music.offsetMinutes);
+  l2('wake-music-volume').value =
+    settings.music.volume === null
+      ? ''
+      : String(Math.round(settings.music.volume * 100));
+  l2('wake-occupied').checked = settings.rules.requireOccupied;
+  l2('wake-grace').value = String(settings.rules.graceMinutes);
+  l2('wake-night').value = String(settings.night.fadeMinutes);
+}
+function readWakeForm() {
+  const data = wakeData();
+  if (!data || !wakeOriginal) return;
+  const number = (id) => Number(l2(id).value);
+  const checked = [...l2('wake-lights').querySelectorAll('input:checked')].map(
+    (input) => input.value,
+  );
+  const volume = l2('wake-music-volume').value.trim();
+  wakeDraft = {
+    schedule: {
+      enabled: l2('wake-schedule-enabled').checked,
+      days: WAKE_DAYS.map((_, index) =>
+        l2(`wake-day-${index}`).checked
+          ? l2(`wake-day-time-${index}`).value || ''
+          : null,
+      ),
+    },
+    mode: l2('wake-mode').value,
+    light: {
+      // The configured default stays implicit so it follows the evening scene.
+      targets:
+        wakeOriginal.light.targets === null &&
+        same([...checked].sort(), [...data.defaultTargets].sort())
+          ? null
+          : checked,
+      brightness: number('wake-brightness'),
+      colorTemperature: number('wake-temperature'),
+      sunriseMinutes: number('wake-sunrise'),
+      timing: l2('wake-timing').value,
+    },
+    music: {
+      enabled: l2('wake-music').checked,
+      at: l2('wake-music-at').value,
+      offsetMinutes: number('wake-music-offset'),
+      volume: volume === '' ? null : Number(volume) / 100,
+    },
+    rules: {
+      requireOccupied: l2('wake-occupied').checked,
+      graceMinutes: number('wake-grace'),
+    },
+    night: { fadeMinutes: number('wake-night') },
+  };
+  renderWake();
+}
+function wakeProblem(settings) {
+  const whole = (value, min, max) =>
+    Number.isInteger(value) && value >= min && value <= max;
+  if (settings.schedule.days.some((time) => time === ''))
+    return 'Ange en tid för varje vald dag.';
+  if (settings.light.targets && !settings.light.targets.length)
+    return 'Välj minst en lampa.';
+  if (!whole(settings.light.sunriseMinutes, 0, 60))
+    return 'Soluppgången ska vara 0–60 minuter.';
+  if (!whole(settings.light.brightness, 1, 100))
+    return 'Ljusstyrkan ska vara 1–100 %.';
+  if (!whole(settings.light.colorTemperature, 2000, 6500))
+    return 'Färgtemperaturen ska vara 2000–6500 K.';
+  if (!whole(settings.music.offsetMinutes, 0, 30))
+    return 'Musiken kan starta 0–30 minuter efter väcktiden.';
+  if (
+    settings.music.volume !== null &&
+    !(settings.music.volume >= 0.02 && settings.music.volume <= 1)
+  )
+    return 'Volymen ska vara 2–100 % eller tom.';
+  if (!whole(settings.rules.graceMinutes, 0, 30))
+    return 'Sen start kan vara 0–30 minuter.';
+  if (!whole(settings.night.fadeMinutes, 0, 60))
+    return 'Godnatt kan släcka på 0–60 minuter.';
+  return null;
+}
+function wakeSummary(settings) {
+  const days = settings.schedule.days
+    .map((time, index) =>
+      time ? `${WAKE_DAYS[index].slice(0, 3).toLowerCase()} ${time}` : '',
+    )
+    .filter(Boolean);
+  const schedule = settings.schedule.enabled
+    ? days.length
+      ? `Schema: ${days.join(', ')}.`
+      : 'Schemat är på men ingen dag är vald.'
+    : 'Schemat är avstängt; Godnatt kan fortfarande planera en morgon.';
+  const light =
+    settings.mode === 'button'
+      ? 'Vid väcktiden visas God morgon-knappen i en timme; inget tänds förrän du trycker.'
+      : settings.light.timing === 'reach'
+        ? `Ljuset börjar ${settings.light.sunriseMinutes} min före väcktiden och når ${settings.light.brightness} % (${settings.light.colorTemperature} K) vid väcktiden.`
+        : `Ljuset börjar vid väcktiden och når ${settings.light.brightness} % (${settings.light.colorTemperature} K) efter ${settings.light.sunriseMinutes} min.`;
+  const music = !settings.music.enabled
+    ? 'Ingen musik.'
+    : settings.music.at === 'sunrise'
+      ? 'Musiken startar när ljuset börjar.'
+      : `Musiken startar ${settings.music.offsetMinutes ? `${settings.music.offsetMinutes} min efter` : 'vid'} väcktiden${settings.music.volume === null ? '' : ` på ${Math.round(settings.music.volume * 100)} %`}.`;
+  return `${schedule} ${light} ${music}`;
+}
+function renderWake() {
+  const data = wakeData();
+  const available =
+    !!data && typeof overview?.routines?.generation === 'string';
+  l2('wake-form').hidden = !available;
+  l2('wake-skip').hidden = true;
+  l2('wake-skips').replaceChildren();
+  l2('wake-last').textContent = '';
+  if (!available) {
+    l2('wake-next').textContent =
+      'Väckning är inte tillgänglig på den här servern ännu.';
+    return;
+  }
+  const original = clone(data.settings);
+  delete original.skipDates;
+  const dirty = wakeDirty();
+  wakeOriginal = original;
+  if (!dirty) {
+    wakeDraft = clone(original);
+    if (!l2('wake-form').contains(document.activeElement)) fillWakeForm(data);
+  }
+  const plan = data.plan;
+  const upcoming = data.upcoming;
+  if (plan) {
+    const wakeAt = plan.wakeAt ?? plan.at;
+    l2('wake-next').textContent =
+      `Nästa väckning: ${capitalized(wakeDayFormat.format(wakeAt))} kl. ${plan.time}${
+        plan.mode === 'button'
+          ? ' · God morgon-knappen visas'
+          : wakeAt > plan.at
+            ? ` · ljuset börjar ${wakeClockFormat.format(plan.at)}`
+            : ' · ljuset börjar då'
+      }${plan.music ? ' · musik' : ''}${plan.source === 'once' ? ' · engångsval från Godnatt' : ''}.`;
+  } else if (upcoming) {
+    l2('wake-next').textContent =
+      `Nästa väckning: ${capitalized(wakeDayFormat.format(upcoming.wakeAt))} kl. ${upcoming.time}.`;
+  } else
+    l2('wake-next').textContent = data.settings.schedule.enabled
+      ? 'Ingen väckning de närmaste dagarna.'
+      : 'Ingen väckning planerad. Slå på schemat nedan eller välj Godnatt på Hubben.';
+  l2('wake-skip').hidden = !(plan || upcoming);
+  l2('wake-skip').disabled = overviewStale || l2Pending.has('wake-action');
+  for (const date of data.settings.skipDates) {
+    const item = node('li', '', `Hoppar över ${wakeDateLabel(date)}`);
+    const undo = l2Button(
+      'Ångra',
+      () => void wakeAction('unskip', date),
+      overviewStale || l2Pending.has('wake-action'),
+    );
+    undo.setAttribute('aria-label', `Väck ändå ${wakeDateLabel(date)}`);
+    item.append(' ', undo);
+    l2('wake-skips').append(item);
+  }
+  const last = data.lastWake;
+  if (last)
+    l2('wake-last').textContent =
+      `Senaste väckning ${routineDateFormat.format(last.startedAt)}: ${
+        {
+          running: 'pågår',
+          completed: 'klar',
+          cancelled: 'stoppad',
+          failed: 'misslyckades',
+        }[last.status] ?? last.status
+      }${last.reason ? ` – ${WAKE_REASONS[last.reason] ?? last.reason}` : ''}${
+        last.warnings.length
+          ? ` (${last.warnings.length} ${last.warnings.length === 1 ? 'varning' : 'varningar'})`
+          : ''
+      }.`;
+  const problem = wakeProblem(wakeDraft);
+  l2('wake-summary').textContent = problem ?? wakeSummary(wakeDraft);
+  l2('wake-summary').classList.toggle('wake-problem', !!problem);
+  l2('wake-music-fields').hidden = !wakeDraft.music.enabled;
+  l2('wake-music-offset').disabled = wakeDraft.music.at !== 'wake';
+  const busy = l2Pending.has('wake');
+  l2('wake-fields').disabled = busy;
+  l2('wake-save').disabled = overviewStale || busy || !wakeDirty() || !!problem;
+  l2('wake-reset').disabled = busy || !wakeDirty();
+  if (busy) l2('wake-save').setAttribute('aria-busy', 'true');
+  else l2('wake-save').removeAttribute('aria-busy');
+}
+async function wakeAction(action, date) {
+  await l2Operation('wake-action', 'wake-form-status', async () => {
+    await l2Mutation(
+      'routines/bedtime',
+      {
+        action,
+        ...(date ? { date } : {}),
+        expectedGeneration: overview.routines.generation,
+        requestId: crypto.randomUUID(),
+      },
+      'routines',
+    );
+    render();
+    l2('wake-form-status').textContent =
+      action === 'skip'
+        ? 'Hoppar över nästa väckning.'
+        : 'Väckningen är tillbaka.';
+  });
+}
+async function saveWake(event) {
+  event.preventDefault();
+  readWakeForm();
+  const problem = wakeProblem(wakeDraft);
+  if (problem) {
+    l2('wake-form-status').textContent = problem;
+    return;
+  }
+  await l2Operation('wake', 'wake-form-status', async () => {
+    await l2Mutation(
+      'routines/bedtime',
+      {
+        action: 'settings',
+        settings: wakeDraft,
+        expectedGeneration: overview.routines.generation,
+        requestId: crypto.randomUUID(),
+      },
+      'routines',
+    );
+    wakeDraft = null;
+    render();
+    l2('wake-form-status').textContent = 'Sparat. Gäller på Hubbarna och här.';
+  });
+}
+function initializeWake() {
+  l2('wake-form').addEventListener('input', readWakeForm);
+  l2('wake-form').addEventListener('change', readWakeForm);
+  l2('wake-form').addEventListener('submit', saveWake);
+  l2('wake-reset').addEventListener('click', () => {
+    wakeDraft = null;
+    l2('wake-form-status').textContent = '';
+    renderWake();
+    const data = wakeData();
+    if (data) fillWakeForm(data);
+  });
+  l2('wake-skip').addEventListener('click', () => void wakeAction('skip'));
+}
 function renderRoutines() {
   const data = overview.routines;
   const available =
@@ -5195,6 +5528,7 @@ function renderLugn2() {
   l2('system-snapshot').textContent =
     `Tillståndsrevision ${overview.state.revision}. ${overviewStale ? 'Inaktuellt tillstånd.' : 'Senaste mottagna serverstatus.'}`;
   renderRoutines();
+  renderWake();
   renderIntelligence();
   updateLugn2Controls();
 }

@@ -1185,7 +1185,10 @@ function openBedtime(action = 'start', trigger) {
   refs.bedtimeAuto.checked = !plan || plan.mode === 'auto';
   refs.bedtimeButton.checked = plan?.mode === 'button';
   refs.bedtimeNone.checked = false;
-  refs.bedtimeMusic.checked = plan?.music === true;
+  refs.bedtimeMusic.checked =
+    plan?.music ??
+    (bedtime.settings?.music?.enabled === true &&
+      bedtime.musicAvailable === true);
   refs.bedtimeError.hidden = true;
   refs.bedtimeDialog.hidden = false;
   root.inert = true;
@@ -1229,6 +1232,31 @@ function bedtimeFormValue() {
       bedtimeData(latestPayload)?.musicAvailable === true &&
       refs.bedtimeMusic.checked,
   };
+}
+
+/** Describes the next morning with the saved wake settings (Väckning). */
+function bedtimeLightSummary(settings, wakeTime) {
+  const light = settings?.light;
+  const minutes = light?.sunriseMinutes ?? 20;
+  const brightness = light?.brightness ?? 40;
+  return light?.timing === 'reach' && minutes > 0
+    ? `Nästa morgon börjar ljuset ${minutes} minuter före ${wakeTime} och når ${brightness} % kl. ${wakeTime}.`
+    : `Nästa morgon kl. ${wakeTime} börjar ljuset öka mjukt${minutes ? ` i ${minutes} minuter` : ''} till ${brightness} %.`;
+}
+
+function bedtimeMusicSummary(settings) {
+  const music = settings?.music;
+  const when =
+    !music || music.at === 'sunrise'
+      ? ' när ljuset börjar'
+      : music.offsetMinutes
+        ? ` ${music.offsetMinutes} minuter efter väcktiden`
+        : ' vid väcktiden';
+  return ` Musik från vald källa${when}, ${
+    typeof music?.volume === 'number'
+      ? `på ${Math.round(music.volume * 100)} %.`
+      : 'med oförändrad volym.'
+  }`;
 }
 
 function syncBedtimeForm() {
@@ -1288,7 +1316,7 @@ function syncBedtimeForm() {
           : !valid
             ? 'Välj en giltig väcktid.'
             : mode === 'auto'
-              ? `Nästa morgon kl. ${wakeTime} börjar ljuset öka mjukt i 20 minuter.${music ? ' Musik från vald källa, med oförändrad volym.' : ' Ingen musik.'}`
+              ? `${bedtimeLightSummary(bedtime?.settings, wakeTime)}${music ? bedtimeMusicSummary(bedtime?.settings) : ' Ingen musik.'}`
               : `Nästa morgon kl. ${wakeTime} visas God morgon i en timme. Ljuset väntar på ditt tryck.${music ? ' Musik startas först när du trycker.' : ' Ingen musik.'}`,
   );
 }
