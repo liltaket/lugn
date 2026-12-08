@@ -266,7 +266,10 @@ streams first (it waits for nothing else) and the light change follows once it
 is on its way, at most 20 ms later. A light change's engine work is
 synchronous and would otherwise hold the Hubs' bytes back (measured on a
 desktop: 0.2 ms from datagram to the Hub sockets instead of 1.8 ms, more on
-the Pi).
+the Pi). A turn's changes are `immediate` (reason `Wireless dial turn`): no
+fade on lamp15, LB100 and WLED, Govee's immediate path, and Home Assistant's
+shortest transition (0.1 s), so no lamp fades behind the knob. Scenes the dial
+selects keep their usual fades.
 
 Lamps take a new value at that rate without a backlog: the lamp15 bar, the
 LB100, WLED strips and Govee lights through Lugn's Govee companion each send

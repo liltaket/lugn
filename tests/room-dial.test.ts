@@ -585,6 +585,44 @@ describe('room dial through the real capability layer', () => {
     engine.dispose();
   });
 
+  it('sends a turn without a fade and a scene with its usual one', async () => {
+    const { clock, adapter, engine, capabilities } = engineSetup([
+      'lighting.ceiling',
+      'lighting.desk',
+    ]);
+    const service = new RoomDialService({
+      clock,
+      config: {
+        brightnessStep: 5,
+        sceneDetentsPerStep: 2,
+        pressScene: 'scene.dynamic',
+        longPressScene: 'scene.dynamic',
+      },
+      capabilities,
+      lighting: () => engine.state.lighting,
+      scenes: () => Array.from(engine.scenes.values()),
+    });
+    await engine.activateScene('scene.dynamic', { type: 'user', id: 'test' });
+    await flushAll(clock);
+    const before = adapter.dispatched.length;
+    service.handle({ gesture: 'right' });
+    await service.idle();
+    await flushAll(clock);
+    const turn = adapter.dispatched.slice(before);
+    expect(turn.map((command) => command.target)).toEqual(['lighting.desk']);
+    expect(turn.every((command) => command.immediate === true)).toBe(true);
+
+    const afterTurn = adapter.dispatched.length;
+    service.handle({ gesture: 'press' });
+    await service.idle();
+    await flushAll(clock);
+    const scene = adapter.dispatched.slice(afterTurn);
+    expect(scene.length).toBeGreaterThan(0);
+    expect(scene.some((command) => command.immediate === true)).toBe(false);
+    service.dispose();
+    engine.dispose();
+  });
+
   it('commits a turn over seven lights in one publication instead of fourteen', async () => {
     const lights = Array.from(
       { length: 8 },

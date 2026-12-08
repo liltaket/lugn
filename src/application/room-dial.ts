@@ -1,3 +1,4 @@
+import { dialTurnReason } from '../core/command-reasons.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import type { Lamp15DialGesture } from '../core/lamp15.js';
 import type { RoomState } from '../core/schemas.js';
@@ -114,6 +115,11 @@ const HUB_SCENE_ORDER = [
 const invocation: CapabilityInvocation = {
   actor: { type: 'physical_remote', id: 'lamp15-dial' },
   source: 'lugn.dial',
+};
+/** A turn's brightness changes go out without a fade (`dialTurnReason`). */
+const turnInvocation: CapabilityInvocation = {
+  ...invocation,
+  reason: dialTurnReason,
 };
 
 /**
@@ -382,7 +388,7 @@ export class RoomDialService {
     // a slow lamp must not hold the next click back, and a failure shows on
     // that lamp and in the command ledger.
     void this.options.capabilities
-      .invoke('lighting.setMany', { changes }, invocation)
+      .invoke('lighting.setMany', { changes }, turnInvocation)
       .catch((error: unknown) =>
         this.log(
           `lamp15 dial: brightness failed: ${error instanceof Error ? error.message : String(error)}`,

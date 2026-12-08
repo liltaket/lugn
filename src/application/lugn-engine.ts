@@ -1,3 +1,4 @@
+import { dialTurnReason } from '../core/command-reasons.js';
 import { randomUUID } from 'node:crypto';
 import { type MusicVolumeSettings } from '../core/music-volume-settings.js';
 import {
@@ -4716,8 +4717,11 @@ export class LugnEngine {
           id: command.id,
           target,
           values,
-          // A preview is only useful if it is there before the person is.
-          ...(reason === prelightCommandReason ? { immediate: true } : {}),
+          // A preview is only useful if it is there before the person is, and
+          // a dial turn only feels direct if no lamp fades behind the knob.
+          ...(reason === prelightCommandReason || reason === dialTurnReason
+            ? { immediate: true }
+            : {}),
           // Existing adapters retain their command shape; only the Govee composite consumes guards.
           ...(this.adapter.goveeCapabilities ? { isCurrent } : {}),
           ...(staticControlId && staticColor
