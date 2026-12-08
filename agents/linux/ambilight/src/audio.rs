@@ -225,7 +225,9 @@ impl Analyser {
             in_hop: 0,
             loud_db: -120.0,
             full_peak_db: -90.0,
-            quiet_s: 0.0,
+            // Silent until something is heard: a stream opening on a quiet
+            // output must not start a lamp's beat for half a second.
+            quiet_s: SILENT_HOLD_S,
             hops: 0,
         }
     }
@@ -410,9 +412,17 @@ mod tests {
     }
 
     #[test]
-    fn silence_is_flagged_after_half_a_second() {
-        let f = run(&vec![0.0; (RATE * 1.0) as usize]);
-        assert!(!f[10].silent);
+    fn silence_is_flagged_from_the_start_and_half_a_second_after_sound() {
+        // A stream that opens quiet is silent at once.
+        let f = run(&vec![0.0; (RATE * 0.2) as usize]);
+        assert!(f.iter().all(|x| x.silent));
+        // Sound ends silence at once; it returns half a second after the sound.
+        let mut s = sine(80.0, 0.3, 0.5);
+        s.extend(vec![0.0; (RATE * 1.0) as usize]);
+        let f = run(&s);
+        let hop_s = HOP as f32 / RATE;
+        assert!(!f[(0.1 / hop_s) as usize].silent);
+        assert!(!f[(0.8 / hop_s) as usize].silent);
         assert!(f.last().unwrap().silent);
     }
 
