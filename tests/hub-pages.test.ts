@@ -927,6 +927,7 @@ describe('Hub page markup', () => {
       'foto',
       'kameror',
       'clock',
+      'vackning',
       'info',
       'installningar',
     ]);

@@ -43,6 +43,7 @@ export const HUB_PAGE_IDS = [
   'foto',
   'kameror',
   'clock',
+  'vackning',
   'dator',
   'info',
   'installningar',

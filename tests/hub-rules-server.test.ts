@@ -118,6 +118,8 @@ describe('Hub rules in the display payload', () => {
       ['computer-page.css', 'text/css; charset=utf-8'],
       ['settings-page.js', 'text/javascript; charset=utf-8'],
       ['settings-page.css', 'text/css; charset=utf-8'],
+      ['wake-page.js', 'text/javascript; charset=utf-8'],
+      ['wake-page.css', 'text/css; charset=utf-8'],
     ] as const) {
       const response = await fetch(`${t.origin}/k/${bedToken}/${file}`);
       expect(response.status).toBe(200);

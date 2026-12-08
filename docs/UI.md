@@ -8,7 +8,7 @@ The sections to open instead of the whole file:
 - [Operational control panel](#operational-control-panel) — the web panel (`web/`): what it shows, operator actions, Clerk sign-in and sessions
 - [Current Hub dashboard](#current-hub-dashboard) — Hem layout: clock, climate, lighting tiles, music controls
 - [Hub responsiveness rules](#hub-responsiveness-rules) — rendering rules that keep clicks and the pointer bridge fast on the Hub
-- [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Info
+- [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Väckning, Info
 - [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
 - [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
 - [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
@@ -376,7 +376,7 @@ screen, browser, and an opt-in swipe probe). Tapping the cover on Hem opens
 Musik; the controls on and around it keep their own actions. Musik has no
 permanent dock: its scenes are in the navbar (below), and while that is open
 the content lifts and the cover shrinks to make room (transform only). **Foto** (right after
-Musik; the order is Hem, Musik, Foto, Kameror, Klocka, Info, Inställningar) is a picture frame over a public iCloud shared album (see
+Musik; the order is Hem, Musik, Foto, Kameror, Klocka, Väckning, Info, Inställningar) is a picture frame over a public iCloud shared album (see
 CONFIGURATION.md): one to three pictures at a time in changing layouts (a
 landscape full screen, two portraits, a portrait with a landscape, three
 portraits, a landscape with two portraits, three landscapes, two panoramas; a
@@ -539,6 +539,10 @@ The pager follows the responsiveness rules above:
   processor, graphics, memory and swap, the busiest programs, the network and
   the disk, from the [statistics publisher](../agents/linux/stats/README.md).
   Without a fresh sample it says so and shows no numbers.
+- **Väckning** (`wake-page.js`), on both Hubs, shows the next wake with
+  Hoppa över/Ångra and edits the weekly alarm, sunrise length, brightness,
+  colour temperature, music timing and light-or-button mode. A change saves
+  shortly after the last tap; see [Godnatt and the next morning](BEDTIME.md).
 - **Inställningar** (`settings-page.js`), the last page, changes the few
   settings the server lists in `payload.settings`; see
   [Hub rules](HUB-RULES.md#dimming-the-air-reminder-and-the-settings-page).
@@ -554,7 +558,7 @@ controls never move or end up under one.
 ### The presence chip
 
 A small capsule in the top left corner of every page but Hem (which has its
-own, in the clock), Info and Inställningar (`presence-chip.js`,
+own, in the clock), Info, Väckning and Inställningar (`presence-chip.js`,
 `presence-chip.css`). It
 exists only where a presence sensor is configured (`presenceControl`). The quiet
 count is drawn only while the navbar is open, so a photo or the clock is never

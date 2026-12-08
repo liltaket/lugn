@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SemanticLightingIdSchema, SemanticMusicIdSchema } from './schemas.js';
+import { WakeSettingsSchema, type WakeSettings } from './wake.js';
 
 export class RoutineError extends Error {
   constructor(
@@ -109,10 +110,17 @@ export const RoutineDefinitionSchema = z
             time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
             mode: z.enum(['auto', 'button']),
             music: z.boolean(),
+            /** The wake time as an instant; `at` is earlier when light reaches full at it. */
+            wakeAt: z.number().int().positive().optional(),
+            /** `once` comes from Godnatt; `schedule` from the recurring alarm. */
+            source: z.enum(['once', 'schedule']).optional(),
+            // Last: consumption appends it, and comparisons use serialized order.
             consumedAt: z.number().int().nonnegative().optional(),
           })
           .strict()
           .nullable(),
+        /** Scheduled presence gate while running: `home` only cancels when away. */
+        gate: z.enum(['occupied', 'home']).optional(),
       })
       .strict()
       .optional(),
@@ -142,6 +150,7 @@ export const RoutineDocumentSchema = z
       )
       .max(1024)
       .optional(),
+    wake: WakeSettingsSchema.optional(),
     definitions: z
       .array(RoutineDefinitionSchema)
       .max(MAX_ROUTINES)
@@ -169,6 +178,21 @@ export type BedtimeProjection = {
   plan: NonNullable<NonNullable<RoutineDefinition['bedtime']>['plan']> | null;
   ready: { until: number; music: boolean } | null;
   skippedTargets: string[];
+  /** Effective wake settings, saved or default. */
+  settings: WakeSettings;
+  /** Configured evening lights, used when settings name no targets. */
+  defaultTargets: string[];
+  /** Lighting targets a wake may use. */
+  lightChoices: string[];
+  /** The next scheduled alarm after the current plan, when the schedule is on. */
+  upcoming: { at: number; wakeAt: number; time: string; date: string } | null;
+  /** Outcome of the latest morning run in this process. */
+  lastWake: {
+    startedAt: number;
+    status: RoutineRun['status'];
+    reason: string | null;
+    warnings: string[];
+  } | null;
 };
 export type RoutineSnapshot = RoutineDocument & {
   runs: RoutineRun[];

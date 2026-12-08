@@ -1479,7 +1479,7 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       '07:30 börjar ljuset',
     );
     expect(ui.get('#bedtime-summary').textContent).toContain(
-      '20 minuter. Ingen musik.',
+      '20 minuter till 40 %. Ingen musik.',
     );
     ui.get('#bedtime-cancel').click();
     expect(ui.get('#bedtime-dialog').hidden).toBe(true);

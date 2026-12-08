@@ -18,6 +18,7 @@ import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js'
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import { FakeClock } from '../src/core/clock.js';
 import { defaultMusicVolumeSettings } from '../src/core/music-volume-settings.js';
+import { defaultWakeSettings, type WakeSettings } from '../src/core/wake.js';
 import {
   createRoutineTemplates,
   tomorrowStockholm,
@@ -35,9 +36,17 @@ afterEach(async () => {
 async function flush() {
   for (let i = 0; i < 50; i++) await Promise.resolve();
 }
+/** The original one-off behavior: the light starts at the chosen time, no late start. */
+const legacyWake: WakeSettings = {
+  ...defaultWakeSettings,
+  light: { ...defaultWakeSettings.light, timing: 'start' },
+  music: { ...defaultWakeSettings.music, at: 'sunrise' },
+  rules: { requireOccupied: true, graceMinutes: 0 },
+};
 async function fixture(
   start = '2026-10-19T23:59:00+02:00',
   options: EngineOptions = {},
+  defaults: WakeSettings = legacyWake,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'bedtime-'));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
@@ -117,6 +126,7 @@ async function fixture(
       .filter(([, v]) => v.power !== false)
       .map(([id]) => id),
     musicTarget: 'music.room',
+    defaults,
   };
   let store = new RoutineStore(
     path,
@@ -1503,4 +1513,299 @@ it('remembers only a few dismissed morning plans', () => {
   expect([...dismissed]).toEqual(
     Array.from({ length: 16 }, (_, index) => index + 25),
   );
+});
+
+describe('recurring wake settings', () => {
+  const base = { ...defaultWakeSettings } as Partial<WakeSettings>;
+  delete base.skipDates;
+  const days = (entries: Partial<Record<number, string>>): (string | null)[] =>
+    Array.from({ length: 7 }, (_, index) => entries[index] ?? null);
+  // 2026-10-19 is a Monday; index 1 is Tuesday.
+  const weekly = (
+    patch: Partial<typeof base> = {},
+    entries: Partial<Record<number, string>> = { 1: '07:00', 2: '07:00' },
+  ) => ({
+    ...base,
+    schedule: { enabled: true, days: days(entries) },
+    ...patch,
+  });
+  const at = (iso: string) => Date.parse(iso);
+  const early = '2026-10-20T06:30:00+02:00';
+  const morning = (s: RoutineSnapshot) =>
+    s.definitions.find((d) => d.id === BEDTIME_MORNING_ID)!;
+
+  it('arms the next alarm so the light is full at the wake time', async () => {
+    const f = await fixture(undefined, {}, defaultWakeSettings);
+    const result = await f.request({ action: 'settings', settings: weekly() });
+    expect(result.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T06:40:00+02:00'),
+      wakeAt: at('2026-10-20T07:00:00+02:00'),
+      time: '07:00',
+      mode: 'auto',
+      music: false,
+      source: 'schedule',
+    });
+    expect(result.bedtime!.upcoming).toMatchObject({
+      date: '2026-10-21',
+      time: '07:00',
+    });
+    expect(morning(result).steps).toEqual([
+      { type: 'condition', condition: 'home' },
+      { type: 'condition', condition: 'occupied' },
+      {
+        type: 'light',
+        targets: ['lighting.accent', 'lighting.second'],
+        brightness: 40,
+        durationMs: 1_200_000,
+        colorTemperature: 3000,
+      },
+    ]);
+    expect(f.lighting.dispatched).toEqual([]);
+  });
+
+  it('runs a scheduled morning and arms the next only after it completes', async () => {
+    const f = await fixture(early, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:41:00+02:00') - f.clock.now(), 60_000);
+    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      routineId: BEDTIME_MORNING_ID,
+      status: 'running',
+    });
+    // The consumed occurrence keeps its definition while the light rises.
+    expect(
+      morning(f.service.snapshot()).bedtime!.plan!.consumedAt,
+    ).toBeDefined();
+    await f.advance(20 * 60_000, 5_000);
+    expect(f.service.snapshot().runs.at(-1)!.status).toBe('completed');
+    expect(
+      f.engine.state.lighting.devices['lighting.accent']!.observed,
+    ).toMatchObject({ power: true, brightness: 40 });
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+      source: 'schedule',
+    });
+    expect(f.service.snapshot().bedtime!.lastWake).toMatchObject({
+      status: 'completed',
+    });
+  });
+
+  it('skips and restores a scheduled morning from any client', async () => {
+    const f = await fixture(undefined, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    const skipped = await f.request({ action: 'skip' });
+    expect(skipped.wake!.skipDates).toEqual(['2026-10-20']);
+    expect(skipped.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+    const restored = await f.request({ action: 'unskip', date: '2026-10-20' });
+    expect(restored.wake!.skipDates).toEqual([]);
+    expect(restored.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-20T07:00:00+02:00'),
+    });
+    // Clearing the plan badge skips that morning instead of re-arming it.
+    const cleared = await f.request({ action: 'clear' });
+    expect(cleared.wake!.skipDates).toEqual(['2026-10-20']);
+    expect(cleared.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('a Godnatt one-off replaces that morning and the schedule resumes after it', async () => {
+    const f = await fixture(
+      '2026-10-20T05:00:00+02:00',
+      {},
+      defaultWakeSettings,
+    );
+    await f.request({ action: 'settings', settings: weekly() });
+    const once = await f.request({
+      action: 'plan',
+      wakeTime: '06:00',
+      mode: 'auto',
+    });
+    expect(once.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T05:40:00+02:00'),
+      wakeAt: at('2026-10-20T06:00:00+02:00'),
+      source: 'once',
+    });
+    expect(once.wake!.skipDates).toEqual(['2026-10-20']);
+    await f.advance(at('2026-10-20T05:41:00+02:00') - f.clock.now(), 60_000);
+    expect(f.service.snapshot().runs).toHaveLength(1);
+    await f.advance(25 * 60_000, 5_000);
+    expect(f.service.snapshot().runs).toHaveLength(1);
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+      source: 'schedule',
+    });
+    // Godnatt without a morning skips the scheduled alarm too.
+    const none = await f.request({
+      action: 'start',
+      wakeTime: '07:00',
+      mode: 'none',
+    });
+    expect(none.wake!.skipDates).toContain('2026-10-21');
+    expect(none.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-27T07:00:00+01:00'),
+    });
+  });
+
+  it('still starts a morning missed by a restart inside the grace window, once', async () => {
+    const f = await fixture(early, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.service.dispose();
+    f.rawAdvance(4 * 60_000);
+    await f.restart();
+    await f.advance(2_000);
+    expect(f.service.snapshot().runs).toEqual([
+      expect.objectContaining({ status: 'running' }),
+    ]);
+    await f.restart();
+    await f.advance(30_000);
+    expect(
+      f.service
+        .snapshot()
+        .runs.filter((r) => r.routineId === BEDTIME_MORNING_ID),
+    ).toEqual([]);
+    // Consumed before the restart; the scheduler has moved on to tomorrow.
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('skips a morning missed by more than the grace window', async () => {
+    const f = await fixture(early, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.service.dispose();
+    f.rawAdvance(12 * 60_000);
+    await f.restart();
+    await f.advance(5_000);
+    expect(f.service.snapshot().runs).toEqual([]);
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('a forward clock step across the start still wakes within grace', async () => {
+    const f = await fixture(early, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.jump(3 * 60_000);
+    await f.advance(2_000);
+    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      routineId: BEDTIME_MORNING_ID,
+      status: 'running',
+    });
+  });
+
+  it('places music at the wake time, after a delay or inside the sunrise', async () => {
+    const f = await fixture(undefined, {}, defaultWakeSettings);
+    const music = { enabled: true, at: 'wake', offsetMinutes: 5, volume: 0.2 };
+    const later = await f.request({
+      action: 'settings',
+      settings: weekly({ music } as Partial<typeof base>),
+    });
+    expect(morning(later).steps.slice(2)).toEqual([
+      expect.objectContaining({ type: 'light', durationMs: 1_200_000 }),
+      { type: 'delay', durationMs: 300_000 },
+      { type: 'volume', target: 'music.room', volume: 0.2, durationMs: 0 },
+      { type: 'playback', target: 'music.room', state: 'playing' },
+    ]);
+    const inside = await f.request({
+      action: 'settings',
+      settings: weekly({
+        light: { ...base.light, timing: 'start' },
+        music: { ...music, offsetMinutes: 10, volume: null },
+      } as Partial<typeof base>),
+    });
+    expect(inside.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T07:00:00+02:00'),
+      music: true,
+    });
+    expect(morning(inside).steps.slice(2)).toEqual([
+      expect.objectContaining({
+        type: 'light',
+        brightness: 20,
+        durationMs: 600_000,
+      }),
+      { type: 'playback', target: 'music.room', state: 'playing' },
+      expect.objectContaining({
+        type: 'light',
+        brightness: 40,
+        durationMs: 600_000,
+      }),
+    ]);
+  });
+
+  it('an uncertain room does not stop a running wake, a confirmed empty one does', async () => {
+    const f = await fixture(early, {}, defaultWakeSettings);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:41:00+02:00') - f.clock.now(), 60_000);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'unknown',
+    });
+    await f.advance(60_000);
+    expect(f.service.snapshot().runs.at(-1)!.status).toBe('running');
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+    });
+    await f.advance(2_000);
+    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      status: 'cancelled',
+      reason: 'Scheduled context unavailable',
+    });
+  });
+
+  it('a slow light command makes the wake skip ahead instead of failing', async () => {
+    const f = await fixture(
+      '2026-10-19T12:00:00+02:00',
+      {},
+      defaultWakeSettings,
+    );
+    await f.request({
+      action: 'settings',
+      settings: { ...base, light: { ...base.light, sunriseMinutes: 1 } },
+    });
+    const invoke = f.capabilities.invoke.bind(f.capabilities);
+    let slowed = false;
+    vi.spyOn(f.capabilities, 'invoke').mockImplementation(
+      (name, input, provenance, guard) => {
+        if (name !== 'lighting.set' || slowed)
+          return invoke(name, input, provenance, guard);
+        slowed = true;
+        return new Promise((resolve) =>
+          f.clock.setTimeout(
+            () => resolve(invoke(name, input, provenance, guard)),
+            10_000,
+          ),
+        );
+      },
+    );
+    await f.request({ action: 'morning' });
+    await f.advance(90_000, 500);
+    expect(f.service.snapshot().runs.at(-1)!.status).toBe('completed');
+    expect(
+      f.engine.state.lighting.devices['lighting.accent']!.observed,
+    ).toMatchObject({ power: true, brightness: 40 });
+  });
+
+  it('rejects unknown light targets and stays off until a schedule is chosen', async () => {
+    const f = await fixture(undefined, {}, defaultWakeSettings);
+    await expect(
+      f.request({
+        action: 'settings',
+        settings: {
+          ...base,
+          light: { ...base.light, targets: ['lighting.nowhere'] },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'bedtime_target_unknown' });
+    const saved = await f.request({ action: 'settings', settings: base });
+    expect(saved.bedtime!.plan).toBeNull();
+    expect(saved.bedtime!.upcoming).toBeNull();
+    await f.advance(60_000);
+    expect(f.service.snapshot().runs).toEqual([]);
+  });
 });

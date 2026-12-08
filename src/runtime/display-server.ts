@@ -305,6 +305,8 @@ function displayResourceCategory(
     case '/computer-page.js':
     case '/settings-page.css':
     case '/settings-page.js':
+    case '/wake-page.css':
+    case '/wake-page.js':
     case '/cameras-page.css':
     case '/cameras-page.js':
     case '/hub-probe.js':
@@ -2164,6 +2166,8 @@ type UiAssetName =
   | 'computer-page.js'
   | 'settings-page.css'
   | 'settings-page.js'
+  | 'wake-page.css'
+  | 'wake-page.js'
   | 'cameras-page.css'
   | 'cameras-page.js'
   | 'hub-probe.js';
@@ -2218,6 +2222,14 @@ const PAGE_ASSETS: ReadonlyMap<
   [
     '/settings-page.js',
     { file: 'settings-page.js', type: 'text/javascript; charset=utf-8' },
+  ],
+  [
+    '/wake-page.css',
+    { file: 'wake-page.css', type: 'text/css; charset=utf-8' },
+  ],
+  [
+    '/wake-page.js',
+    { file: 'wake-page.js', type: 'text/javascript; charset=utf-8' },
   ],
   [
     '/cameras-page.css',
