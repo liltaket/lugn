@@ -13,7 +13,7 @@ The sections to open instead of the whole file:
 - [Manual adjustment after scene application](#manual-adjustment-after-scene-application), [Where manual control can come from](#where-manual-control-can-come-from) — how overrides are recognized and kept
 - [Leaving the room](#leaving-the-room) — what happens on confirmed empty
 - [Fast path](#fast-path) and [Prelight](#prelight) — latency-critical code path and prelight
-- [Measurement](#measurement) — timing instrumentation
+- [Measurement](#measurement) — timing instrumentation, and [what each lamp's report time contains](#lamp-response-paths)
 - [Explicit RGB and return to white](#explicit-rgb-and-return-to-white) — `rgb` versus `colorTemperature`
 - [Outward-facing window light](#outward-facing-window-light) — `windowLighting`: dusk, quiet hours, Christmas season
 - [Govee app effects](#govee-app-effects) — handoff to the [Govee effects companion](GOVEE-EFFECTS.md)
@@ -144,7 +144,9 @@ brightness zero disable master power without erasing white or CCT settings.
 No Home Assistant credentials are sent to WLED.
 
 WLED state is read on HA light events and every 30 seconds while the adapter
-has subscribers. Observed brightness includes master, segment and white-channel
+has subscribers. A write reads the state first, unless the strip returned it
+(a write's answer or such a read) within the last 2 s; a write that does not
+answer clears it. The steps of a dial turn therefore cost one request each. Observed brightness includes master, segment and white-channel
 levels. A zero white/segment level while powered ON is treated as a channel
 fault (unavailable), preserving the desired scene for normal bounded recovery
 rather than installing a manual zero-brightness override. Deliberate master
@@ -629,11 +631,24 @@ Prelight batches state-stream publication during its synchronous kickoff, so
 every selected scene light starts its adapter request before history validation
 and dashboard notification. Ledger updates, feedback attribution and policy
 checks remain synchronous. The batch is flushed before waiting for any adapter;
-later observations and user actions publish normally.
+later user actions publish normally, and lamp reports as described below.
 
 The engine validates its initial full state once. Each published update then
 validates its changed domains with the same domain schemas, without rechecking
-unrelated room history. Published data is still cloned to isolate stream history
+unrelated room history.
+
+Lamp reports publish at most about once per 100 ms
+(`reportPublicationIntervalMs` in the runtime): a report publishes at once when
+nothing was published for 100 ms, otherwise at the end of that interval,
+together with every report that arrived meanwhile. Any other publication that
+comes first carries them. The engine acts on each report when it arrives
+(confirmation, overrides, retries); only the state stream and its subscribers
+wait. A lighting publication clones and validates the lighting domain, the
+command ledger and diagnostics (about 190 kB of state live) and wakes every
+subscriber. On the Raspberry Pi 3 that cost more than a lamp's round trip: a
+dial turn sent eight changes every 80 ms and got eight reports back, each
+publishing on its own, and the event loop fell 100–500 ms behind, which
+delayed the next sends for every lamp as well as the reports. Published data is still cloned to isolate stream history
 and subscribers from later mutations.
 
 ## Prelight
@@ -663,6 +678,33 @@ paths still publish each command before its transport, which lets a newer
 intent veto it. `npm run bench:lighting` replays seeded workloads through the
 real engine and adapters against simulated MQTT and Home Assistant; see
 [the latency report](optimization/lighting-latency-report.md).
+
+### Lamp response paths
+
+Per lamp, the time from a change being sent to the lamp's matching report (measured live on the Raspberry Pi 3, December 2026):
+
+| Lamp                                      | Path                                                     | The report is                                                                          |
+| ----------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `yeelight_monitor_front`/`_back` (lamp15) | Lugn UDP to the native firmware                          | the lamp's reply to the command: about 11 ms of network and firmware, the rest is Lugn |
+| `cleverio_bar` (LB100)                    | Lugn UDP to the native firmware                          | the reply to the command, about 6 ms of network and firmware                           |
+| `wled_cct`                                | Lugn HTTP to WLED (`homeAssistant.wledCct`)              | WLED's answer to the write, 12–25 ms per request                                       |
+| `govee_table`, `govee_strip_2`            | HA `govee_light_local` (LAN UDP from HA)                 | HA's state after the lamp's own status reply; the lamp takes about 300 ms to show it   |
+| `govee_ceiling` (H60A6), `desk` (H600D)   | HA Matter; Govee companion for effects and vendor colour | HA's Matter report; HA answers the call after the Matter command, about 150–180 ms     |
+
+A report is not the moment the light changes. Lamp15, the LB100 and WLED
+apply a command when it arrives, so their report time is close to it. A
+Govee LAN lamp changes when HA's UDP command arrives, about 20 ms after Lugn
+sends it, well before its report.
+
+Every Govee target with companion capabilities goes through one queue per lamp
+(`GoveePresetLightingAdapter`): drain the companion (about 3 ms), the HA call,
+then any vendor write. A queued step that a newer one replaced is skipped. The
+ceiling and the H600D also took a cloud colour write after every command,
+which held the queue for hundreds of milliseconds; it is now sent only when
+the colour changes ([GOVEE-PRESETS](GOVEE-PRESETS.md#h600d-static-color-after-an-app-effect)).
+Going around HA to the Govee LAN API would save about 20 ms per command
+([earlier comparison](GOVEE-PERFORMANCE.md#comparable-static-command-benchmark))
+and is not used.
 
 After `npm run build`, `node scripts/benchmark-prelight.mjs` measures the first
 and last request starts for seven scene lights with populated runtime history.
