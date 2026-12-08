@@ -48,7 +48,11 @@ import {
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
 import { AmbilightRequest } from '../application/lamp15-ambilight.js';
 import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
-import { RoomDialService } from '../application/room-dial.js';
+import {
+  RoomDialService,
+  dialExcludedTargets,
+  type DialView,
+} from '../application/room-dial.js';
 import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
 import { createLb100Transport } from './lb100-transport.js';
@@ -841,6 +845,10 @@ export async function startRuntime(
         })
       : undefined;
   // The bar's wireless dial drives the whole room (firmware 1.2.0).
+  // The Hubs show it (the display server is made further down).
+  const dialDisplay: { show?: (view: DialView) => void } = {};
+  const dialWindowTarget = config.windowLighting?.target;
+  const dialRearTarget = config.lamp15?.rear.target;
   const roomDial =
     config.lamp15?.dial.enabled && lamp15
       ? new RoomDialService({
@@ -849,10 +857,14 @@ export async function startRuntime(
           capabilities,
           lighting: () => engine.state.lighting,
           scenes: () => Array.from(engine.scenes.values()),
-          excludedTargets: () => {
-            const window = config.windowLighting?.target;
-            return window === undefined ? [] : [window];
-          },
+          excludedTargets: () =>
+            dialExcludedTargets({
+              windowTarget: dialWindowTarget,
+              rearTarget: dialRearTarget,
+              ambilight: ambilight.request?.preset ?? 'off',
+              rearLook: rearLight?.look,
+            }),
+          show: (view) => dialDisplay.show?.(view),
           log: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
@@ -1627,6 +1639,8 @@ export async function startRuntime(
     if (mqttSubscriber) mqttSubscriber.start();
     wiimMusic?.start();
     await http.start();
+    if (displayServer)
+      dialDisplay.show = (view) => displayServer.showDial(view);
     await displayServer?.start();
     await photoLibrary?.start();
     castManager?.start();

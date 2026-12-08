@@ -55,6 +55,15 @@ const SetLightingInput = z.object({
   /** Explicit routine targets must not expand through scene temperature synchronization. */
   temperatureScope: z.enum(['target', 'scene']).optional(),
 });
+/** Several lights at once (the lamp15 dial), committed in one publication. */
+const SetManyLightingInput = z
+  .object({
+    changes: z
+      .array(z.object({ target: z.string(), values: LightingValuesSchema }))
+      .min(1)
+      .max(64),
+  })
+  .strict();
 const AdjustInput = z.object({
   target: z.string(),
   brightnessDelta: z.number().int(),
@@ -256,6 +265,10 @@ export const CapabilitySchemas = {
   },
   'lighting.set': {
     input: SetLightingInput,
+    output: z.object({ accepted: z.literal(true) }),
+  },
+  'lighting.setMany': {
+    input: SetManyLightingInput,
     output: z.object({ accepted: z.literal(true) }),
   },
   'lighting.adjust': {
@@ -682,6 +695,29 @@ export class CapabilityRegistry {
           },
           isCurrent,
           input.temperatureScope,
+        );
+        output = { accepted: true };
+        break;
+      }
+      case 'lighting.setMany': {
+        const input = SetManyLightingInput.parse(rawInput);
+        for (const { target } of input.changes)
+          assertLightingTarget(this.engine, target);
+        await this.engine.setLightingMany(
+          input.changes,
+          {
+            actor: provenance.actor,
+            ...(provenance.source === undefined
+              ? {}
+              : { source: provenance.source }),
+            ...(provenance.reason === undefined
+              ? {}
+              : { reason: provenance.reason }),
+            ...(provenance.requestId === undefined
+              ? {}
+              : { requestId: provenance.requestId }),
+          },
+          isCurrent,
         );
         output = { accepted: true };
         break;

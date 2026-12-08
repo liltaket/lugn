@@ -167,4 +167,37 @@ describe('Hub experience authorization and delivery', () => {
     await reader.cancel();
     await vi.waitFor(() => expect(f.unsubscribe).toHaveBeenCalledOnce());
   });
+
+  it('pushes a dial view to every open Hub stream as a named event', async () => {
+    const f = await fixture();
+    const open = async (hub: 'bed' | 'desk') => {
+      const stream = await fetch(
+        `${f.origin}${f.server.pathForHub(hub)}display-api/events`,
+      );
+      const reader = stream.body!.getReader();
+      // The first chunk is the snapshot.
+      await reader.read();
+      return reader;
+    };
+    const bed = await open('bed');
+    const desk = await open('desk');
+    const before = Date.now();
+    f.server.showDial({ kind: 'brightness', percent: 62, lights: 7 });
+    for (const reader of [bed, desk]) {
+      const chunk = new TextDecoder().decode((await reader.read()).value);
+      const match = /^event: dial\ndata: (.*)\n\n$/.exec(chunk);
+      expect(match).not.toBeNull();
+      const view = JSON.parse(match![1]!) as Record<string, unknown>;
+      expect(view).toMatchObject({
+        kind: 'brightness',
+        percent: 62,
+        lights: 7,
+      });
+      expect(view['at']).toBeGreaterThanOrEqual(before);
+      await reader.cancel();
+    }
+    // Closed streams are forgotten; showing on none is harmless.
+    await vi.waitFor(() => expect(f.unsubscribe).toHaveBeenCalledTimes(2));
+    f.server.showDial({ kind: 'toast', title: 'Dynamisk', detail: null });
+  });
 });

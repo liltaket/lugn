@@ -2835,6 +2835,8 @@ export class LugnEngine {
     },
     isCurrent?: ExecutionGuard,
     temperatureScope: 'target' | 'scene' = 'scene',
+    /** Called once the change is committed and its dispatches have started. */
+    committed?: () => void,
   ): Promise<void> {
     this.assertExecution(isCurrent);
     values = this.clampLightingTemperature(
@@ -3104,7 +3106,7 @@ export class LugnEngine {
       }
     }
     this.publish(['lighting', 'commands', 'diagnostics']);
-    await Promise.all(
+    const dispatches = Promise.all(
       [...updates].map(([lightingTarget, targetValues]) =>
         !this.shouldRemainPhysicallyEmpty() ||
         targetValues.power === false ||
@@ -3131,6 +3133,70 @@ export class LugnEngine {
           : Promise.resolve(),
       ),
     );
+    committed?.();
+    await dispatches;
+  }
+
+  /**
+   * Several `setLighting` changes with one publication for all their commits
+   * and dispatch starts, instead of a few per light: a publication clones and
+   * validates the state and runs every subscriber, so on the Pi a change to
+   * seven lights one by one held the event loop for most of a second. The
+   * batch ends as soon as every change has committed (or failed); lamp
+   * feedback publishes as usual. During prelight the changes run one by one,
+   * since finishing prelight may wait for lamps.
+   */
+  async setLightingMany(
+    changes: ReadonlyArray<{ target: string; values: LightingValues }>,
+    provenance: {
+      actor: Actor;
+      source?: string;
+      reason?: string;
+      requestId?: string;
+    },
+    isCurrent?: ExecutionGuard,
+  ): Promise<void> {
+    for (const { target } of changes) this.requireDevice(target);
+    if (this.prelightActive || this.prelightFinishPromise) {
+      await Promise.all(
+        changes.map(({ target, values }) =>
+          this.setLighting(target, values, provenance, isCurrent),
+        ),
+      );
+      return;
+    }
+    this.publicationBatchDepth += 1;
+    let waiting = changes.length;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.publicationBatchDepth -= 1;
+      this.flushPublicationBatch();
+    };
+    if (waiting === 0) release();
+    const results = changes.map(({ target, values }) => {
+      let counted = false;
+      const settle = () => {
+        if (counted) return;
+        counted = true;
+        if (--waiting === 0) release();
+      };
+      return this.setLighting(
+        target,
+        values,
+        provenance,
+        isCurrent,
+        'scene',
+        settle,
+      ).finally(settle);
+    });
+    const outcomes = await Promise.allSettled(results);
+    const failure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult =>
+        outcome.status === 'rejected',
+    );
+    if (failure) throw failure.reason;
   }
 
   async adjustBrightness(
@@ -5799,15 +5865,19 @@ export class LugnEngine {
       return work();
     } finally {
       this.publicationBatchDepth -= 1;
-      if (
-        this.publicationBatchDepth === 0 &&
-        this.pendingPublicationDomains.size > 0
-      ) {
-        const domains = [...this.pendingPublicationDomains];
-        // A subscriber can synchronously publish again during the flush.
-        this.pendingPublicationDomains.clear();
-        this.publish(domains);
-      }
+      this.flushPublicationBatch();
+    }
+  }
+
+  private flushPublicationBatch(): void {
+    if (
+      this.publicationBatchDepth === 0 &&
+      this.pendingPublicationDomains.size > 0
+    ) {
+      const domains = [...this.pendingPublicationDomains];
+      // A subscriber can synchronously publish again during the flush.
+      this.pendingPublicationDomains.clear();
+      this.publish(domains);
     }
   }
 

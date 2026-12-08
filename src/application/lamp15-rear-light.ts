@@ -132,6 +132,7 @@ export class Lamp15RearLightController {
   private musicLight: ArtworkLight | null = null;
   private musicSeenAt = -Infinity;
   private lastDecision = '';
+  private lastLook: 'music' | 'accent' | 'solid' = 'solid';
   private lastDecidedAt = -Infinity;
   private disposed = false;
 
@@ -154,6 +155,15 @@ export class Lamp15RearLightController {
 
   get musicMode(): boolean {
     return this.musicEnabled;
+  }
+
+  /**
+   * The look last decided: `music` (also while paused), `accent`, or `solid`
+   * when Lugn streams nothing (the rear shows its own colour, is off, or
+   * leaves the stream to the screen ambilight).
+   */
+  get look(): 'music' | 'accent' | 'solid' {
+    return this.lastLook;
   }
 
   dispose(): void {
@@ -346,6 +356,12 @@ export class Lamp15RearLightController {
   }
 
   private note(want: Want): void {
+    this.lastLook =
+      want.kind === 'none' || want.mode === 'plain'
+        ? 'solid'
+        : want.mode === 'accent'
+          ? 'accent'
+          : 'music';
     const message =
       want.kind === 'none'
         ? `rear light plain (${want.reason})`

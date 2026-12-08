@@ -299,6 +299,8 @@ function displayResourceCategory(
     case '/hub-policy.js':
     case '/presence-chip.css':
     case '/presence-chip.js':
+    case '/dial-overlay.css':
+    case '/dial-overlay.js':
     case '/greeting-page.css':
     case '/greeting-page.js':
     case '/computer-page.css':
@@ -326,6 +328,8 @@ export class LugnDisplayServer {
   private readonly lastHubPollAt = new Map<string, number>();
   private readonly observedDisplayRequests = new Set<string>();
   private readonly eventStreams = new Map<ServerResponse, string>();
+  /** Writes a `dial` event on one open Hub stream. */
+  private readonly dialWriters = new Set<(json: string) => void>();
   private nextDeliveryRevision = 0;
   private readonly instanceId = randomUUID();
   /** Agent WebSocket origin per Hub, added to that Hub's CSP connect-src. */
@@ -369,6 +373,17 @@ export class LugnDisplayServer {
       throw new Error(
         'Display server needs an explicit allowed host when binding a wildcard address',
       );
+  }
+
+  /**
+   * Shows the lamp15 dial on every live Hub at once: a small `dial` event on
+   * each open state stream, ahead of any snapshot (see docs/UI.md). `at` is
+   * the server time, so a Hub can drop a view that arrives late.
+   */
+  showDial(view: object): void {
+    if (this.dialWriters.size === 0) return;
+    const json = JSON.stringify({ ...view, at: Date.now() });
+    for (const write of this.dialWriters) write(json);
   }
 
   async start(): Promise<void> {
@@ -1490,6 +1505,8 @@ export class LugnDisplayServer {
     let stall: NodeJS.Timeout | undefined;
     let draining = false;
     let held: 'update' | 'heartbeat' | undefined;
+    // Only the newest dial view waits for a slow Hub; it goes before news.
+    let heldDial: string | undefined;
     const caughtUp = (): void => {
       draining = false;
       // The compressor drained into a response that is still full.
@@ -1499,6 +1516,13 @@ export class LugnDisplayServer {
       }
       clearTimeout(stall);
       stall = undefined;
+      const dial = heldDial;
+      heldDial = undefined;
+      if (dial !== undefined) sendDial(dial);
+      if (blocked()) {
+        awaitDrain();
+        return;
+      }
       const next = held;
       held = undefined;
       if (next) send(next === 'heartbeat');
@@ -1515,6 +1539,15 @@ export class LugnDisplayServer {
     };
     const write = (message: string): void => {
       if (!sink.write(message)) awaitDrain();
+    };
+    const sendDial = (json: string): void => {
+      if (response.destroyed || packer?.destroyed) return;
+      if (blocked()) {
+        heldDial = json;
+        awaitDrain();
+        return;
+      }
+      write(`event: dial\ndata: ${json}\n\n`);
     };
     const send = (heartbeat = false): void => {
       if (response.destroyed || packer?.destroyed) return;
@@ -1572,7 +1605,9 @@ export class LugnDisplayServer {
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
     const unsubscribePrinter = this.options.printer?.subscribe(scheduleSend);
     const heartbeat = setInterval(() => send(true), 5_000);
+    this.dialWriters.add(sendDial);
     response.once('close', () => {
+      this.dialWriters.delete(sendDial);
       unsubscribe();
       unsubscribeArtwork?.();
       unsubscribeCovers?.();
@@ -2160,6 +2195,8 @@ type UiAssetName =
   | 'hub-policy.js'
   | 'presence-chip.css'
   | 'presence-chip.js'
+  | 'dial-overlay.css'
+  | 'dial-overlay.js'
   | 'greeting-page.css'
   | 'greeting-page.js'
   | 'computer-page.css'
@@ -2198,6 +2235,14 @@ const PAGE_ASSETS: ReadonlyMap<
   [
     '/presence-chip.js',
     { file: 'presence-chip.js', type: 'text/javascript; charset=utf-8' },
+  ],
+  [
+    '/dial-overlay.css',
+    { file: 'dial-overlay.css', type: 'text/css; charset=utf-8' },
+  ],
+  [
+    '/dial-overlay.js',
+    { file: 'dial-overlay.js', type: 'text/javascript; charset=utf-8' },
   ],
   [
     '/greeting-page.css',

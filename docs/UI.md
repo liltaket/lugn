@@ -11,6 +11,7 @@ The sections to open instead of the whole file:
 - [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Väckning, Info
 - [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
 - [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
+- [The dial on the Hub](#the-dial-on-the-hub) — what the bar's wireless dial does, shown on every Hub
 - [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
 - [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
 - [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
@@ -74,6 +75,13 @@ arrived for thirty seconds of visible time, or when Lugn's answer cannot be
 used. Shorter interruptions keep the last picture. Once the stream is back the
 Hub reports the interruption (cause, length, whether the notice showed) as a
 `link` report, which Lugn writes to its log.
+
+The stream also carries `dial` events: what the bar's wireless dial does,
+written to every open stream as a named SSE event (`event: dial`) the moment
+the dial service decides it, ahead of and apart from the coalesced snapshots,
+so the Hub answers the knob without waiting for the lights. A blocked stream
+keeps only the newest one and sends it before the held snapshot once drained.
+Hubs that poll do not get them. See [The dial on the Hub](#the-dial-on-the-hub).
 
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
 Reported music volume is labelled `Nu`, or `Senast` when the player or Lugn is
@@ -579,6 +587,33 @@ The tap is Hem's `presence:one` command: it is attributed to the Hub, reported
 by the same toast (which reaches every page) and held until the sensor answers,
 so a second tap cannot slip through. Only opacity and transform change, and
 nothing blurs; with reduced motion the pill neither breathes nor animates.
+
+### The dial on the Hub
+
+When the bar's wireless dial is used ([LIGHTING § The wireless dial](LIGHTING.md#the-wireless-dial-a-whole-room-control)),
+every open Hub, desk and bed, shows what it does, iDrive style
+(`dial-overlay.js`, `dial-overlay.css`, fed by the stream's `dial` event):
+
+- **Turn**: a centred card, **Ljusstyrka**, the level in large figures, a bar
+  and the number of lights (`7 lampor`). The level is the dial's own target,
+  the mean of the lit lights after the click, not what the lamps report yet.
+  With no light on it shows a dash and _Ingen lampa är tänd_. It fades 1.5 s
+  after the last click.
+- **Press and turn**: a horizontal strip of the scenes in the dial's order with
+  the highlighted one in the middle, larger and in the Hub's accent; _Vrid och
+  vänta för att välja_. Nothing is selected while it moves. Once the knob has
+  been still for 700 ms (or is pressed) Lugn selects it and the strip shows
+  _Valt_ for 1.3 s.
+- **Press / long press**: a short card with the scene the press selects
+  (_Helt släckt_, _Dynamisk_), or for a long press _Dynamisk_ with _Tar
+  tillbaka alla lampor_.
+
+It lies above the pages and under the night dimming, in the band between the
+navbar's top row and its scene dock that [Hub rules](HUB-RULES.md) keep for
+the page, takes no taps and changes only opacity and transform. A view that
+reaches the Hub more than 2.5 s late (by the server's clock) is not drawn.
+`scripts/preview-hub.mjs` shows one with `POST /__fixture/dial` and the view as
+JSON (`"repeat": true` keeps it up).
 
 ### Hub rules on the page
 

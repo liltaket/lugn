@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ROOM_DIAL_BROWSE_SETTLE_MS,
   ROOM_DIAL_COALESCE_MS,
   RoomDialService,
+  dialExcludedTargets,
   dialSceneOrder,
+  type DialView,
 } from '../src/application/room-dial.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
@@ -27,6 +30,9 @@ function device(
   };
 }
 
+const on = (brightness: number) =>
+  device({ power: true, brightness }, { power: true });
+
 const scenes = [
   { id: 'scene.dynamic', name: 'Dynamisk' },
   { id: 'scene.all_off', name: 'Helt släckt' },
@@ -38,6 +44,16 @@ const scenes = [
   { id: 'scene.music', name: 'Musik' },
   { id: 'scene.custom_a', name: 'Arbete' },
 ];
+const order = [
+  'scene.soft_light',
+  'scene.everyday_light',
+  'scene.movie_light',
+  'scene.focus_light',
+  'scene.music',
+  'scene.dynamic',
+  'scene.custom_a',
+  'scene.custom_b',
+];
 
 function setup(devices: Record<string, Device>, currentScene: string | null) {
   const clock = new FakeClock(0);
@@ -48,6 +64,7 @@ function setup(devices: Record<string, Device>, currentScene: string | null) {
   } as RoomState['lighting'];
   const calls: Array<{ name: string; input: unknown; source?: string }> = [];
   const logs: string[] = [];
+  const views: DialView[] = [];
   const service = new RoomDialService({
     clock,
     config: {
@@ -76,9 +93,10 @@ function setup(devices: Record<string, Device>, currentScene: string | null) {
     lighting: () => lighting,
     scenes: () => scenes,
     excludedTargets: () => ['lighting.window'],
+    show: (view) => views.push(view),
     log: (message) => logs.push(message),
   });
-  return { clock, lighting, calls, logs, service };
+  return { clock, lighting, calls, logs, views, service };
 }
 
 const scenesSelected = (calls: Array<{ name: string; input: unknown }>) =>
@@ -88,29 +106,42 @@ const scenesSelected = (calls: Array<{ name: string; input: unknown }>) =>
 
 describe('room dial', () => {
   it('orders scenes like the Hub, without the off scenes', () => {
-    expect(dialSceneOrder(scenes)).toEqual([
-      'scene.soft_light',
-      'scene.everyday_light',
-      'scene.movie_light',
-      'scene.focus_light',
-      'scene.music',
-      'scene.dynamic',
-      'scene.custom_a',
-      'scene.custom_b',
-    ]);
+    expect(dialSceneOrder(scenes).map((scene) => scene.id)).toEqual(order);
+    expect(dialSceneOrder(scenes)[0]).toEqual({
+      id: 'scene.soft_light',
+      name: 'Mysljus',
+    });
   });
 
-  it('turns a burst of clicks into one brightness change on the lit lights', async () => {
+  it('leaves the window light alone, and the rear while something streams on it', () => {
+    const base = { windowTarget: 'w', rearTarget: 'r' };
+    expect(
+      dialExcludedTargets({ ...base, ambilight: 'off', rearLook: 'solid' }),
+    ).toEqual(['w']);
+    expect(
+      dialExcludedTargets({ ...base, ambilight: 'off', rearLook: 'accent' }),
+    ).toEqual(['w']);
+    expect(
+      dialExcludedTargets({ ...base, ambilight: 'off', rearLook: 'music' }),
+    ).toEqual(['w', 'r']);
+    expect(
+      dialExcludedTargets({ ...base, ambilight: 'cinema', rearLook: 'solid' }),
+    ).toEqual(['w', 'r']);
+    expect(
+      dialExcludedTargets({
+        windowTarget: undefined,
+        rearTarget: undefined,
+        ambilight: 'gaming',
+        rearLook: undefined,
+      }),
+    ).toEqual([]);
+  });
+
+  it('turns a burst of clicks into one batched brightness change, shown at once', async () => {
     const s = setup(
       {
-        'lighting.desk': device(
-          { power: true, brightness: 40 },
-          { power: true },
-        ),
-        'lighting.bed': device(
-          { power: true, brightness: 98 },
-          { power: true },
-        ),
+        'lighting.desk': on(40),
+        'lighting.bed': on(98),
         // Off, unavailable and the window light are left alone.
         'lighting.ceiling': device({ power: false }, { power: false }),
         'lighting.strip': device(
@@ -118,29 +149,33 @@ describe('room dial', () => {
           { power: true },
           'unavailable',
         ),
-        'lighting.window': device(
-          { power: true, brightness: 30 },
-          { power: true },
-        ),
+        'lighting.window': on(30),
       },
       'scene.dynamic',
     );
     s.service.handle({ gesture: 'right' });
+    // The Hub sees the dial's own target at once: (45 + 100) / 2.
+    expect(s.views).toEqual([{ kind: 'brightness', percent: 73, lights: 2 }]);
     s.service.handle({ gesture: 'right' });
     s.clock.advanceBy(100);
     s.service.handle({ gesture: 'right' });
+    expect(s.views.at(-1)).toEqual({
+      kind: 'brightness',
+      percent: 78,
+      lights: 2,
+    });
     expect(s.calls).toEqual([]);
     s.clock.advanceBy(ROOM_DIAL_COALESCE_MS - 100);
     await s.service.idle();
     expect(s.calls).toEqual([
       {
-        name: 'lighting.set',
-        input: { target: 'lighting.desk', values: { brightness: 55 } },
-        source: 'lugn.dial',
-      },
-      {
-        name: 'lighting.set',
-        input: { target: 'lighting.bed', values: { brightness: 100 } },
+        name: 'lighting.setMany',
+        input: {
+          changes: [
+            { target: 'lighting.desk', values: { brightness: 55 } },
+            { target: 'lighting.bed', values: { brightness: 100 } },
+          ],
+        },
         source: 'lugn.dial',
       },
     ]);
@@ -151,101 +186,35 @@ describe('room dial', () => {
     s.calls.length = 0;
     for (let click = 0; click < 12; click++)
       s.service.handle({ gesture: 'left' });
+    expect(s.views.at(-1)).toEqual({
+      kind: 'brightness',
+      percent: 21,
+      lights: 2,
+    });
     s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
     await s.service.idle();
     expect(s.calls.map((call) => call.input)).toEqual([
-      { target: 'lighting.desk', values: { brightness: 1 } },
-      { target: 'lighting.bed', values: { brightness: 40 } },
+      {
+        changes: [
+          { target: 'lighting.desk', values: { brightness: 1 } },
+          { target: 'lighting.bed', values: { brightness: 40 } },
+        ],
+      },
     ]);
   });
 
-  it('presses the room off when anything is on, and on when it is dark', async () => {
-    const s = setup(
-      {
-        'lighting.desk': device(
-          { power: true, brightness: 40 },
-          { power: true },
-        ),
-        // The window light alone does not count as the room being lit.
-        'lighting.window': device({ power: true }, { power: true }),
-      },
-      'scene.everyday_light',
-    );
-    s.service.handle({ gesture: 'press' });
-    await s.service.idle();
-    // Helt släckt is wanted at once, even before the lamps report off.
-    s.lighting.devices['lighting.desk']!.effectiveDesired.power = false;
-    s.service.handle({ gesture: 'press' });
-    await s.service.idle();
-    expect(scenesSelected(s.calls)).toEqual(['scene.all_off', 'scene.dynamic']);
-    expect(s.calls.every((call) => call.source === 'lugn.dial')).toBe(true);
-    expect(s.logs).toEqual([
-      'lamp15 dial: press, 1 light on -> scene.all_off',
-      'lamp15 dial: press, room dark -> scene.dynamic',
-    ]);
-  });
-
-  it('long press selects Dynamisk again, also when it is the scene', async () => {
-    const s = setup(
-      {
-        'lighting.desk': device(
-          { power: true, brightness: 10 },
-          { power: true },
-        ),
-      },
-      'scene.dynamic',
-    );
-    s.service.handle({ gesture: 'long_press' });
-    await s.service.idle();
-    expect(scenesSelected(s.calls)).toEqual(['scene.dynamic']);
-  });
-
-  it('steps through the Hub order with press and turn, wrapping', async () => {
-    const s = setup(
-      {
-        'lighting.desk': device(
-          { power: true, brightness: 10 },
-          { power: true },
-        ),
-      },
-      'scene.music',
-    );
-    s.service.handle({ gesture: 'press_right' });
+  it('shows a dark room when no light is on to turn', async () => {
+    const s = setup({}, 'scene.all_off');
+    s.service.handle({ gesture: 'right' });
+    expect(s.views).toEqual([{ kind: 'brightness', percent: null, lights: 0 }]);
     s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
     await s.service.idle();
-    s.service.handle({ gesture: 'press_right' });
-    s.service.handle({ gesture: 'press_right' });
-    s.service.handle({ gesture: 'press_right' });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await s.service.idle();
-    s.service.handle({ gesture: 'press_left' });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await s.service.idle();
-    expect(scenesSelected(s.calls)).toEqual([
-      'scene.dynamic',
-      // Three clicks at once are one step of three: past the end, round.
-      'scene.soft_light',
-      'scene.custom_b',
-    ]);
-    // From Helt släckt, right starts at the first scene and left at the last.
-    s.lighting.currentScene = 'scene.all_off';
-    s.service.handle({ gesture: 'press_left' });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await s.service.idle();
-    expect(scenesSelected(s.calls).at(-1)).toBe('scene.custom_b');
+    expect(s.calls).toEqual([]);
+    expect(s.logs).toEqual(['lamp15 dial: turn +5 %: nothing to change']);
   });
 
   it('scales a fast turn by its detent count, at most five per event', async () => {
-    const s = setup(
-      {
-        'lighting.desk': device(
-          { power: true, brightness: 50 },
-          { power: true },
-        ),
-      },
-      'scene.dynamic',
-    );
-    // A fast turn right: +3 detents, then +1; a step of 9 counts as 5.
+    const s = setup({ 'lighting.desk': on(50) }, 'scene.dynamic');
     s.service.handle({ gesture: 'right', step: 3 });
     s.service.handle({ gesture: 'right', step: 1 });
     s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
@@ -253,50 +222,126 @@ describe('room dial', () => {
     s.service.handle({ gesture: 'left', step: -9 });
     s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
     await s.service.idle();
-    // A press-and-turn moves one scene per event, however fast.
-    s.service.handle({ gesture: 'press_right', step: 3 });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await s.service.idle();
     expect(s.calls.map((call) => call.input)).toEqual([
-      { target: 'lighting.desk', values: { brightness: 70 } },
-      { target: 'lighting.desk', values: { brightness: 45 } },
-      { sceneId: 'scene.custom_a' },
+      { changes: [{ target: 'lighting.desk', values: { brightness: 70 } }] },
+      { changes: [{ target: 'lighting.desk', values: { brightness: 45 } }] },
     ]);
   });
 
-  it('takes a press with a step as a press', async () => {
+  it('presses the room off when anything is on, and on when it is dark', async () => {
     const s = setup(
       {
-        'lighting.desk': device(
-          { power: true, brightness: 50 },
-          { power: true },
-        ),
+        'lighting.desk': on(40),
+        // The window light alone does not count as the room being lit.
+        'lighting.window': device({ power: true }, { power: true }),
       },
-      'scene.dynamic',
+      'scene.everyday_light',
     );
     s.service.handle({ gesture: 'press', step: -1 });
     await s.service.idle();
-    expect(scenesSelected(s.calls)).toEqual(['scene.all_off']);
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
+    // Helt släckt is wanted at once, even before the lamps report off.
+    s.lighting.devices['lighting.desk']!.effectiveDesired.power = false;
+    s.service.handle({ gesture: 'press' });
+    await s.service.idle();
+    expect(scenesSelected(s.calls)).toEqual(['scene.all_off', 'scene.dynamic']);
+    expect(s.calls.every((call) => call.source === 'lugn.dial')).toBe(true);
+    expect(s.views).toEqual([
+      { kind: 'toast', title: 'Helt släckt', detail: null },
+      { kind: 'toast', title: 'Dynamisk', detail: null },
+    ]);
+    expect(s.logs).toEqual([
+      'lamp15 dial: press, 1 light on -> scene.all_off',
+      'lamp15 dial: press, room dark -> scene.dynamic',
+    ]);
+  });
+
+  it('long press selects Dynamisk again, also when it is the scene', async () => {
+    const s = setup({ 'lighting.desk': on(10) }, 'scene.dynamic');
+    s.service.handle({ gesture: 'long_press', step: 0 });
+    await s.service.idle();
+    expect(scenesSelected(s.calls)).toEqual(['scene.dynamic']);
+    expect(s.views).toEqual([
+      {
+        kind: 'toast',
+        title: 'Dynamisk',
+        detail: 'Tar tillbaka alla lampor',
+      },
+    ]);
+  });
+
+  it('browses scenes with press and turn and selects once the knob is still', async () => {
+    const s = setup({ 'lighting.desk': on(10) }, 'scene.music');
+    const strip = dialSceneOrder(scenes);
+    // A fast press-and-turn still moves one scene per event.
+    s.service.handle({ gesture: 'press_right', step: 3 });
+    s.service.handle({ gesture: 'press_right' });
+    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS - 1);
+    s.service.handle({ gesture: 'press_right' });
+    s.service.handle({ gesture: 'press_left' });
+    expect(s.views.map((view) => view.kind === 'scenes' && view.index)).toEqual(
+      [5, 6, 7, 6],
+    );
+    expect(s.views[0]).toEqual({
+      kind: 'scenes',
+      scenes: strip,
+      index: 5,
+      state: 'browsing',
+    });
+    // Nothing is selected while browsing.
+    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS - 1);
+    await s.service.idle();
+    expect(s.calls).toEqual([]);
+    s.clock.advanceBy(1);
+    await s.service.idle();
+    expect(scenesSelected(s.calls)).toEqual(['scene.custom_a']);
+    expect(s.views.at(-1)).toEqual({
+      kind: 'scenes',
+      scenes: strip,
+      index: 6,
+      state: 'selected',
+    });
+    expect(s.logs.at(-1)).toBe('lamp15 dial: press and turn -> scene.custom_a');
+  });
+
+  it('wraps, starts from the ends outside the strip, and a press selects at once', async () => {
+    const s = setup({ 'lighting.desk': on(10) }, 'scene.all_off');
+    s.service.handle({ gesture: 'press_left' });
+    expect(s.views.at(-1)).toMatchObject({ index: order.length - 1 });
+    s.service.handle({ gesture: 'press_right' });
+    expect(s.views.at(-1)).toMatchObject({ index: 0 });
+    s.service.handle({ gesture: 'press' });
+    await s.service.idle();
+    expect(scenesSelected(s.calls)).toEqual(['scene.soft_light']);
+    expect(s.views.at(-1)).toMatchObject({ index: 0, state: 'selected' });
+    // The settle timer was cancelled: nothing more happens.
+    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS);
     await s.service.idle();
     expect(s.calls).toHaveLength(1);
   });
 
+  it('a browse ending where it began selects nothing, and a plain turn drops it', async () => {
+    const s = setup({ 'lighting.desk': on(40) }, 'scene.music');
+    s.service.handle({ gesture: 'press_right' });
+    s.service.handle({ gesture: 'press_left' });
+    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS);
+    await s.service.idle();
+    expect(s.calls).toEqual([]);
+    expect(s.views.at(-1)).toMatchObject({ index: 4, state: 'selected' });
+
+    s.service.handle({ gesture: 'press_right' });
+    s.service.handle({ gesture: 'right' });
+    s.clock.advanceBy(ROOM_DIAL_BROWSE_SETTLE_MS);
+    await s.service.idle();
+    expect(s.calls.map((call) => call.name)).toEqual(['lighting.setMany']);
+  });
+
   it('a press runs after the turn before it', async () => {
-    const s = setup(
-      {
-        'lighting.desk': device(
-          { power: true, brightness: 40 },
-          { power: true },
-        ),
-      },
-      'scene.dynamic',
-    );
+    const s = setup({ 'lighting.desk': on(40) }, 'scene.dynamic');
     s.service.handle({ gesture: 'right' });
     s.service.handle({ gesture: 'press' });
     await s.service.idle();
     expect(s.calls.map((call) => call.name)).toEqual([
-      'lighting.set',
+      'lighting.setMany',
       'lighting.activateScene',
     ]);
     // Nothing is left for the timer.
@@ -319,6 +364,9 @@ describe('room dial', () => {
       },
       lighting: () => s.lighting,
       scenes: () => scenes,
+      show: () => {
+        throw new Error('no Hub');
+      },
       log: (message) => s.logs.push(message),
     });
     failing.handle({ gesture: 'press' });
@@ -326,14 +374,10 @@ describe('room dial', () => {
     await failing.idle();
     expect(s.logs).toEqual([
       'lamp15 dial: press, room dark: no scene scene.missing',
+      'lamp15 dial: display failed: no Hub',
       'lamp15 dial: long press -> scene.dynamic',
       'lamp15 dial: action failed: engine said no',
     ]);
-    // Turning a dark room changes nothing.
-    failing.handle({ gesture: 'right' });
-    s.clock.advanceBy(ROOM_DIAL_COALESCE_MS);
-    await failing.idle();
-    expect(s.logs.at(-1)).toBe('lamp15 dial: turn +5 %: nothing to change');
     failing.dispose();
     failing.handle({ gesture: 'press' });
     await failing.idle();
@@ -341,33 +385,55 @@ describe('room dial', () => {
   });
 });
 
+function engineSetup(lights: string[]) {
+  const clock = new FakeClock(Date.parse('2026-12-08T20:00:00+01:00'));
+  const adapter = new SimulatedLightingAdapter(clock);
+  const engine = new LugnEngine(clock, {
+    adapter,
+    deviceIds: lights,
+    scenes: [
+      {
+        id: 'scene.all_off',
+        name: 'Helt släckt',
+        lighting: Object.fromEntries(
+          lights.map((light) => [light, { power: false, brightness: 0 }]),
+        ),
+      },
+      {
+        id: 'scene.dynamic',
+        name: 'Dynamisk',
+        lighting: Object.fromEntries(
+          lights.map((light, index) => [
+            light,
+            index === 0
+              ? { power: false, brightness: 0 }
+              : { power: true, brightness: 40 },
+          ]),
+        ),
+      },
+    ],
+  });
+  return {
+    clock,
+    adapter,
+    engine,
+    capabilities: new CapabilityRegistry(engine),
+  };
+}
+
+async function flushAll(clock: FakeClock): Promise<void> {
+  for (let step = 0; step < 20; step++) {
+    clock.advanceBy(50);
+    for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+  }
+}
+
 describe('room dial through the real capability layer', () => {
   it('adjusts as a physical remote and toggles the room', async () => {
-    const clock = new FakeClock(Date.parse('2026-12-08T20:00:00+01:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const lights = ['lighting.desk', 'lighting.ceiling'];
-    const engine = new LugnEngine(clock, {
-      adapter,
-      deviceIds: lights,
-      scenes: [
-        {
-          id: 'scene.all_off',
-          name: 'Helt släckt',
-          lighting: Object.fromEntries(
-            lights.map((light) => [light, { power: false, brightness: 0 }]),
-          ),
-        },
-        {
-          id: 'scene.dynamic',
-          name: 'Dynamisk',
-          lighting: {
-            'lighting.desk': { power: true, brightness: 40 },
-            'lighting.ceiling': { power: false, brightness: 0 },
-          },
-        },
-      ],
-    });
-    const capabilities = new CapabilityRegistry(engine);
+    const { clock, engine, capabilities } = engineSetup([
+      'lighting.ceiling',
+      'lighting.desk',
+    ]);
     const service = new RoomDialService({
       clock,
       config: {
@@ -381,10 +447,6 @@ describe('room dial through the real capability layer', () => {
     });
     await engine.activateScene('scene.dynamic', { type: 'user', id: 'test' });
     await flushAll(clock);
-    expect(
-      engine.state.lighting.devices['lighting.desk']!.observed,
-    ).toMatchObject({ power: true, brightness: 40 });
-
     service.handle({ gesture: 'right' });
     service.handle({ gesture: 'right' });
     clock.advanceBy(ROOM_DIAL_COALESCE_MS);
@@ -412,11 +474,88 @@ describe('room dial through the real capability layer', () => {
     service.dispose();
     engine.dispose();
   });
-});
 
-async function flushAll(clock: FakeClock): Promise<void> {
-  for (let step = 0; step < 20; step++) {
-    clock.advanceBy(50);
-    for (let tick = 0; tick < 20; tick++) await Promise.resolve();
-  }
-}
+  it('commits a turn over seven lights in one publication instead of fourteen', async () => {
+    const lights = Array.from(
+      { length: 8 },
+      (_, index) => `lighting.l${index}`,
+    );
+    const { clock, adapter, engine, capabilities } = engineSetup(lights);
+    await engine.activateScene('scene.dynamic', { type: 'user', id: 'test' });
+    await flushAll(clock);
+    // Lamps answer later, as real ones do.
+    adapter.feedbackDelayMs = 50;
+    let publications = 0;
+    const unsubscribe = engine.stream.subscribe(() => (publications += 1));
+    const lit = lights.slice(1);
+    const provenance = {
+      actor: { type: 'physical_remote' as const, id: 'lamp15-dial' },
+      source: 'lugn.dial',
+    };
+    // Before: one lighting.set per light.
+    const single = Promise.all(
+      lit.map((target) =>
+        capabilities.invoke(
+          'lighting.set',
+          { target, values: { brightness: 45 } },
+          provenance,
+        ),
+      ),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    const perLight = publications;
+    await flushAll(clock);
+    await single;
+    // After: one lighting.setMany.
+    publications = 0;
+    const batched = capabilities.invoke(
+      'lighting.setMany',
+      {
+        changes: lit.map((target) => ({ target, values: { brightness: 50 } })),
+      },
+      provenance,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    const together = publications;
+    await flushAll(clock);
+    await batched;
+    expect({ perLight, together }).toEqual({ perLight: 14, together: 1 });
+    for (const target of lit)
+      expect(engine.state.lighting.devices[target]).toMatchObject({
+        observed: { brightness: 50 },
+        ownership: {
+          brightness: { kind: 'override', source: 'lugn.dial' },
+        },
+      });
+    expect(engine.state.lighting.devices['lighting.l0']!.observed.power).toBe(
+      false,
+    );
+    unsubscribe();
+    engine.dispose();
+  });
+
+  it('rejects a batch with an unknown light before changing anything', async () => {
+    const { clock, engine, capabilities } = engineSetup([
+      'lighting.ceiling',
+      'lighting.desk',
+    ]);
+    await engine.activateScene('scene.dynamic', { type: 'user', id: 'test' });
+    await flushAll(clock);
+    await expect(
+      capabilities.invoke(
+        'lighting.setMany',
+        {
+          changes: [
+            { target: 'lighting.desk', values: { brightness: 70 } },
+            { target: 'lighting.nope', values: { brightness: 70 } },
+          ],
+        },
+        { actor: { type: 'user' } },
+      ),
+    ).rejects.toMatchObject({ code: 'target_not_configured' });
+    expect(
+      engine.state.lighting.devices['lighting.desk']!.ownership.brightness,
+    ).not.toMatchObject({ kind: 'override' });
+    engine.dispose();
+  });
+});

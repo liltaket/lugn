@@ -5,7 +5,7 @@ import type { CapabilityInvocation } from './capabilities.js';
 
 /** The `lamp15.dial` settings (see docs/LIGHTING.md). */
 export type RoomDialConfig = {
-  /** Brightness change per click, in percentage points. */
+  /** Brightness change per detent, in percentage points. */
   brightnessStep: number;
   /** Scene a press turns a dark room on with. */
   pressScene: string;
@@ -16,11 +16,32 @@ export type RoomDialConfig = {
 /** The capability calls the dial makes, as the Hub and the panel make them. */
 export interface RoomDialCapabilities {
   invoke(
-    name: 'lighting.activateScene' | 'lighting.set',
+    name: 'lighting.activateScene' | 'lighting.setMany',
     input: unknown,
     invocation: CapabilityInvocation,
   ): Promise<unknown>;
 }
+
+/**
+ * What the Hubs show for the dial (pushed on their state stream as a `dial`
+ * event, see docs/UI.md):
+ *
+ * - `brightness`: the level the dial is taking the lit lights to (the mean
+ *   of their new values, not the lagging reported one), null with no light
+ *   on;
+ * - `scenes`: the scene strip while browsing with press and turn, `index`
+ *   highlighted; `selected` once the highlighted scene is chosen;
+ * - `toast`: what a press or a long press did.
+ */
+export type DialView =
+  | { kind: 'brightness'; percent: number | null; lights: number }
+  | {
+      kind: 'scenes';
+      scenes: Array<{ id: string; name: string }>;
+      index: number;
+      state: 'browsing' | 'selected';
+    }
+  | { kind: 'toast'; title: string; detail: string | null };
 
 export type RoomDialOptions = {
   clock: Clock;
@@ -30,8 +51,13 @@ export type RoomDialOptions = {
   lighting: () => RoomState['lighting'];
   /** The scenes there are now, in any order. */
   scenes: () => ReadonlyArray<{ id: string; name: string }>;
-  /** Lights the dial leaves alone (the outward-facing window light). */
+  /**
+   * Lights the dial leaves alone now: the outward-facing window light, and
+   * the lamp15 rear while the screen ambilight or the music look streams.
+   */
   excludedTargets?: () => readonly string[];
+  /** Shows the dial on the Hubs; must not block. */
+  show?: (view: DialView) => void;
   log?: (message: string) => void;
 };
 
@@ -41,8 +67,10 @@ export type RoomDialOptions = {
  */
 export type RoomDialEvent = { gesture: Lamp15DialGesture; step?: number };
 
-/** Clicks within this window become one adjustment. */
+/** Turn clicks within this window become one brightness change. */
 export const ROOM_DIAL_COALESCE_MS = 150;
+/** The highlighted scene is chosen once the knob has been still this long. */
+export const ROOM_DIAL_BROWSE_SETTLE_MS = 700;
 /** The most detents one event counts for. */
 export const ROOM_DIAL_MAX_DETENTS = 5;
 /**
@@ -68,12 +96,12 @@ const invocation: CapabilityInvocation = {
 };
 
 /**
- * The scenes a press-and-turn steps through: the Hub's order without the off
+ * The scenes a press-and-turn browses: the Hub's order without the off
  * scenes (a press turns the room off); other scenes follow by Swedish name.
  */
 export function dialSceneOrder(
   scenes: ReadonlyArray<{ id: string; name: string }>,
-): string[] {
+): Array<{ id: string; name: string }> {
   const rank = (id: string) => {
     const index = HUB_SCENE_ORDER.indexOf(id);
     return index < 0 ? HUB_SCENE_ORDER.length : index;
@@ -83,8 +111,30 @@ export function dialSceneOrder(
     .sort(
       (a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, 'sv'),
     )
-    .map((scene) => scene.id);
+    .map(({ id, name }) => ({ id, name }));
 }
+
+/**
+ * The lights a dial turn leaves alone: the outward-facing window light, and
+ * the lamp15 rear while the screen ambilight or the music look streams on it
+ * (a hand-set brightness would take the rear from them).
+ */
+export function dialExcludedTargets(input: {
+  windowTarget?: string | undefined;
+  rearTarget?: string | undefined;
+  ambilight: 'off' | 'cinema' | 'gaming';
+  rearLook: 'music' | 'accent' | 'solid' | undefined;
+}): string[] {
+  return [
+    ...(input.windowTarget === undefined ? [] : [input.windowTarget]),
+    ...(input.rearTarget !== undefined &&
+    (input.ambilight !== 'off' || input.rearLook === 'music')
+      ? [input.rearTarget]
+      : []),
+  ];
+}
+
+type Lit = Array<[string, RoomState['lighting']['devices'][string]]>;
 
 /**
  * The lamp15 bar's wireless dial as a whole-room control. Every action goes
@@ -92,20 +142,27 @@ export function dialSceneOrder(
  * a human action with the same override and hold rules as a Hub tap:
  *
  * - turn: brightness of every light that is on, `brightnessStep` per detent
- *   (an event's `step`, at most `ROOM_DIAL_MAX_DETENTS`; `lighting.set` per
- *   light, clamped 1-100: the dial never switches a light on or off);
+ *   (an event's `step`, at most `ROOM_DIAL_MAX_DETENTS`), all lights in one
+ *   `lighting.setMany`, clamped 1-100: the dial never switches a light on or
+ *   off. Clicks within `ROOM_DIAL_COALESCE_MS` become one change;
  * - press: Helt släckt when any light is on, else `pressScene`;
  * - long press: `longPressScene` (Dynamisk), which takes every light back;
- * - press and turn: the next or previous scene in the Hub's order, one per
- *   event however fast the turn.
+ * - press and turn: browses the scenes in the Hub's order (one per event)
+ *   without selecting them; the highlighted one is selected once the knob
+ *   has been still for `ROOM_DIAL_BROWSE_SETTLE_MS`, or at once on a press.
+ *   A plain turn or a long press while browsing drops the browse.
  *
- * Clicks within `ROOM_DIAL_COALESCE_MS` become one adjustment; scene
- * selections run one at a time, in order.
+ * Every event is shown on the Hubs at once (`show`); scene selections run
+ * one at a time, in order.
  */
 export class RoomDialService {
   private brightnessClicks = 0;
-  private sceneClicks = 0;
   private timer: TimerHandle | undefined;
+  private browse: {
+    order: Array<{ id: string; name: string }>;
+    index: number;
+    timer: TimerHandle | undefined;
+  } | null = null;
   private queue: Promise<void> = Promise.resolve();
   private readonly recent = new Map<
     string,
@@ -120,23 +177,34 @@ export class RoomDialService {
     switch (event.gesture) {
       case 'right':
       case 'left':
+        this.dropBrowse();
         this.brightnessClicks +=
           (event.gesture === 'right' ? 1 : -1) * detents(event.step);
-        this.schedule();
+        this.timer ??= this.options.clock.setTimeout(
+          () => this.flush(),
+          ROOM_DIAL_COALESCE_MS,
+        );
+        this.showBrightness(this.plan(this.brightnessClicks));
         return;
       case 'press_right':
       case 'press_left':
-        this.sceneClicks += event.gesture === 'press_right' ? 1 : -1;
-        this.schedule();
+        this.flush();
+        this.step(event.gesture === 'press_right' ? 1 : -1);
         return;
       case 'press':
         this.flush();
-        this.enqueue(() => this.toggle());
+        if (this.browse) this.choose();
+        else this.enqueue(() => this.toggle());
         return;
       case 'long_press':
         this.flush();
+        this.dropBrowse();
         this.enqueue(() =>
-          this.activate(this.options.config.longPressScene, 'long press'),
+          this.activate(this.options.config.longPressScene, 'long press', {
+            kind: 'toast',
+            title: this.sceneName(this.options.config.longPressScene),
+            detail: 'Tar tillbaka alla lampor',
+          }),
         );
         return;
     }
@@ -151,25 +219,16 @@ export class RoomDialService {
     this.disposed = true;
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
+    this.dropBrowse();
   }
 
-  private schedule(): void {
-    this.timer ??= this.options.clock.setTimeout(
-      () => this.flush(),
-      ROOM_DIAL_COALESCE_MS,
-    );
-  }
-
-  /** Runs the clicks collected so far: a scene step before brightness. */
+  /** Runs the turn clicks collected so far. */
   private flush(): void {
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
     this.timer = undefined;
-    const brightness = this.brightnessClicks;
-    const scenes = this.sceneClicks;
+    const clicks = this.brightnessClicks;
     this.brightnessClicks = 0;
-    this.sceneClicks = 0;
-    if (scenes !== 0) this.enqueue(() => this.stepScene(scenes));
-    if (brightness !== 0) this.enqueue(() => this.adjust(brightness));
+    if (clicks !== 0) this.adjust(clicks);
   }
 
   private enqueue(action: () => Promise<void>): void {
@@ -183,9 +242,7 @@ export class RoomDialService {
   }
 
   /** Lights the dial counts as on: wanted on (or, without intent, seen on). */
-  private litTargets(): Array<
-    [string, RoomState['lighting']['devices'][string]]
-  > {
+  private litTargets(): Lit {
     const excluded = new Set(this.options.excludedTargets?.() ?? []);
     return Object.entries(this.options.lighting().devices).filter(
       ([target, device]) =>
@@ -195,35 +252,157 @@ export class RoomDialService {
     );
   }
 
+  /**
+   * Where `clicks` detents take every lit light, from the value the dial set
+   * itself within `recentMs`, else the reported one.
+   */
+  private plan(
+    clicks: number,
+  ): Array<{ target: string; brightness: number; base: number }> {
+    const delta = clicks * this.options.config.brightnessStep;
+    const now = this.options.clock.monotonicNow();
+    const plan: Array<{ target: string; brightness: number; base: number }> =
+      [];
+    for (const [target, device] of this.litTargets()) {
+      const recent = this.recent.get(target);
+      const base =
+        recent && now - recent.at <= recentMs
+          ? recent.brightness
+          : (device.observed.brightness ?? device.effectiveDesired.brightness);
+      if (base === undefined) continue;
+      plan.push({
+        target,
+        base,
+        brightness: Math.min(100, Math.max(1, Math.round(base + delta))),
+      });
+    }
+    return plan;
+  }
+
+  private showBrightness(plan: ReadonlyArray<{ brightness: number }>): void {
+    this.show({
+      kind: 'brightness',
+      lights: plan.length,
+      percent:
+        plan.length === 0
+          ? null
+          : Math.round(
+              plan.reduce((sum, light) => sum + light.brightness, 0) /
+                plan.length,
+            ),
+    });
+  }
+
+  private adjust(clicks: number): void {
+    const delta = clicks * this.options.config.brightnessStep;
+    const now = this.options.clock.monotonicNow();
+    const plan = this.plan(clicks);
+    for (const { target, brightness } of plan)
+      this.recent.set(target, { brightness, at: now });
+    const changes = plan
+      .filter((light) => light.brightness !== light.base)
+      .map(({ target, brightness }) => ({ target, values: { brightness } }));
+    const sign = delta > 0 ? '+' : '';
+    this.log(
+      changes.length === 0
+        ? `lamp15 dial: turn ${sign}${delta} %: nothing to change`
+        : `lamp15 dial: turn ${sign}${delta} % on ${changes.length} light${changes.length === 1 ? '' : 's'}`,
+    );
+    if (changes.length === 0) return;
+    // One batched call: one engine publication for every light. Not awaited:
+    // a slow lamp must not hold the next click back, and a failure shows on
+    // that lamp and in the command ledger.
+    void this.options.capabilities
+      .invoke('lighting.setMany', { changes }, invocation)
+      .catch((error: unknown) =>
+        this.log(
+          `lamp15 dial: brightness failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+  }
+
+  private step(direction: 1 | -1): void {
+    let browse = this.browse;
+    if (!browse) {
+      const order = dialSceneOrder(this.options.scenes());
+      if (order.length === 0) return;
+      const current = order.findIndex(
+        (scene) => scene.id === this.options.lighting().currentScene,
+      );
+      browse = this.browse = {
+        order,
+        // From outside the strip, right starts at the first, left at the last.
+        index: current >= 0 ? current : direction > 0 ? -1 : order.length,
+        timer: undefined,
+      };
+    }
+    if (browse.timer !== undefined)
+      this.options.clock.clearTimeout(browse.timer);
+    const length = browse.order.length;
+    browse.index = (((browse.index + direction) % length) + length) % length;
+    browse.timer = this.options.clock.setTimeout(
+      () => this.choose(),
+      ROOM_DIAL_BROWSE_SETTLE_MS,
+    );
+    this.show({
+      kind: 'scenes',
+      scenes: browse.order,
+      index: browse.index,
+      state: 'browsing',
+    });
+  }
+
+  /** Selects the highlighted scene (the knob has settled, or a press). */
+  private choose(): void {
+    const browse = this.browse;
+    if (!browse) return;
+    if (browse.timer !== undefined)
+      this.options.clock.clearTimeout(browse.timer);
+    this.browse = null;
+    const chosen = browse.order[browse.index]!;
+    this.show({
+      kind: 'scenes',
+      scenes: browse.order,
+      index: browse.index,
+      state: 'selected',
+    });
+    if (chosen.id === this.options.lighting().currentScene) {
+      this.log(`lamp15 dial: browse ended on the current ${chosen.id}`);
+      return;
+    }
+    this.enqueue(() => this.activate(chosen.id, 'press and turn'));
+  }
+
+  private dropBrowse(): void {
+    if (!this.browse) return;
+    if (this.browse.timer !== undefined)
+      this.options.clock.clearTimeout(this.browse.timer);
+    this.browse = null;
+  }
+
   private async toggle(): Promise<void> {
     const lit = this.litTargets().length;
+    const sceneId = lit > 0 ? 'scene.all_off' : this.options.config.pressScene;
     await this.activate(
-      lit > 0 ? 'scene.all_off' : this.options.config.pressScene,
+      sceneId,
       lit > 0
         ? `press, ${lit} light${lit === 1 ? '' : 's'} on`
         : 'press, room dark',
+      { kind: 'toast', title: this.sceneName(sceneId), detail: null },
     );
   }
 
-  private async stepScene(clicks: number): Promise<void> {
-    const order = dialSceneOrder(this.options.scenes());
-    if (order.length === 0) return;
-    const index = order.indexOf(this.options.lighting().currentScene ?? '');
-    const base = index >= 0 ? index : clicks > 0 ? -1 : order.length;
-    const next =
-      (((base + clicks) % order.length) + order.length) % order.length;
-    await this.activate(
-      order[next]!,
-      `press and turn ${clicks > 0 ? '+' : ''}${clicks}`,
-    );
-  }
-
-  private async activate(sceneId: string, why: string): Promise<void> {
+  private async activate(
+    sceneId: string,
+    why: string,
+    view?: DialView,
+  ): Promise<void> {
     if (!this.options.scenes().some((scene) => scene.id === sceneId)) {
       this.log(`lamp15 dial: ${why}: no scene ${sceneId}`);
       return;
     }
     this.recent.clear();
+    if (view) this.show(view);
     this.log(`lamp15 dial: ${why} -> ${sceneId}`);
     await this.options.capabilities.invoke(
       'lighting.activateScene',
@@ -232,36 +411,21 @@ export class RoomDialService {
     );
   }
 
-  private async adjust(clicks: number): Promise<void> {
-    const delta = clicks * this.options.config.brightnessStep;
-    const now = this.options.clock.monotonicNow();
-    const changes: Array<{ target: string; brightness: number }> = [];
-    for (const [target, device] of this.litTargets()) {
-      const recent = this.recent.get(target);
-      const base =
-        recent && now - recent.at <= recentMs
-          ? recent.brightness
-          : (device.observed.brightness ?? device.effectiveDesired.brightness);
-      if (base === undefined) continue;
-      const brightness = Math.min(100, Math.max(1, Math.round(base + delta)));
-      this.recent.set(target, { brightness, at: now });
-      if (brightness !== base) changes.push({ target, brightness });
-    }
-    this.log(
-      changes.length === 0
-        ? `lamp15 dial: turn ${delta > 0 ? '+' : ''}${delta} %: nothing to change`
-        : `lamp15 dial: turn ${delta > 0 ? '+' : ''}${delta} % on ${changes.length} light${changes.length === 1 ? '' : 's'}`,
+  private sceneName(sceneId: string): string {
+    return (
+      this.options.scenes().find((scene) => scene.id === sceneId)?.name ??
+      sceneId
     );
-    // Each light on its own: a slow lamp must not hold the next click back,
-    // and a failure shows on that lamp and in the command ledger.
-    for (const { target, brightness } of changes)
-      void this.options.capabilities
-        .invoke('lighting.set', { target, values: { brightness } }, invocation)
-        .catch((error: unknown) =>
-          this.log(
-            `lamp15 dial: ${target} brightness ${brightness} failed: ${error instanceof Error ? error.message : String(error)}`,
-          ),
-        );
+  }
+
+  private show(view: DialView): void {
+    try {
+      this.options.show?.(view);
+    } catch (error) {
+      this.log(
+        `lamp15 dial: display failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private log(message: string): void {
