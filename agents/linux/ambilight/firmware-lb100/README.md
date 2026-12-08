@@ -11,8 +11,9 @@ install from OpenBeken, Wi-Fi (DHCP), HTTP and the UDP status, trial and confirm
 promotion to golden, and a rescue (a test image that hangs before confirming: watchdog,
 copy back, the bootloader reinstalls the golden image, no hand on the lamp). Light output:
 the channel mapping, instant changes, fades, render timing (about 245 ticks/s, no gap over
-10 ms), and the strip's response to duty, measured with a webcam ("Strip response"). Not
-yet: calibration, the escape hatch by power cuts, a revert to OpenBeken. Everything marked
+10 ms), the strip's response to duty and the white calibration, measured with a webcam
+("Strip response", "Calibration"), and the broadcast reception fix ("Known issues"). Not
+yet: the escape hatch by power cuts, a revert to OpenBeken. Everything marked
 _unverified_ still needs hardware.
 
 ## Hardware
