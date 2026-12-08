@@ -25,7 +25,8 @@ typedef struct {
     uint8_t peers;            // status clients the events go to
 } dial_stats_t;
 
-// GPIO2 interrupt, decoder task and ADC sampling. Call once at start-up.
+// GPIO2 interrupt, decoder task and ADC sampling. Call once at start-up, after
+// tcpip_adapter_init().
 void dial_start(void);
 void dial_get_stats(dial_stats_t *out);
 // A client asked for the status from this address and port (network order): it gets the

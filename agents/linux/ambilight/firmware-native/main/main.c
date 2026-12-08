@@ -2376,9 +2376,9 @@ void app_main(void)
     rear_init();
     rear_set_cfg(&s_cfg.rear);
     ws2812_hspi_init();
-    dial_start();
 
     wifi_start_zero_nvs();
+    dial_start();   // after the network stack is up: its task uses a socket
     start_http_server();
     xTaskCreate(lamp_task, "lamp", LAMP_TASK_STACK, NULL, LAMP_TASK_PRIO, &s_lamp_task);
 #if LAMP15_PROBE

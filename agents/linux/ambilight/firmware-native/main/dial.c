@@ -96,26 +96,30 @@ static int live_peers(peer_t *out, int64_t now)
     return n;
 }
 
-static void send_event(int sock, const uint8_t *pkt, int64_t now)
+static void send_event(int *sock, const uint8_t *pkt, int64_t now)
 {
-    if (sock < 0) return;
     peer_t peers[PEER_N];
     int n = live_peers(peers, now);
+    s_st.peers = (uint8_t)n;
+    if (n == 0) return;
+    // Opened on first use: a peer only exists once a status request came in over the
+    // network, so lwip is up by then. socket() before tcpip_adapter_init() asserts.
+    if (*sock < 0) *sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (*sock < 0) return;
     for (int i = 0; i < n; ++i) {
         struct sockaddr_in dst;
         memset(&dst, 0, sizeof(dst));
         dst.sin_family = AF_INET;
         dst.sin_addr.s_addr = peers[i].ip;
         dst.sin_port = peers[i].port;
-        if (sendto(sock, pkt, 8, 0, (struct sockaddr *)&dst, sizeof(dst)) == 8) s_st.sent++;
+        if (sendto(*sock, pkt, 8, 0, (struct sockaddr *)&dst, sizeof(dst)) == 8) s_st.sent++;
     }
-    s_st.peers = (uint8_t)n;
 }
 
 static void dial_task(void *arg)
 {
     (void)arg;
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    int sock = -1;
     uint8_t pkt[8];
     int64_t resend_at = 0;
     int64_t next_adc = mono_us();
@@ -179,10 +183,10 @@ static void dial_task(void *arg)
             pkt[5] = (uint8_t)ev.step;
             pkt[6] = ev.id;
             pkt[7] = 0;
-            send_event(sock, pkt, now);
+            send_event(&sock, pkt, now);
             resend_at = now + RESEND_US;
         } else if (resend_at != 0 && now >= resend_at) {
-            send_event(sock, pkt, now);
+            send_event(&sock, pkt, now);
             resend_at = 0;
         }
 
