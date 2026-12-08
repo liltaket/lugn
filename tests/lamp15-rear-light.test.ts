@@ -9,6 +9,10 @@ import { FakeClock } from '../src/core/clock.js';
 import { rearSolidBytes, solidByteToLinear } from '../src/core/lamp15.js';
 import { rgbToOklab } from '../src/core/rear-light.js';
 import type { Ownership, RoomState } from '../src/core/schemas.js';
+import type {
+  MusicFeatures,
+  MusicProfile,
+} from '../src/core/music-reactive.js';
 
 const rear = 'lighting.yeelight_monitor_back';
 
@@ -32,6 +36,7 @@ function setup(
     config?: Partial<RearLightConfig['music']>;
     multiColour?: RearLightConfig['multiColour'];
     ambilight?: { preset: 'off' | 'cinema' | 'gaming' };
+    beat?: { profile: MusicProfile };
   } = {},
 ) {
   const clock = new FakeClock(0);
@@ -87,6 +92,7 @@ function setup(
     for (const listener of musicListeners) listener();
   };
   let ready = true;
+  const featureListeners = new Set<(f: MusicFeatures) => void>();
   const frames: Array<{ at: number; frame: Float32Array }> = [];
   const decisions: string[] = [];
   const controller = new Lamp15RearLightController({
@@ -95,6 +101,17 @@ function setup(
     music,
     ...(options.ambilight
       ? { ambilight: () => options.ambilight!.preset }
+      : {}),
+    ...(options.beat
+      ? {
+          reactive: {
+            subscribe(listener: (f: MusicFeatures) => void) {
+              featureListeners.add(listener);
+              return () => featureListeners.delete(listener);
+            },
+            profile: () => options.beat!.profile,
+          },
+        }
       : {}),
     output: {
       streamReady: () =>
@@ -133,6 +150,16 @@ function setup(
     setReady: (value: boolean) => {
       ready = value;
     },
+    feature: (bass: number, onset = 0) => {
+      const f: MusicFeatures = {
+        receivedAt: clock.monotonicNow(),
+        level: [bass, 0.3, 0.2],
+        onset: [onset, 0, 0],
+        loudDb: -20,
+        silent: false,
+      };
+      for (const listener of featureListeners) listener(f);
+    },
   };
 }
 
@@ -145,6 +172,58 @@ const play = (key = 'track-1') => ({
 const peak = (frame: Float32Array) => Math.max(...frame);
 const solidPeak = (rgb: [number, number, number], brightness: number) =>
   Math.max(...rearSolidBytes(rgb, brightness, 100).map(solidByteToLinear));
+
+describe('lamp15 rear light following the beat', () => {
+  /** Music measurements every 10 ms for `ms`, a kick every 500 ms. */
+  const beat = (s: ReturnType<typeof setup>, ms: number) => {
+    for (let t = 0; t < ms; t += 10) {
+      s.feature(0.5, t % 500 === 0 ? 0.9 : 0);
+      s.clock.advanceBy(10);
+    }
+  };
+
+  it('a kick is drawn at once and flashes the look', () => {
+    const s = setup({ beat: { profile: 'beat' } });
+    s.setMusic(play());
+    s.clock.advanceBy(3_000);
+    beat(s, 2_000);
+    const before = s.frames.length;
+    const dim = peak(s.frames.at(-1)!.frame);
+    s.feature(0.9, 1);
+    // A frame went out with the kick, without waiting for the frame loop.
+    s.clock.advanceBy(0);
+    expect(s.frames.length).toBe(before + 1);
+    expect(peak(s.frames.at(-1)!.frame)).toBeGreaterThan(dim * 1.5);
+    expect(s.controller.reactiveProfile()).toBe('beat');
+  });
+
+  it('album leaves the calm look as it is', () => {
+    const calm = setup();
+    const album = setup({ beat: { profile: 'album' } });
+    for (const s of [calm, album]) {
+      s.setMusic(play());
+      s.clock.advanceBy(3_000);
+    }
+    for (let t = 0; t < 1_000; t += 10) {
+      album.feature(0.5, t % 500 === 0 ? 0.9 : 0);
+      album.clock.advanceBy(10);
+      calm.clock.advanceBy(10);
+    }
+    expect(Array.from(album.frames.at(-1)!.frame)).toEqual(
+      Array.from(calm.frames.at(-1)!.frame),
+    );
+  });
+
+  it('does not follow the beat while paused', () => {
+    const s = setup({ beat: { profile: 'beat' } });
+    s.setMusic({ ...play(), playback: 'paused' });
+    s.clock.advanceBy(3_000);
+    const count = s.frames.length;
+    s.feature(0.9, 1);
+    s.clock.advanceBy(0);
+    expect(s.frames.length).toBe(count);
+  });
+});
 
 describe('lamp15 rear light', () => {
   it('stays off the stream while nothing is playing and the colour is plain', () => {

@@ -11,6 +11,7 @@
 //!    packet) and [`preview`] (what the ambilight sees, on request)
 
 pub mod analyse;
+pub mod audio;
 pub mod color;
 pub mod config;
 pub mod deep;
@@ -22,4 +23,5 @@ pub mod probe;
 pub mod render;
 pub mod sim;
 pub mod temporal;
+pub mod under;
 pub mod wall;

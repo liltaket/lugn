@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UNDER_DESK_MODES } from '../core/lamp15-ambilight.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import { frontPercent, frontPermille, type Rgb } from '../core/lamp15.js';
 import {
@@ -135,6 +136,19 @@ export const Lb100ConfigSchema = z
       })
       .strict()
       .default({}),
+    /**
+     * The desk computer's screen ambilight on this strip, answered with the
+     * lamp15 ambilight request: where its one colour comes from in a film
+     * and in a game (`off`: not at all). Lugn only answers; the strip itself
+     * is driven by the computer.
+     */
+    ambilight: z
+      .object({
+        cinema: z.enum(UNDER_DESK_MODES).default('off'),
+        gaming: z.enum(UNDER_DESK_MODES).default('off'),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((config, context) => {

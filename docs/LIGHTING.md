@@ -7,6 +7,7 @@ The sections to open instead of the whole file:
 - [Goals](#goals) — what lighting must guarantee
 - [Scenes](#scenes) — room-wide presets, including dedicated WLED CCT white strips
 - [Monitor light bar on native firmware (lamp15)](#monitor-light-bar-on-native-firmware-lamp15), [Cleverio LB100 strip on native firmware](#cleverio-lb100-strip-on-native-firmware) — lights Lugn drives directly over UDP, the LB100's device details
+- [Music-reactive light](#music-reactive-light) — the rear and the LB100 following the beat: profiles, where the numbers come from, choosing per scene and situation
 - [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
 - [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
 - [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
@@ -232,8 +233,9 @@ their area. The cover's character picks the motion:
 | Vivid or high contrast (neon on dark) | gradient with two soft glints crossing in 26-34 s and a faint shimmer |
 | Soft, pastel or many colours          | slowly drifting gradient (23 s and 37 s periods)                      |
 
-Nothing follows the beat; the largest change between frames is under 2 % of
-full light. Tracks cross-fade over 2.5 s; a pause settles to a still gradient
+With the profile `album` (the default) nothing follows the beat and the
+largest change between frames is under 2 % of full light; the other profiles
+are in [Music-reactive light](#music-reactive-light). Tracks cross-fade over 2.5 s; a pause settles to a still gradient
 at `music.pausedLevel` (0.45) of the light; a gap shorter than 8 s keeps the
 look; when the music stops the rear fades back to its solid colour and the
 stream ends. The light follows the rear's own Lugn brightness
@@ -264,7 +266,8 @@ rear, and with which preset. Lugn answers on the display server:
 
 `GET /api/lamp15/ambilight` with `Authorization: Bearer <token>` (the
 variable's value, at least 16 characters; a missing variable stops startup)
-answers `200 {"ambilight":"off"|"cinema"|"gaming","reason":"<short>"}`. A
+answers `200 {"ambilight":"off"|"cinema"|"gaming","reason":"<short>"}`
+(plus `under`, below, when `lb100.ambilight` is set). A
 missing or wrong token gets `401 {"error":"unauthorized"}`, compared in
 constant time; other methods get 405; without `lamp15.ambilight` the path is a 404. The request needs the `Host` the display server accepts (its `publicUrl`
 host) and no query string, like every display route. The `display` section is
@@ -297,6 +300,33 @@ lamp falls back to almost nothing within its 2 s timeout instead of a bright
 accent. Every change of the answer is logged as
 `screen ambilight: <answer> (<reason>)`, and Dynamisk's decision carries the
 `screen` cue it follows.
+
+**The LB100 under the desk.** The same answer can put the LB100 strip on the
+screen ambilight too. It is one zone under the desk, so it shows one colour
+sampled from the picture; which part of the picture is set per preset:
+
+```json
+"lb100": {
+  "ambilight": { "cinema": "bottom", "gaming": "average" }
+}
+```
+
+| Mode       | Colour                                                           |
+| ---------- | ---------------------------------------------------------------- |
+| `off`      | the strip keeps Lugn's own light (default for both presets)      |
+| `bottom`   | the bottom quarter of the picture (`under_band` in the client)   |
+| `average`  | the whole picture                                                |
+| `weighted` | the whole picture, weighted towards the bottom                   |
+| `top`      | the bar's own top edge measurement (follows what the rear shows) |
+
+While the preset has a mode, the strip is on in Lugn, nobody set its colour
+by hand and its address is known, the answer carries
+`"under":{"mode":"bottom","host":"192.0.2.137"}`; otherwise `"under":null`.
+The client then streams DRGB16 to the strip next to the rear (2 s timeout, so
+it falls back to Lugn's colour when the client stops). It moves more slowly
+than the rear and keeps its summed drive on one side of the strip's supply
+step (see [Music-reactive light](#music-reactive-light)). `lb100.ambilight`
+needs `lamp15.ambilight`.
 
 The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
@@ -378,9 +408,12 @@ the scene as a recovery, never a manual change.
 **Realtime.** `Lb100Controller.sendFrame` streams linear light (three channels
 as DRGB16, five R, G, B, CW, WW as RGBCW16, or an LED strip's 3 × n frame as
 its mean) while the strip answers, is on, and no other sender streams; after
-the frame's timeout (1-10 s) the strip fades back to its own state. Nothing in
-Lugn streams to it yet: Dynamisk drives it with ordinary commands, and the
-desktop ambilight can stream to it directly (`lugn-ambilight --target wled`).
+the frame's timeout (1-10 s) the strip fades back to its own state. Lugn
+streams to it only for the beat ([Music-reactive light](#music-reactive-light));
+Dynamisk drives it with ordinary commands, and the desktop ambilight streams
+to it directly, as its own one-zone light under the desk
+([above](#rear-light-the-screen-ambilight-decided-by-dynamisk)) or as
+`lugn-ambilight --target wled`.
 
 **Device details.** The panel overview (`GET /ui/api/overview` and its event
 stream) carries `deviceInfo`, keyed by Lugn device id; the panel shows it under
@@ -410,6 +443,77 @@ Belysning → "Om enheterna". For the LB100:
 
 Every field but `kind`, `deviceId`, `link`, `reachable` and `ownStream` may be null: before first
 contact, or on firmware without that reading (0.1.18 has no guard fields).
+
+## Music-reactive light
+
+The monitor bar's rear and the LB100 can follow the beat. All analysis runs
+outside the lamps: `lugn-audio` (agents/linux/ambilight) on the computer that
+plays the music records what goes to its speakers, measures bass
+(35-150 Hz), mid (250-2000 Hz) and high (over 3 kHz) levels and onsets in
+5 ms steps, and sends them to Lugn as small UDP datagrams (port 21330, format
+in `src/adapters/audio-features.ts`). Lugn turns the numbers into light on top
+of the look the lamp already has. It only adds motion; it never turns a lamp
+on, and a missing or silent computer leaves every lamp on its calm look.
+Music that plays on the WiiM directly (Spotify Connect) does not pass the
+computer, so there are no numbers and the lamps stay calm.
+
+```json
+"musicReactive": {
+  "senders": ["192.0.2.20"],
+  "defaults": { "lighting.cleverio_bar": "pulse" },
+  "scenes": { "scene.party": { "lighting.cleverio_bar": "disco" } },
+  "situations": {
+    "music": { "lighting.yeelight_monitor_back": "pulse" },
+    "cinema": { "lighting.cleverio_bar": "album" }
+  }
+}
+```
+
+Without `musicReactive` Lugn opens no port and nothing follows the beat.
+`port` (21330), `senders` (IPv4 list, empty: anyone on the network; a
+stranger can at most make a lamp pulse), `supplyStep` (0.135). The keys of
+each table must be the lamp15 rear target or the LB100 target.
+
+| Profile (Hub name)    | Look                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------ |
+| `album` (Albumfärger) | the calm look as it is; nothing follows the beat (default)                                       |
+| `pulse` (Mjuk bas)    | a little dimmer, swelling softly with the bass, a small lift on kicks                            |
+| `beat` (Blink på bas) | dimmer between beats, a short flash on every kick                                                |
+| `disco` (Disco)       | the artwork colours one at a time, the next on a strong kick, flashes, white sparkles on hi-hats |
+| `wave` (Våg)          | the rear: a light wave from the middle outwards on every kick; the LB100 does `beat`             |
+
+**Which profile.** First match wins: the Hub setting ("Bakljuset i takt med
+musiken", "Ljuset under bordet i takt"; "Som scenen" passes on), then
+`situations` while the scene is Dynamisk (Musik counts as `music`, else
+Dynamisk's situation `desk`, `lounge`, `cinema` or `unknown`), then `scenes`
+by scene id, then `defaults`, else `album`. A change is logged as
+`beat profile <target>: <profile> (<from>)`.
+
+**The rear** follows the beat only in its music look (artwork while music
+plays, [above](#rear-light-music-and-accent-gradients)) and under the same
+conditions; the beat modulates the artwork gradient. A kick is drawn at once
+and frames go out every 16 ms while it reacts.
+
+**The LB100** takes the colour or white Lugn set as its base (Dynamisk's music
+colour, a scene's colour) and streams the beat over it (frames at most every
+10 ms, at once on a kick, 1 s timeout). It streams only while numbers arrive,
+the strip is on and answers, the screen ambilight does not use it, the room
+is not empty and nobody set its colour by hand; a white base pulses on the
+white channels. When the music stops the beat fades out over a second and
+the stream ends; the strip times out onto the same colour. Starts and stops
+are logged as `LB100 beat stream on|off (<reason>)`.
+
+**The supply step.** The LB100's power supply steps up about 50 % in light
+when the summed linear drive of its five channels rises through about
+`supplyStep` and falls back only well below. A pulse across that range would
+jump at random beats, so the stream stays on one side: while low it is capped
+at 0.85 × step until the wanted sum passes 1.2 × step, while high it is held
+at least at 0.75 × step until the wanted sum falls under 0.45 × step. The
+screen ambilight on the strip uses the same guard.
+
+**Latency.** The computer measures what it sends to the optical output; the
+WiiM adds its own delay after that, which is not yet measured. Measurement to
+lamp is the capture quantum (5 ms, ±10 ms jitter) plus the network.
 
 ## Automatic entry policy
 

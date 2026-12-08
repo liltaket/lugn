@@ -22,6 +22,7 @@ use lugn_ambilight::legacy::{Rgb, lamp_colour};
 use lugn_ambilight::preview;
 use lugn_ambilight::probe::{PicBox, Probe};
 use lugn_ambilight::render::{Renderer, Sender};
+use lugn_ambilight::under::{self, UnderLight};
 use lugn_ambilight::{color, patterns, sim};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -383,6 +384,8 @@ struct Options {
     fw_posts: Vec<String>,
     dump_config: bool,
     verbose: bool,
+    /// Single-zone light under the desk (LB100 native firmware): its address.
+    under_ip: Option<String>,
 }
 
 const USAGE: &str = "usage: lugn-ambilight --ip <bar ip> [--target bar|wled] [--leds 40] [--hz 30] [--secs N]
@@ -395,6 +398,7 @@ const USAGE: &str = "usage: lugn-ambilight --ip <bar ip> [--target bar|wled] [--
            [--lower-weight 1] [--deep-slices 3] [--slice-rows 48] [--deep-hz 10] [--capture-hz HZ]
            [--screen-width PX --screen-height PX] [--source screen|pattern:NAME|sim:SCENE]
            [--preview DIR|auto]  (writes DIR/preview.png + preview.json while DIR/want is fresh)
+  under the desk: [--under-ip IP] [--under bottom|average|weighted|top]  (one-zone strip, DRGB16)
   firmware hooks (off by default): [--fw-profile perf|quality] [--fw-post '/path?query']
   stock firmware: [--fade-ms 0] [--test-zones] [--restore-ct K --restore-bright N]
   other:   [--dump-config] [--verbose]";
@@ -421,6 +425,7 @@ fn parse_args() -> Result<Options> {
         fw_posts: Vec::new(),
         dump_config: false,
         verbose: false,
+        under_ip: None,
     };
     let mut restore_ct = None;
     let mut restore_bright = None;
@@ -436,6 +441,8 @@ fn parse_args() -> Result<Options> {
         let mut set = |key: &str, v: String| sets.push((key.to_owned(), Value::String(v)));
         match a.as_str() {
             "--ip" => o.ip = value("--ip")?,
+            "--under-ip" => o.under_ip = Some(value("--under-ip")?),
+            "--under" => set("under", value("--under")?),
             "--mode" => {
                 solid_mode = Some(match value("--mode")?.as_str() {
                     "solid" => true,
@@ -649,6 +656,9 @@ struct Shared {
     /// What the probe saw (sRGB cells), its size and why the box is what it is.
     view: Mutex<View>,
     want_view: AtomicBool,
+    /// The single-zone light's colour from the latest capture, and a counter.
+    under: Mutex<Option<(f64, [f32; 3])>>,
+    under_seq: AtomicU64,
 }
 
 #[derive(Default, Clone)]
@@ -941,7 +951,7 @@ fn capture_loop(
         // Live: this capture also takes the deep rows, and the slice thread idles.
         let live = plan.filter(|_| p.deep_live);
         *shared.deep_plan.lock().expect("deep plan lock") = plan.filter(|_| !p.deep_live);
-        let wanted = match live {
+        let mut wanted = match live {
             Some(plan) => (
                 area.0,
                 area.1,
@@ -950,6 +960,13 @@ fn capture_loop(
             ),
             None => area,
         };
+        // The light under the desk reads rows down to the picture's bottom edge.
+        let pic = eye.picture(p, &profile);
+        let under_rows = (o.under_ip.is_some() && p.under.needs_rows())
+            .then(|| under::rows(p.under, pic, p.under_band));
+        if under_rows.is_some() {
+            wanted.3 = wanted.3.max(pic.y1.saturating_sub(wanted.1));
+        }
         let probing = shared.probing.load(Ordering::Relaxed);
         let deeping = shared.deep_grabbing.load(Ordering::Relaxed);
         let t0 = Instant::now();
@@ -1002,6 +1019,26 @@ fn capture_loop(
             eye.measure(&strip, area, band, t, p, &profile, Some(&deep))
                 .clone()
         };
+        if o.under_ip.is_some() {
+            let c = match &under_rows {
+                Some(rows) => {
+                    let s = Strip {
+                        data: &g.data,
+                        stride: g.stride,
+                        width: g.width,
+                        height: g.height,
+                        x0: wanted.0 as usize,
+                        screen_width: size.0 as usize,
+                    };
+                    under::sample(&s, wanted.1, pic, rows, p.chroma_weight, p.bright_weight)
+                }
+                None => under::from_measurement(&m),
+            };
+            if let Some(c) = c {
+                *shared.under.lock().expect("under lock") = Some((t, c));
+                shared.under_seq.fetch_add(1, Ordering::Release);
+            }
+        }
         if eye.take_deep_wanted() {
             shared.deep_now.store(true, Ordering::Relaxed);
         }
@@ -1334,6 +1371,24 @@ fn run(o: &Options, stop: &Arc<AtomicBool>) -> Result<()> {
     let leds = if wled { o.leds } else { 3 };
     let mut renderer = Renderer::new(o.params.clone(), profile.clone(), leds, o.flip);
     let mut sender = Sender::default();
+    let under_sock = match &o.under_ip {
+        Some(ip) => {
+            let sock = UdpSocket::bind("0.0.0.0:0")?;
+            sock.connect((ip.as_str(), WLED_PORT))?;
+            eprintln!(
+                "under the desk: one zone to {ip} ({}, band {}, level {}, guard {})",
+                o.params.under.name(),
+                o.params.under_band,
+                o.params.under_level,
+                o.params.under_step
+            );
+            Some(sock)
+        }
+        None => None,
+    };
+    let mut under_light = UnderLight::default();
+    let mut under_sender = Sender::default();
+    let mut under_seen = 0u64;
     let period = Duration::from_secs_f32(1.0 / o.hz);
     let mut next = Instant::now();
     let mut last_t = 0.0f64;
@@ -1398,6 +1453,21 @@ fn run(o: &Options, stop: &Arc<AtomicBool>) -> Result<()> {
             seen = seq;
             if let Some(m) = shared.latest.lock().expect("latest lock").as_ref() {
                 renderer.observe_measurement(m);
+            }
+        }
+        if let Some(sock) = &under_sock {
+            let seq = shared.under_seq.load(Ordering::Acquire);
+            if seq != under_seen {
+                under_seen = seq;
+                if let Some((tc, c)) = *shared.under.lock().expect("under lock") {
+                    under_light.observe(tc, c, &o.params);
+                }
+            }
+            under_light.render(t, dt, &o.params, 2);
+            if under_sender.due(t, &under_light.packet) {
+                if let Err(error) = sock.send(&under_light.packet) {
+                    eprintln!("under: send failed: {error:#}");
+                }
             }
         }
         let t0 = Instant::now();
@@ -1554,6 +1624,22 @@ fn run(o: &Options, stop: &Arc<AtomicBool>) -> Result<()> {
                 show(out.get(out.len() / 2)),
                 show(out.last()),
             );
+            if under_sock.is_some() {
+                let u = under_light.out;
+                eprintln!(
+                    "  under ({}): out {:.3} {:.3} {:.3} (sum {:.3}, supply {})",
+                    o.params.under.name(),
+                    u[0],
+                    u[1],
+                    u[2],
+                    u[0] + u[1] + u[2],
+                    if under_light.guard.high {
+                        "high"
+                    } else {
+                        "low"
+                    }
+                );
+            }
             if o.verbose {
                 eprintln!(
                     "  LEDs L {:?} | cuts {}",

@@ -16,6 +16,13 @@ import {
   renderRearScene,
   type RearScene,
 } from '../core/rear-light.js';
+import {
+  modulateBar,
+  MusicReactor,
+  paletteFromLab,
+  type MusicFeatures,
+  type MusicProfile,
+} from '../core/music-reactive.js';
 import type { RoomState } from '../core/schemas.js';
 
 /** What is playing in the room and the look of its artwork, without blocking. */
@@ -66,6 +73,15 @@ export type RearLightOptions = {
    * leaves the rear to the computer's stream. Call `update()` when it changes.
    */
   ambilight?: () => 'off' | 'cinema' | 'gaming';
+  /**
+   * Music measurements from the computer and the profile to show them with
+   * (see core/music-reactive.ts). Without it the music look never follows
+   * the beat.
+   */
+  reactive?: {
+    subscribe(listener: (features: MusicFeatures) => void): () => void;
+    profile(): MusicProfile;
+  };
   config: RearLightConfig;
   onDecision?: (message: string) => void;
 };
@@ -92,6 +108,8 @@ const stopGraceMs = 8_000;
 const streamTimeoutS = 2;
 /** A still look is refreshed well inside the stream timeout. */
 const stillRefreshMs = 500;
+/** Frames while the look follows the beat: at most this often, but at once on a kick. */
+const reactiveFrameMs = 16;
 const settledAmount = 0.002;
 
 /**
@@ -134,6 +152,11 @@ export class Lamp15RearLightController {
   private lastDecision = '';
   private lastDecidedAt = -Infinity;
   private disposed = false;
+  /** The look the stream shows now (`music`, `paused`, `accent`, `plain`). */
+  private mode: string | null = null;
+  private readonly reactor = new MusicReactor();
+  private readonly calm = new Float32Array(LAMP15_REAR_LEDS * 3);
+  private palette: Array<[number, number, number]> = [];
 
   constructor(private readonly options: RearLightOptions) {
     this.musicEnabled = options.config.music.enabled;
@@ -142,7 +165,32 @@ export class Lamp15RearLightController {
     );
     if (options.music)
       this.unsubscribers.push(options.music.subscribe(() => this.update()));
+    if (options.reactive)
+      this.unsubscribers.push(
+        options.reactive.subscribe((features) => this.onFeatures(features)),
+      );
     this.update();
+  }
+
+  /** The profile the music look follows the beat with now. */
+  reactiveProfile(): MusicProfile {
+    return this.options.reactive?.profile() ?? 'album';
+  }
+
+  private onFeatures(features: MusicFeatures): void {
+    if (this.disposed) return;
+    this.reactor.profile = this.reactiveProfile();
+    this.reactor.observe(features);
+    if (
+      !this.streaming ||
+      this.mode !== 'music' ||
+      this.reactor.profile === 'album'
+    )
+      return;
+    const now = this.options.clock.monotonicNow();
+    const kick = features.onset[0] > 0 || features.onset[2] > 0;
+    // A kick shows at once; otherwise the frame loop carries on.
+    if (kick || now - this.lastSentAt >= reactiveFrameMs) this.arm(0);
   }
 
   /** The Hub's runtime switch for music mode. */
@@ -196,8 +244,10 @@ export class Lamp15RearLightController {
       this.fadeMs = want.fadeMs;
       this.key = want.key;
       this.scene = want.scene();
+      this.palette = this.scene ? paletteFromLab(this.scene.stops) : [];
       changed = true;
     }
+    this.mode = want.mode;
     if (want.amount !== this.amountTarget || want.level !== this.levelTarget)
       changed = true;
     this.amountTarget = want.amount;
@@ -365,6 +415,7 @@ export class Lamp15RearLightController {
 
   private stopStreaming(): void {
     this.streaming = false;
+    this.mode = null;
     this.key = null;
     this.scene = null;
     if (this.timer !== undefined) this.options.clock.clearTimeout(this.timer);
@@ -395,16 +446,31 @@ export class Lamp15RearLightController {
       this.amount = this.amountTarget;
     if (Math.abs(this.level - this.levelTarget) < this.levelTarget * 0.002)
       this.level = this.levelTarget;
-    if (this.scene)
+    const profile = this.reactiveProfile();
+    this.reactor.profile = profile;
+    this.reactor.advance(now);
+    const reacting =
+      this.mode === 'music' && profile !== 'album' && this.reactor.active;
+    if (this.scene) {
       renderRearScene(
         this.scene,
         this.motionMs,
         this.amount,
         this.level,
         this.positions,
-        this.target,
+        reacting ? this.calm : this.target,
       );
-    else fillFrame(this.solid[0], this.solid[1], this.solid[2], this.target);
+      if (reacting)
+        modulateBar(
+          profile,
+          this.reactor,
+          this.calm,
+          this.positions,
+          this.palette,
+          now,
+          this.target,
+        );
+    } else fillFrame(this.solid[0], this.solid[1], this.solid[2], this.target);
     const fade =
       this.fadeMs > 0 ? Math.min(1, (now - this.fadeStart) / this.fadeMs) : 1;
     if (fade < 1) mixFrames(this.from, this.target, ease(fade), this.out);
@@ -423,13 +489,19 @@ export class Lamp15RearLightController {
       this.note({ kind: 'none', reason: 'handed back' });
       return;
     }
-    const moving = !settled;
+    const moving = !settled || reacting;
     if (moving || now - this.lastSentAt >= stillRefreshMs - 1) this.send(now);
     if (!output.streamReady()) {
       this.stopStreaming();
       return;
     }
-    this.arm(moving ? 1000 / config.music.fps : stillRefreshMs);
+    this.arm(
+      reacting
+        ? reactiveFrameMs
+        : moving
+          ? 1000 / config.music.fps
+          : stillRefreshMs,
+    );
   }
 
   private send(now: number): void {

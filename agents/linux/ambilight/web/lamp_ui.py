@@ -31,6 +31,7 @@ AMBI_BIN = os.path.expanduser("~/.local/bin/lugn-ambilight")
 CONFIG_DIR = os.path.expanduser("~/.config/lugn-ambilight")
 REAR_MODES = ("auto", "off", "solid", "ambilight")
 PRESETS = ["cinema", "gaming", "subtle"]
+UNDER_MODES = ["bottom", "average", "weighted", "top"]
 PATTERNS = ["white", "grey75", "grey50", "grey25", "greys", "red", "green", "blue", "cyan",
             "magenta", "yellow", "primaries", "skin", "split", "marker", "sweep", "ramp", "black",
             "rgb_thirds", "warm"]
@@ -51,14 +52,21 @@ SETTINGS_SPEC = {
     "spread": ("float", 0, 1), "dark_enter": ("float", 0, 1), "dark_exit": ("float", 0, 1),
     "spark_gain": ("float", 0, 400), "spark_share": ("float", 0, 0.9), "spark_dark": ("float", 0, 1),
     "vibrance": ("float", 0, 3), "pastel_dim": ("float", 0, 1),
+    # The one-zone strip under the desk (LB100): same capture, one colour.
+    "under_ip": ("ipv4",), "under": (UNDER_MODES,), "under_band": ("float", 0.02, 1),
+    "under_level": ("float", 0, 1), "under_sat": ("float", 0, 3), "under_slow": ("float", 0.1, 20),
+    "under_step": ("float", 0, 1),
 }
+UNDER_KEYS = ["under", "under_band", "under_level", "under_sat", "under_slow", "under_step"]
 OVERRIDABLE = ["depth", "lower_weight", "sat", "contrast", "attack_ms", "release_ms", "slow_ms", "smooth_ms", "noise",
                "cut", "cut_ms", "highlight_cap", "chroma_preserve", "chroma_mult", "spread",
                "dark_enter", "dark_exit", "spark_gain", "spark_share", "spark_dark", "vibrance", "pastel_dim"]
 # Settings shared by all presets. The style overrides are kept per preset (`overrides`),
 # so what is set for cinema never leaks into gaming; the calibration profile applies to all.
 DEFAULTS = {"preset": "cinema", "proto": "drgb16", "quality": "full", "mode": "zones", "hz": 60,
-            "max_bright": 100, "off_after": 1.5, "box": "auto", "probe_hz": 1, "probe_slow_s": 8}
+            "max_bright": 100, "off_after": 1.5, "box": "auto", "probe_hz": 1, "probe_slow_s": 8,
+            "under_ip": "", "under": "bottom", "under_band": 0.25, "under_level": 0.6, "under_sat": 1.15,
+            "under_slow": 2, "under_step": 0.135}
 SETTINGS_VERSION = 4
 
 # Calibration profile: key -> (kind, lo, hi). Mirrors src/config.rs Profile::from_json.
@@ -108,6 +116,13 @@ def check(spec, name, v):
     if isinstance(kind, list):
         if v not in kind:
             raise BadInput("%s must be one of %s" % (name, ", ".join(kind)))
+        return v
+    if kind == "ipv4":
+        if v == "":
+            return v
+        if not isinstance(v, str) or not re.fullmatch(r"(\d{1,3})(\.\d{1,3}){3}", v) \
+                or any(int(x) > 255 for x in v.split(".")):
+            raise BadInput("%s must be an IPv4 address or empty" % name)
         return v
     if kind == "bool":
         if not isinstance(v, bool):
@@ -365,13 +380,14 @@ class App:
         alive = bool(self.proc and self.proc.poll() is None)
         if self.proc and not alive and t - self.started_t < 10:
             return  # the client just died: no restart loop, try again in a few seconds
-        wanted = (preset, self.lamp.ip) if preset else None
+        under = self.under_wanted(True)
+        wanted = (preset, self.lamp.ip, under) if preset else None
         act = follow.decide(self.running if alive else None, wanted)
         if act == "stop" or (act == "keep" and not alive and self.proc):
             self._stop_sources()  # off: nothing is sent, the lamp shows Lugn's light
         elif act in ("start", "restart"):
             self._stop_sources()
-            self._start_ambilight(preset)
+            self._start_ambilight(preset, under)
 
     def auto_tick(self):
         with LOCK:
@@ -407,7 +423,16 @@ class App:
     def patch_shown(self):
         return bool(self.patch_proc and self.patch_proc.poll() is None)
 
-    def ambi_cmd(self, preset=None):
+    def under_wanted(self, auto):
+        """(mode, host) for the strip under the desk, or None. Auto mode follows
+        Lugn's answer; an older Lugn that says nothing about it, and manual
+        ambilight, use this UI's own setting."""
+        if auto and self.follow.under is not follow.UNSAID:
+            return self.follow.under
+        s = self.settings
+        return (s["under"], s["under_ip"]) if s.get("under_ip") else None
+
+    def ambi_cmd(self, preset=None, under=None):
         s = self.settings
         preset = preset or s["preset"]
         ov = self.overrides.get(preset, {})
@@ -430,6 +455,11 @@ class App:
         for k in overrides:
             if ov.get(k, "") != "":
                 cmd += ["--set", "%s=%s" % (k, ov[k])]
+        if under is None and self.mode != "auto":
+            under = self.under_wanted(False)
+        if under and "under" in self._known:
+            cmd += ["--under-ip", under[1], "--set", "under=%s" % under[0]]
+            cmd += [x for k in UNDER_KEYS if k != "under" for x in ("--set", "%s=%s" % (k, s[k]))]
         return cmd
 
     # ---- "what the ambilight sees"
@@ -450,16 +480,18 @@ class App:
         except OSError:
             return None
 
-    def _start_ambilight(self, preset):
+    def _start_ambilight(self, preset, under=None):
         self.started_t = time.monotonic()
         if not self.lamp.ip:
             self.proc_exit = "waiting for the lamp to be found"
             return
         self.proc_exit = ""
         self._caps = None  # the binary may have been updated
-        self.proc_cmd = self.ambi_cmd(preset)
+        if under is None:
+            under = self.under_wanted(self.mode == "auto")
+        self.proc_cmd = self.ambi_cmd(preset, under)
         self.proc = subprocess.Popen(self.proc_cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-        self.running = (preset, self.lamp.ip)
+        self.running = (preset, self.lamp.ip, under)
         print("ambilight %s -> %s" % (preset, self.lamp.ip), flush=True)
         threading.Thread(target=self._read_proc, args=(self.proc,), daemon=True).start()
         threading.Thread(target=self._prefer_me, args=(self.lamp.ip,), daemon=True).start()
@@ -670,6 +702,7 @@ class App:
                 "ambi_exit": self.proc_exit, "running_preset": self.running[0] if running and self.running else None,
                 "follow": {"answer": f.answer, "reason": f.reason, "error": f.error, "why": self.follow_why,
                            "warning": self.follow_warning,
+                           "under": None if f.under is follow.UNSAID else f.under,
                            "age_s": round(time.monotonic() - f.ok_t, 1) if f.ok_t is not None else None},
                 "lamp_ip": self.lamp.ip, "lamp_note": self.lamp_note, "prefer_note": self.prefer_note,
                 "settings": self.view(), "solid": self.solid,
@@ -723,8 +756,8 @@ def follow_loop(app, stop, sleep=time.sleep):
                 print("warning: " + warning, flush=True)
                 warned = warning
             try:
-                answer, reason = follow.fetch(url, token)
-                app.follow.on_answer(t, answer, reason)
+                answer, reason, under = follow.fetch(url, token)
+                app.follow.on_answer(t, answer, reason, under)
             except ValueError as e:
                 app.follow.on_error(t, str(e))
             delay = app.follow.delay()
@@ -788,6 +821,7 @@ pre{background:#1b1b1b;padding:.6em;overflow:auto;font-size:12px}.row{margin:.35
 <div id=auto class=row></div>
 <div class=row>Preset <span id=presets></span> <span class=hint>(the one manual Ambilight runs and the overrides below belong to; in Auto, Lugn picks cinema or gaming)</span></div>
 <div id=set></div>
+<div class=row>Under the desk (LB100) <span id=unders></span> <span class=hint>(one colour for the whole strip, from the same screen capture; set its address below)</span></div>
 <h3>Style overrides for <span id=ovp></span> <span class=hint>(empty = preset value, shown greyed; each preset keeps its own; the calibration below applies to all)</span></h3><div id=ovr></div>
 <button onclick=saveSet()>Save and restart ambilight</button> <button onclick="if(confirm('Clear the overrides of this preset?'))api('/api/overrides/clear',{}).then(()=>{first=true;poll()})">Clear overrides of this preset</button>
 <h2>What the ambilight sees</h2>
@@ -814,7 +848,11 @@ pre{background:#1b1b1b;padding:.6em;overflow:auto;font-size:12px}.row{margin:.35
 <script>
 const MODES=[['auto','Auto (follows Lugn)'],['off','Off'],['solid','Solid'],['ambilight','Ambilight'],['rainbow','Rainbow'],['scanner','Scanner'],['thirds','R/G/B thirds'],['pulse','Pulse wave']];
 const SET=[['proto','select','drgb8,drgb16','drgb16 needs firmware 0.3.0'],['quality','select','full,fast'],['mode','select','zones,solid'],['hz','n',10,120],['max_bright','n',1,100],['off_after','n',0,60,0.1],
- ['box','select','auto,full','auto finds the picture (black bars, a video window in a browser); full always reads the whole screen'],['probe_hz','n',0,5,0.25,'checks per second for the picture while it is being found or the band sees it change (black bars appearing, the edges going dark or lit)'],['probe_slow_s','n',0.5,600,0.5,'seconds between checks while the picture holds still']];
+ ['box','select','auto,full','auto finds the picture (black bars, a video window in a browser); full always reads the whole screen'],['probe_hz','n',0,5,0.25,'checks per second for the picture while it is being found or the band sees it change (black bars appearing, the edges going dark or lit)'],['probe_slow_s','n',0.5,600,0.5,'seconds between checks while the picture holds still'],
+ ['under_ip','txt','','LB100 under the desk: its address (empty = off). It gets one colour for the whole picture.'],['under','select','bottom,average,weighted,top','bottom: the lowest part of the picture; average: the whole picture; weighted: the whole picture, more towards the bottom; top: the same as the bar'],
+ ['under_band','n',0.02,1,0.01,'bottom: share of the picture height it reads'],['under_level','n',0,1,0.05,'its brightness for a fully bright picture'],['under_sat','n',0,3,0.05,'colour strength (1 = as on screen)'],
+ ['under_slow','n',0.1,20,0.1,'how much calmer than the bar it follows changes (2 = half as fast)'],['under_step','n',0,1,0.005,'power-supply guard: summed level where the strip\'s supply steps up (0 = off)']];
+const UNDER=['bottom','average','weighted','top'];
 const OVR=[['depth',0.02,0.9,0.01,'how far down the picture the light looks, as a share of its height (0.82 = down to just above where subtitles start). The top always counts most.'],['lower_weight',0,3,0.05,'how much the picture lower down counts. Where the top is dark (night sky, black ceiling) a fire or lamp further down still colours the light there, a bit dimmer; where the top is lit it barely matters. 0 = top only.'],['sat',0,3,0.05],['contrast',0,2,0.05],['attack_ms',0,5000,5],['release_ms',0,10000,10],['slow_ms',0,20000,50],['smooth_ms',0,2000,5],['noise',0.001,0.5,0.005],['cut',0.01,2,0.01],['cut_ms',0,2000,5],['highlight_cap',0,100,0.5],['chroma_preserve',0,1,0.05],['chroma_mult',0.1,10,0.1],['spread',0,1,0.05],['dark_enter',0,1,0.01],['dark_exit',0,1,0.01],['spark_gain',0,400,1,'how much a small coloured light in a dark scene (a lamp, a fire, a lit window) counts. Grey and white things never count extra. 0 = off.'],['spark_share',0,0.9,0.05,'the largest part of the light of one spot such small lights may take (0.2 = a fifth).'],['spark_dark',0,1,0.002,'how dark the surroundings must be before small lights count extra (smaller = only in really dark scenes).'],['vibrance',0,3,0.05,'more colour for pale, light colours (haze, pastel sky), so the wall shows the tint and not white. Grey and white stay as they are. 0 = off.'],['pastel_dim',0,1,0.05,'dims light, pale colours a little so a pale sky does not light the wall like a white lamp. 0 = off.']];
 const PROF=[['white.0','White gain R',0,2,0.01,'Red share of white. Lower it if a white screen looks pink or orange on the wall.'],
  ['white.1','White gain G',0,2,0.01,'Green share of white. Lower it if white looks greenish.'],
@@ -847,14 +885,16 @@ async function setRear(m,extra){await api('/api/rear',Object.assign({mode:m,ms:+
 function solid(){const [r,g,b]=hex($('col').value),k=$('cbr').value/100;setRear('solid',{r:Math.round(r*k),g:Math.round(g*k),b:Math.round(b*k)})}
 async function front(on){await api('/api/front',{on:!!on,bright:+$('fb').value,ct:+$('fc').value,ms:+$('fm').value});poll()}
 async function lampAct(a){const r=await api('/api/lamp',{action:a});if(a=='revert')alert(JSON.stringify(r));pollDiag()}
-async function saveSet(){const o={};for(const s of SET){const e=$('s_'+s[0]);o[s[0]]=s[1]=='chk'?e.checked:(s[1]=='select'?e.value:+e.value)}
+async function saveSet(){const o={};for(const s of SET){const e=$('s_'+s[0]);o[s[0]]=s[1]=='chk'?e.checked:(s[1]=='select'||s[1]=='txt'?e.value.trim():+e.value)}
  for(const s of OVR){const v=$('o_'+s[0]).value.trim();o[s[0]]=v===''?'':+v}await api('/api/settings',o);poll()}
 async function preset(p){await api('/api/preset',{preset:p});first=true;poll()}
 function autoLine(s){const f=s.follow;let t=`Auto: ${f.why}`;if(f.answer)t+=` | Lugn says ${f.answer}${f.reason?' ('+f.reason+')':''}${f.age_s!==null?`, ${f.age_s} s ago`:''}`;
- if(f.error)t+=` | ${f.error}`;if(f.warning)t+=` | ${f.warning}`;if(s.mode!='auto')t+=' | not in use: a manual mode is on (press Auto to follow Lugn again)';return t}
+ if(f.under)t+=` | under the desk: ${f.under[0]}`;if(f.error)t+=` | ${f.error}`;if(f.warning)t+=` | ${f.warning}`;if(s.mode!='auto')t+=' | not in use: a manual mode is on (press Auto to follow Lugn again)';return t}
 $('modes').innerHTML=MODES.map(m=>`<button id="m_${m[0]}" onclick="setRear('${m[0]}')">${m[1]}</button>`).join('');
 $('presets').innerHTML=['cinema','gaming','subtle'].map(p=>`<button id="p_${p}" onclick="preset('${p}')">${p}</button>`).join('');
-$('set').innerHTML=SET.map(s=>{let i;if(s[1]=='chk')i=`<input type=checkbox id=s_${s[0]}>`;else if(s[1]=='select')i=`<select id=s_${s[0]}>${s[2].split(',').map(o=>`<option>${o}</option>`).join('')}</select>`;else i=`<input type=number id=s_${s[0]} min=${s[2]} max=${s[3]} step=${s[4]||1}>`;return `<div class=row><label>${s[0]}</label>${i} <span class=hint>${s[1]=='select'?(s[3]||''):(s[5]||'')}</span></div>`}).join('');
+async function under(m){await api('/api/settings',{under:m});first=true;poll()}
+$('unders').innerHTML=UNDER.map(m=>`<button id="u_${m}" onclick="under('${m}')">${m}</button>`).join('');
+$('set').innerHTML=SET.map(s=>{let i;if(s[1]=='chk')i=`<input type=checkbox id=s_${s[0]}>`;else if(s[1]=='txt')i=`<input id=s_${s[0]} size=16 placeholder="off">`;else if(s[1]=='select')i=`<select id=s_${s[0]}>${s[2].split(',').map(o=>`<option>${o}</option>`).join('')}</select>`;else i=`<input type=number id=s_${s[0]} min=${s[2]} max=${s[3]} step=${s[4]||1}>`;return `<div class=row><label>${s[0]}</label>${i} <span class=hint>${s[1]=='select'||s[1]=='txt'?(s[3]||''):(s[5]||'')}</span></div>`}).join('');
 $('ovr').innerHTML=OVR.map(s=>`<div class=row><label>${s[0]}</label><input type=number id=o_${s[0]} min=${s[1]} max=${s[2]} step=${s[3]}> <span class=hint>${s[4]||''}</span></div>`).join('');
 $('prof').innerHTML=PROF.map(s=>`<div class=row><label>${s[1]}</label><input type=range id=pr_${s[0].replace('.','_')} min=${s[2]} max=${s[3]} step=${s[4]} oninput="profIn('${s[0]}',this.value)"><input type=number id=pn_${s[0].replace('.','_')} min=${s[2]} max=${s[3]} step=${s[4]} onchange="profIn('${s[0]}',this.value)"><div class=hint>${s[5]}</div></div>`).join('')
  +`<div class=row><label>Flip LEDs</label><input type=checkbox id=pr_flip onchange="profSend({flip:this.checked})"><div class=hint>The bar receives its LEDs right to left: on for this bar. Turn it off if left and right are swapped on the wall.</div></div>`
@@ -880,6 +920,7 @@ $('pat').innerHTML=['white','grey75','grey50','grey25','greys','red','green','bl
 async function poll(){try{const s=await api('/api/state');cur=s;
 for(const m of MODES){const k=s.mode=='effect:'+m[0]||s.mode==m[0];$('m_'+m[0]).className=k?'on':''}
 for(const p of s.presets)$('p_'+p).className=s.settings.preset==p?'on':'';
+for(const m of UNDER)$('u_'+m).className=s.settings.under_ip&&s.settings.under==m?'on':'';
 $('ovp').textContent=s.settings.preset;$('auto').textContent=autoLine(s);
 if(first||$('ovp').dataset.p!==s.settings.preset){$('ovp').dataset.p=s.settings.preset;for(const k in s.settings){const e=$('s_'+k)||$('o_'+k);if(!e)continue;if(e.type=='checkbox')e.checked=s.settings[k];else e.value=s.settings[k]}
  prof=s.profile;showProf();$('plist').innerHTML=s.profiles.map(p=>`<option>${p}</option>`).join('');fillPreset();first=false}

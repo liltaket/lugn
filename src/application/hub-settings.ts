@@ -12,6 +12,10 @@ import {
   type HubSettings,
 } from '../core/hub-settings.js';
 import type { Condition, HubRule } from '../core/hub-rules.js';
+import {
+  MUSIC_PROFILE_LABELS,
+  MUSIC_PROFILES,
+} from '../core/music-reactive.js';
 import type { DisplayPowerSettingsService } from './display-power-settings-service.js';
 import type { PresenceFeedback } from './presence-feedback.js';
 
@@ -28,6 +32,8 @@ export type HubSettingsDependencies = {
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
   /** Offered only when the monitor bar's rear light has a music mode. */
   musicLight?: boolean;
+  /** Beat settings offered for the lamps that can follow the beat. */
+  beat?: { rear: boolean; under: boolean };
   /** Told after every change to Lugn's own settings. */
   onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
@@ -221,6 +227,30 @@ export class HubSettingsService {
         },
         apply: (value) => this.saveOwn({ musicLight: value as boolean }),
       });
+    const beat = this.options.beat;
+    const beatChoices = [
+      { value: 0, label: 'Som scenen' },
+      ...MUSIC_PROFILES.map((profile, index) => ({
+        value: index + 1,
+        label: MUSIC_PROFILE_LABELS[profile],
+      })),
+    ];
+    const beatRows: Array<['rearBeat' | 'underBeat', string, boolean]> = [
+      ['rearBeat', 'Bakljuset i takt med musiken', beat?.rear === true],
+      ['underBeat', 'Ljuset under bordet i takt', beat?.under === true],
+    ];
+    for (const [id, label, offered] of beatRows)
+      if (offered)
+        entries.push({
+          item: {
+            id,
+            label,
+            kind: 'choice',
+            value: this.settings[id],
+            choices: beatChoices,
+          },
+          apply: (value) => this.saveOwn({ [id]: value as number }),
+        });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],
       ['away', 'Mörka skärmar när ingen är hemma'],

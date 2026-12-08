@@ -20,6 +20,8 @@ import {
 import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
 import { Lamp15ConfigSchema } from '../adapters/lamp15.js';
 import { Lb100ConfigSchema } from '../adapters/lb100.js';
+import { MusicReactiveSourceSchema } from '../adapters/audio-features.js';
+import { MUSIC_PROFILES } from '../core/music-reactive.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
@@ -508,6 +510,26 @@ const LyricsConfigSchema = z
   })
   .strict();
 
+const MusicProfileSchema = z.enum(MUSIC_PROFILES);
+const ProfilePerLampSchema = z.record(z.string(), MusicProfileSchema);
+
+/** See docs/LIGHTING.md, "Music-reactive light". */
+export const MusicReactiveConfigSchema = MusicReactiveSourceSchema.extend({
+  /** Per lamp when no scene or situation says otherwise (absent: `album`). */
+  defaults: ProfilePerLampSchema.default({}),
+  /** Per scene id, per lamp. */
+  scenes: z.record(z.string(), ProfilePerLampSchema).default({}),
+  /** Under Dynamisk (and Musik, as `music`), per situation, per lamp. */
+  situations: z
+    .partialRecord(
+      z.enum(['music', 'desk', 'lounge', 'cinema', 'unknown']),
+      ProfilePerLampSchema,
+    )
+    .default({}),
+  /** LB100: summed linear drive where its supply steps up (0 = no guard). */
+  supplyStep: z.number().min(0).max(1).default(0.135),
+}).strict();
+
 const FileConfigSchema = z
   .object({
     http: z
@@ -542,6 +564,12 @@ const FileConfigSchema = z
      * of its own, not mapped in homeAssistant.entities.
      */
     lb100: Lb100ConfigSchema.optional(),
+    /**
+     * Music-reactive light: the computer's music measurements (lugn-audio)
+     * and which profile each beat-capable lamp (the lamp15 rear, the LB100)
+     * shows them with, per scene and per Dynamisk situation.
+     */
+    musicReactive: MusicReactiveConfigSchema.optional(),
     lightingControlModes: LightingControlModesSchema.default({}),
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
@@ -688,6 +716,38 @@ const FileConfigSchema = z
     const configuredLights = new Set(
       Object.keys(config.homeAssistant.entities),
     );
+    if (config.musicReactive) {
+      const beatLamps = new Set<string>([
+        ...(config.lamp15 ? [config.lamp15.rear.target] : []),
+        ...(config.lb100 ? [config.lb100.target] : []),
+      ]);
+      const check = (
+        table: Record<string, string>,
+        path: Array<string | number>,
+      ) => {
+        for (const target of Object.keys(table))
+          if (!beatLamps.has(target))
+            context.addIssue({
+              code: 'custom',
+              path: [...path, target],
+              message: `${target} cannot follow the beat: only the lamp15 rear and the LB100 can`,
+            });
+      };
+      check(config.musicReactive.defaults, ['musicReactive', 'defaults']);
+      for (const [scene, table] of Object.entries(config.musicReactive.scenes))
+        check(table, ['musicReactive', 'scenes', scene]);
+      for (const [situation, table] of Object.entries(
+        config.musicReactive.situations,
+      ))
+        check(table, ['musicReactive', 'situations', situation]);
+    }
+    if (config.lb100?.ambilight && !config.lamp15?.ambilight)
+      context.addIssue({
+        code: 'custom',
+        path: ['lb100', 'ambilight'],
+        message:
+          'lb100.ambilight is answered with the lamp15 ambilight request: configure lamp15.ambilight',
+      });
     if (config.lb100) {
       const target = config.lb100.target;
       if (configuredLights.has(target))
@@ -872,6 +932,7 @@ export type RuntimeConfig = {
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
   lb100?: z.output<typeof Lb100ConfigSchema>;
+  musicReactive?: z.output<typeof MusicReactiveConfigSchema>;
   lamp15?: Omit<z.output<typeof Lamp15ConfigSchema>, 'ambilight'> & {
     /** The screen ambilight request, with its bearer token resolved. */
     ambilight?: { token: string; enterMs: number; leaveMs: number };
@@ -1128,6 +1189,9 @@ export function loadRuntimeConfig(
       ? {}
       : { lamp15: loadLamp15Config(fileConfig.lamp15, environment) }),
     ...(fileConfig.lb100 === undefined ? {} : { lb100: fileConfig.lb100 }),
+    ...(fileConfig.musicReactive === undefined
+      ? {}
+      : { musicReactive: fileConfig.musicReactive }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),

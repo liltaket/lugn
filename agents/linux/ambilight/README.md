@@ -10,8 +10,10 @@ part of the picture above its real position.
 Parts:
 
 - `src/` - `lugn-ambilight`, the client (Rust): screen capture through KWin, analysis,
-  temporal filter, calibration, UDP output to the bar. `ambisim` simulates and
-  benchmarks it without a screen or network.
+  temporal filter, calibration, UDP output to the bar (and, optionally, one colour to
+  the [LB100 under the desk](#under-the-desk-lb100)). `ambisim` simulates and
+  benchmarks it without a screen or network. `lugn-audio` measures the music the PC
+  plays for Lugn's [music-reactive light](#music-measurements-lugn-audio).
 - `web/` - a small web UI and service (Python, standard library only): finds the bar on
   the LAN, starts and stops the client, follows [Lugn](#auto-mode-follows-lugn) in auto
   mode, calibration and a live preview of what the client sees.
@@ -62,8 +64,12 @@ restarts) the web UI asks it every second what the rear light should do:
 ```
 GET <url>/api/lamp15/ambilight
 Authorization: Bearer <token>
--> {"ambilight": "off" | "cinema" | "gaming", "reason": "..."}
+-> {"ambilight": "off" | "cinema" | "gaming", "reason": "...",
+    "under": {"mode": "bottom", "host": "192.0.2.137"} | null}
 ```
+
+`under` is there only when Lugn is configured for the strip under the desk; when it is
+absent the UI's own under-desk setting applies, `null` means no strip.
 
 - `cinema` / `gaming`: the client runs with that preset and your calibration. It is
   restarted only when the wanted preset or the bar's address changes.
@@ -85,6 +91,48 @@ The token is never logged; the UI warns if other users can read the file. Any se
 that answers the request above can take Lugn's place. The manual buttons (Ambilight,
 Solid, Off, effects) override auto mode until **Auto** is pressed again; the UI shows
 Lugn's current answer and reason.
+
+## Under the desk (LB100)
+
+The same capture can also light the Cleverio LB100 strip under the desk (Lugn's own
+firmware, `firmware-lb100/`). It is one zone, so it gets one colour, streamed as a
+single-LED DRGB16 frame to UDP 21324 with a 2 s timeout next to the bar's frames. Which
+part of the picture it shows is an experiment; pick in the web UI ("Under the desk
+(LB100)") or with `--set under=MODE`:
+
+| Mode       | Colour                                                     |
+| ---------- | ---------------------------------------------------------- |
+| `bottom`   | the bottom `under_band` (0.25) of the picture              |
+| `average`  | the whole picture                                          |
+| `weighted` | the whole picture, weighted towards the bottom (0.25 + y²) |
+| `top`      | the bar's own top-edge measurement (no extra screen read)  |
+
+Near-white and grey pixels count a quarter. The colour moves `under_slow` (2) times
+slower than the bar, at `under_sat` (1.15) saturation and `under_level` (0.6) of full
+light. The strip's power supply steps up about 50 % when the summed drive crosses about
+`under_step` (0.135); the output stays on one side of that step with hysteresis, so dark
+scenes do not make the strip jump. `under_step=0` turns the guard off. In auto mode Lugn
+decides whether and how the strip takes part (`lb100.ambilight` in Lugn's configuration);
+by hand, set the strip's address in the web UI or pass `--under-ip`.
+
+## Music measurements (lugn-audio)
+
+`lugn-audio` lets Lugn's lamps follow the beat. It records what the PC sends to an output
+(PipeWire monitor through `pw-record`, 48 kHz), measures bass (35-150 Hz), mid
+(250-2000 Hz) and high (over 3 kHz) levels and onsets every 5 ms, and sends a 24-byte
+datagram to Lugn every 10 ms, at once on an onset and twice a second while silent. It
+records only while some application plays to that output, checked once a second, and
+stops two seconds after the music. No audio is stored or sent: only those numbers.
+Lugn decides what the lamps do with them (`musicReactive`, see Lugn's
+`docs/LIGHTING.md`).
+
+```sh
+cargo build --release --bin lugn-audio
+./target/release/lugn-audio --to <lugn host>:21330 --sink <output name> --verbose
+pactl list sinks short    # the output names
+```
+
+Music that plays on a network speaker directly (not through this PC) cannot be measured.
 
 ## Presets and calibration
 
@@ -389,6 +437,8 @@ native firmware is per LED.
 | `--screen-width` / `--screen-height`                  | xrandr                                  | logical size of the primary output                                                                                                                                                                          |
 | `--preview DIR\|auto`                                 | off                                     | write `DIR/preview.png` + `preview.json` every 0.5 s while `DIR/want` is younger than 5 s; `auto` = `$XDG_RUNTIME_DIR/lugn-ambilight`; files are 0600 in a 0700 directory and deleted when the client stops |
 | `--fw-profile perf\|quality`, `--fw-post /path?query` | off                                     | POST to the bar's HTTP port at start (firmware 0.3.0 hooks)                                                                                                                                                 |
+| `--under-ip IP`                                       | off                                     | also stream one colour to an LB100 strip under the desk ([Under the desk](#under-the-desk-lb100))                                                                                                           |
+| `--under bottom\|average\|weighted\|top`              | bottom                                  | which part of the picture the strip shows (same as `--set under=`); `under_band`, `under_level`, `under_sat`, `under_slow`, `under_step` are `--set` keys                                                   |
 | `--dump-config`                                       |                                         | print effective params, profile, patterns, presets as JSON                                                                                                                                                  |
 | `--verbose`                                           |                                         | per-LED lightness and cut count in the stats line                                                                                                                                                           |
 

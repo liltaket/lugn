@@ -1,7 +1,9 @@
 """Auto mode: the rear light follows Lugn (stdlib only, no I/O in the state logic).
 
 Lugn answers `GET <url>/api/lamp15/ambilight` (header `Authorization: Bearer
-<token>`) with {"ambilight": "off" | "cinema" | "gaming", "reason": "..."}. `url` and
+<token>`) with {"ambilight": "off" | "cinema" | "gaming", "reason": "..."} and, from
+Lugn versions that know the strip under the desk, "under": {"mode": "bottom" |
+"average" | "weighted" | "top", "host": "<LB100 address>"} or null. `url` and
 `token` come from ~/.config/lugn-ambilight/follow.json. "cinema"/"gaming": run the
 ambilight with that preset; "off": stop it and send nothing, so the lamp goes back to
 Lugn's own light. No config, or no answer for longer than `STALE_S`: off.
@@ -13,6 +15,9 @@ import urllib.error
 import urllib.request
 
 ANSWERS = ("off", "cinema", "gaming")
+UNDER_MODES = ("bottom", "average", "weighted", "top")
+# The answer did not say anything about the strip under the desk (older Lugn).
+UNSAID = "unsaid"
 STALE_S = 20.0
 POLL_S = 1.0
 MAX_BACKOFF_S = 8.0
@@ -46,16 +51,43 @@ def read_config(path):
     return url.rstrip("/"), token, warning
 
 
-def parse_answer(body):
-    """(ambilight, reason) from Lugn's JSON answer; ValueError if it is not one."""
+def parse_under(data):
+    """(mode, host) for the strip under the desk, None for off, UNSAID if absent."""
+    if "under" not in data:
+        return UNSAID
+    u = data["under"]
+    if u is None:
+        return None
+    if not isinstance(u, dict) or u.get("mode") not in UNDER_MODES:
+        raise ValueError("answer has an invalid 'under'")
+    host = u.get("host")
+    parts = host.split(".") if isinstance(host, str) else []
+    if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        raise ValueError("answer has an invalid 'under.host'")
+    return u["mode"], host
+
+
+def parse_full(body):
+    """(ambilight, reason, under) from Lugn's JSON answer; ValueError if it is not one."""
+    data = _load(body)
+    reason = data.get("reason", "")
+    return data["ambilight"], reason if isinstance(reason, str) else "", parse_under(data)
+
+
+def _load(body):
     try:
         data = json.loads(body)
     except (TypeError, ValueError, UnicodeDecodeError):
         raise ValueError("answer is not JSON")
     if not isinstance(data, dict) or data.get("ambilight") not in ANSWERS:
         raise ValueError("answer has no valid 'ambilight'")
-    reason = data.get("reason", "")
-    return data["ambilight"], reason if isinstance(reason, str) else ""
+    return data
+
+
+def parse_answer(body):
+    """(ambilight, reason) from Lugn's JSON answer; ValueError if it is not one."""
+    ambilight, reason, _ = parse_full(body)
+    return ambilight, reason
 
 
 def fetch(url, token, timeout=3.0):
@@ -65,7 +97,7 @@ def fetch(url, token, timeout=3.0):
                                           "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return parse_answer(r.read(4096))
+            return parse_full(r.read(4096))
     except urllib.error.HTTPError as e:
         raise ValueError("Lugn answered HTTP %d" % e.code)
     except (urllib.error.URLError, OSError) as e:
@@ -82,11 +114,13 @@ class FollowState:
         self.ok_t = None        # time of the last valid answer
         self.error = ""         # last problem (empty after a valid answer)
         self.failures = 0
+        self.under = UNSAID     # (mode, host), None (off) or UNSAID
 
-    def on_answer(self, t, answer, reason=""):
+    def on_answer(self, t, answer, reason="", under=UNSAID):
         if answer not in ANSWERS:
             raise ValueError(answer)
         self.answer, self.reason, self.ok_t = answer, reason, t
+        self.under = under
         self.error, self.failures = "", 0
 
     def on_error(self, t, error):
@@ -96,6 +130,7 @@ class FollowState:
     def on_no_config(self, t, error):
         """No usable follow.json: off at once (there is nothing to wait for)."""
         self.answer, self.reason, self.ok_t = None, "", None
+        self.under = UNSAID
         self.on_error(t, error)
 
     def wanted(self, t):
@@ -119,7 +154,7 @@ class FollowState:
 
 def decide(running, wanted):
     """What to do with the ambilight client. `running` and `wanted` are
-    (preset, lamp ip) or None. Returns "start", "restart", "stop" or "keep"."""
+    (preset, lamp ip[, under-desk strip]) or None. Returns "start", "restart", "stop" or "keep"."""
     if wanted is None or wanted[1] is None:
         return "stop" if running else "keep"
     if running is None:

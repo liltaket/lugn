@@ -41,6 +41,10 @@
     "target": "lighting.cleverio_bar",
     "host": "192.0.2.137"
   },
+  "musicReactive": {
+    "senders": [],
+    "defaults": { "lighting.cleverio_bar": "pulse" }
+  },
   "mqtt": {
     "url": "mqtt://homeassistant.local:1883",
     "usernameEnv": "MQTT_USERNAME",
