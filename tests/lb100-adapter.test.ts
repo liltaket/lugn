@@ -8,6 +8,8 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { DeviceInfoApi } from '../src/application/device-info-api.js';
 import { FakeClock } from '../src/core/clock.js';
 import { rgbToLinear16 } from '../src/core/lb100.js';
+import { Lb100Controller, Lb100ConfigSchema } from '../src/adapters/lb100.js';
+import { createSocket } from 'node:dgram';
 import { createLb100Transport } from '../src/runtime/lb100-transport.js';
 import { FakeLb100 } from './support/fake-lb100.js';
 
@@ -45,6 +47,8 @@ async function setup(lb100: Record<string, unknown> = {}) {
           target,
           host: '127.0.0.1',
           discover: false,
+          // Never the real port: a strip on the LAN announces there.
+          announcePort: false,
           controlPort: lamp.controlPort,
           streamPort: lamp.streamPort,
           httpPort: lamp.httpPort,
@@ -299,6 +303,12 @@ describe('LB100 native strip', () => {
           kind: 'lb100',
           deviceId: target,
           host: '127.0.0.1',
+          mac: null,
+          link: 'native',
+          lastStatusAt: expect.any(Number),
+          lastAnnounceAt: null,
+          streamLive: false,
+          ownStream: false,
           reachable: true,
           lastSeenAt: expect.any(Number),
           firmware: '0.1.19',
@@ -358,5 +368,82 @@ describe('LB100 native strip', () => {
     expect(
       engine.state.lighting.devices[target]?.ownership.power?.kind,
     ).not.toBe('manual');
+  });
+});
+
+/** A UDP port free right now on 127.0.0.1. */
+async function freePort(): Promise<number> {
+  const socket = createSocket('udp4');
+  await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
+  const port = socket.address().port;
+  await new Promise<void>((resolve) => socket.close(() => resolve()));
+  return port;
+}
+
+describe('LB100 announces (firmware 0.1.25+)', () => {
+  const mac = 'D8:1F:12:30:45:9E';
+
+  async function moved(otherMac: string | null = null) {
+    // The strip is at 127.0.0.2; Lugn still has the old address.
+    const lamp = new FakeLb100('127.0.0.2');
+    lamp.mac = mac.toLowerCase();
+    await lamp.start();
+    const stranger = new FakeLb100('127.0.0.3');
+    stranger.mac = otherMac;
+    await stranger.start();
+    const announcePort = await freePort();
+    const logs: string[] = [];
+    const clock = new FakeClock(1_000);
+    const controller = new Lb100Controller(
+      Lb100ConfigSchema.parse({
+        target,
+        host: '127.0.0.1',
+        mac,
+        discover: false,
+        announcePort,
+        controlPort: lamp.controlPort,
+        streamPort: lamp.streamPort,
+        httpPort: lamp.httpPort,
+      }),
+      createLb100Transport(),
+      clock,
+      () => undefined,
+      (message) => logs.push(message),
+    );
+    cleanups.push(async () => {
+      controller.close();
+      await lamp.stop();
+      await stranger.stop();
+    });
+    controller.start();
+    // Two status attempts of 300 ms on Lugn's clock, then no search.
+    for (let i = 0; i < 4; i++) {
+      await io();
+      clock.advanceBy(300);
+    }
+    await vi.waitFor(() => expect(controller.link).toBe('down'));
+    return { lamp, stranger, controller, announcePort, logs };
+  }
+
+  it('follows an announce with the configured MAC to a new address', async () => {
+    const s = await moved();
+    await io(30); // the announce socket binds
+    await s.lamp.announce(s.announcePort);
+    await vi.waitFor(() => expect(s.controller.link).toBe('native'));
+    expect(s.controller.host).toBe('127.0.0.2');
+    expect(s.controller.deviceInfo()).toMatchObject({
+      mac: 'd8:1f:12:30:45:9e',
+      lastAnnounceAt: expect.any(Number),
+    });
+    expect(s.logs.join('\n')).toContain('announces a new address 127.0.0.2');
+  });
+
+  it('ignores another strip’s announce', async () => {
+    const s = await moved('aa:bb:cc:dd:ee:ff');
+    await io(30);
+    await s.stranger.announce(s.announcePort);
+    await io(50);
+    expect(s.controller.host).toBe('127.0.0.1');
+    expect(s.controller.deviceInfo().lastAnnounceAt).toBeNull();
   });
 });

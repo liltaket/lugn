@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import { frontPercent, frontPermille, type Rgb } from '../core/lamp15.js';
 import {
+  LB100_ANNOUNCE_PORT,
   LB100_CONTROL_PORT,
   LB100_STREAM_PORT,
   decodeStatus,
@@ -80,7 +81,21 @@ export const Lb100ConfigSchema = z
      * by a broadcast status request, again whenever it stops answering.
      */
     host: z.ipv4().optional(),
+    /**
+     * The strip's station MAC (`aa:bb:cc:dd:ee:ff`). With it Lugn follows the
+     * strip to any address: it takes the sender of a matching announce or
+     * search reply and ignores other strips. Needs firmware 0.1.25+.
+     */
+    mac: z
+      .string()
+      .regex(/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/, 'aa:bb:cc:dd:ee:ff')
+      .transform((mac) => mac.toLowerCase())
+      .optional(),
     discover: z.boolean().default(true),
+    /** Where the strip's announces arrive; `false` does not listen. */
+    announcePort: z
+      .union([PortSchema, z.literal(false)])
+      .default(LB100_ANNOUNCE_PORT),
     controlPort: PortSchema.default(LB100_CONTROL_PORT),
     streamPort: PortSchema.default(LB100_STREAM_PORT),
     httpPort: PortSchema.default(80),
@@ -150,6 +165,11 @@ export interface Lb100Transport {
   post(url: string, timeoutMs: number): Promise<boolean>;
   /** Where a discovery request goes: the limited and the subnet broadcasts. */
   broadcastAddresses(): string[];
+  /** Datagrams arriving on a local port (the strips' announces). */
+  listen(
+    port: number,
+    listener: (bytes: Uint8Array, address: string) => void,
+  ): () => void;
   close(): void;
 }
 
@@ -165,6 +185,18 @@ export type Lb100DeviceInfo = {
   deviceId: string;
   /** Where the strip answers; null until found. */
   host: string | null;
+  /** Station MAC the strip reports (firmware 0.1.25+), else the configured one. */
+  mac: string | null;
+  /** `native` while it answers, `down` after missed polls, `unknown` before contact. */
+  link: Lb100Link;
+  /** Epoch ms of the last status reply; null if never. */
+  lastStatusAt: number | null;
+  /** Epoch ms of the last announce from this strip; null if never. */
+  lastAnnounceAt: number | null;
+  /** A realtime stream drives the strip; null until a status reply. */
+  streamLive: boolean | null;
+  /** That stream is Lugn's own (sent within the last 3 s). */
+  ownStream: boolean;
   /** Answers status requests now. */
   reachable: boolean;
   /** Epoch ms of the last status reply or `/info`; null if never. */
@@ -224,7 +256,10 @@ export class Lb100Controller {
     number,
     { address: string; resolve: (status: Lb100Status) => void }
   >();
-  private search: { seq: number; replies: Set<string> } | null = null;
+  private search: { seq: number; replies: Map<string, string | null> } | null =
+    null;
+  private readonly unsubscribeAnnounces: () => void;
+  private announceAt: number | null = null;
   private searching: Promise<string | null> | null = null;
   private readonly unsubscribeReplies: () => void;
   private pollTimer: TimerHandle | undefined;
@@ -264,14 +299,57 @@ export class Lb100Controller {
       const status = decodeStatus(bytes);
       if (!status) return;
       if (this.search?.seq === status.seq) {
-        this.search.replies.add(address);
+        this.search.replies.set(address, status.mac);
         return;
       }
       const waiting = this.waiting.get(status.seq);
       if (!waiting || waiting.address !== address) return;
+      // Another strip now holds the address this one had.
+      if (this.foreign(status.mac)) return;
       this.waiting.delete(status.seq);
       waiting.resolve(status);
     });
+    this.unsubscribeAnnounces =
+      config.announcePort === false
+        ? () => undefined
+        : transport.listen(config.announcePort, (bytes, address) =>
+            this.onAnnounce(bytes, address),
+          );
+  }
+
+  /** A MAC that is not the configured strip's; unknown MACs pass. */
+  private foreign(mac: string | null): boolean {
+    return (
+      this.config.mac !== undefined && mac !== null && mac !== this.config.mac
+    );
+  }
+
+  /**
+   * The strip broadcasts its status every 30 s and after joining Wi-Fi. With
+   * a configured MAC a matching announce from a new address moves Lugn there
+   * at once; without one only an announce from the current address (or the
+   * first one when none is known) counts. The status poll then confirms it.
+   */
+  private onAnnounce(bytes: Uint8Array, address: string): void {
+    if (this.closed) return;
+    const status = decodeStatus(bytes);
+    if (!status || status.mac === null) return;
+    const mine =
+      this.config.mac !== undefined
+        ? status.mac === this.config.mac
+        : address === this.address || this.address === null;
+    if (!mine) return;
+    this.announceAt = this.wallClock();
+    const moved = address !== this.address;
+    if (moved) {
+      this.log(
+        this.address
+          ? `LB100 announces a new address ${address} (was ${this.address})`
+          : `LB100 announces itself at ${address}`,
+      );
+      this.address = address;
+    }
+    if (moved || this.linkState !== 'native') this.pollNow();
   }
 
   get target(): string {
@@ -310,6 +388,7 @@ export class Lb100Controller {
     this.stop();
     this.closed = true;
     this.unsubscribeReplies();
+    this.unsubscribeAnnounces();
     this.infoListeners.clear();
     this.transport.close();
   }
@@ -389,6 +468,12 @@ export class Lb100Controller {
       kind: 'lb100',
       deviceId: this.config.target,
       host: this.address,
+      mac: status?.mac ?? this.config.mac ?? null,
+      link: this.linkState,
+      lastStatusAt: this.statusAt,
+      lastAnnounceAt: this.announceAt,
+      streamLive: status?.streamLive ?? null,
+      ownStream: this.clock.now() - this.lastStreamAt <= ownStreamMs,
       reachable: this.linkState === 'native',
       lastSeenAt: seen.length > 0 ? Math.max(...seen) : null,
       firmware: (statusNewer ? status?.firmware : info?.firmware) ?? null,
@@ -616,7 +701,7 @@ export class Lb100Controller {
     }
     if (!this.config.discover || this.closed) return null;
     const seq = this.nextSeq();
-    const replies = new Set<string>();
+    const replies = new Map<string, string | null>();
     this.search = { seq, replies };
     const packet = encodeStatusRequest(seq);
     const sendAll = () => {
@@ -636,10 +721,21 @@ export class Lb100Controller {
     if (replies.size === 0) sendAll();
     await wait();
     if (this.search?.seq === seq) this.search = null;
-    const chosen = chooseLamp([...replies], this.address, hint);
-    if (replies.size > 1)
+    // With a MAC: the strip that reports it, else one too old to report any.
+    const all = [...replies.keys()];
+    const exact = all.filter(
+      (address) => replies.get(address) === this.config.mac,
+    );
+    const candidates =
+      this.config.mac === undefined
+        ? all
+        : exact.length > 0
+          ? exact
+          : all.filter((address) => replies.get(address) === null);
+    const chosen = chooseLamp(candidates, this.address, hint);
+    if (candidates.length > 1)
       this.log(
-        `several LB100 strips answered (${[...replies].join(', ')}); using ${chosen}`,
+        `several LB100 strips answered (${candidates.join(', ')}); using ${chosen}`,
       );
     return chosen;
   }

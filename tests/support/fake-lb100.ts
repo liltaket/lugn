@@ -25,6 +25,8 @@ export class FakeLb100 {
   rgb: [number, number, number] = [65535, 65535, 65535];
   commandGeneration = 0;
   streamLive = false;
+  /** Station MAC (0.1.25+): appended to the status frame; null sends 52 bytes. */
+  mac: string | null = null;
   /** Fields merged into (or, as undefined, removed from) the `/info` body. */
   infoOverrides: Record<string, unknown> = {};
   readonly control: Buffer[] = [];
@@ -38,7 +40,7 @@ export class FakeLb100 {
   private readonly streamSocket: Socket = createSocket('udp4');
   private readonly http: Server;
 
-  constructor() {
+  constructor(readonly host = '127.0.0.1') {
     this.controlSocket.on('message', (message, remote) => {
       this.control.push(message);
       if (!this.alive) return;
@@ -76,12 +78,12 @@ export class FakeLb100 {
   async start(): Promise<void> {
     const bind = (socket: Socket) =>
       new Promise<number>((resolve) =>
-        socket.bind(0, '127.0.0.1', () => resolve(socket.address().port)),
+        socket.bind(0, this.host, () => resolve(socket.address().port)),
       );
     this.controlPort = await bind(this.controlSocket);
     this.streamPort = await bind(this.streamSocket);
     await new Promise<void>((resolve) =>
-      this.http.listen(0, '127.0.0.1', resolve),
+      this.http.listen(0, this.host, resolve),
     );
     this.httpPort = (this.http.address() as AddressInfo).port;
   }
@@ -105,6 +107,15 @@ export class FakeLb100 {
     this.rgb = [65535, 65535, 65535];
     this.commandGeneration = 0;
     this.streamLive = false;
+  }
+
+  /** The unsolicited status frame (seq 0) to a listener on 127.0.0.1. */
+  announce(port: number): Promise<void> {
+    return new Promise((resolve) =>
+      this.controlSocket.send(this.status(0, 0), port, '127.0.0.1', () =>
+        resolve(),
+      ),
+    );
   }
 
   /** Control datagrams of one command. */
@@ -188,7 +199,12 @@ export class FakeLb100 {
   }
 
   private status(seq: number, result: number): Buffer {
-    const o = Buffer.alloc(52);
+    const o = Buffer.alloc(this.mac === null ? 52 : 58);
+    if (this.mac !== null)
+      o.set(
+        this.mac.split(':').map((part) => parseInt(part, 16)),
+        52,
+      );
     o.set([0x43, 1, 0x84, seq, result]);
     o[5] =
       (this.on ? 0x01 : 0) |

@@ -325,6 +325,16 @@ Optional settings and defaults:
 - `host` (optional IPv4), `discover` (true): as for lamp15. The configured
   host is tried first; when it does not answer, Lugn broadcasts a status
   request on the control port and follows the strip to its new DHCP address.
+- `mac` (optional, `aa:bb:cc:dd:ee:ff`): the strip's station MAC. Firmware
+  0.1.25+ appends it to every status reply (58 bytes) and broadcasts that
+  status frame as an announce every 30 s and right after joining Wi-Fi. With
+  `mac` set, Lugn moves to the sender of a matching announce at once, keeps
+  only matching strips from a search, and ignores a reply from another strip
+  at the old address. This works even while the strip has stopped receiving
+  broadcasts (a known firmware issue): the announce goes out from the strip.
+  Without `mac` an announce counts only from the current address.
+- `announcePort` (21327, or `false`): the UDP port Lugn listens on for the
+  announces; the socket is shared (`SO_REUSEADDR`), so a probe can listen too.
 - `controlPort` (21326), `streamPort` (21324), `httpPort` (80).
 - `pollMs` (5000): status poll. Two missed polls followed by a search that
   finds nothing, or an unanswered command (300 ms, one retry, one search),
@@ -380,6 +390,12 @@ Belysning → "Om enheterna". For the LB100:
 | ---------------------- | ----------------------------------------------------------------- |
 | `kind`                 | `"lb100"`                                                         |
 | `deviceId`, `host`     | Lugn device id; the address it answers at (null until found)      |
+| `mac`                  | station MAC from the status reply (0.1.25+), else the configured  |
+| `link`                 | `native`, `down` (missed polls) or `unknown` (before contact)     |
+| `lastStatusAt`         | epoch ms of the last status reply                                 |
+| `lastAnnounceAt`       | epoch ms of the last announce from this strip                     |
+| `streamLive`           | a realtime stream drives the strip                                |
+| `ownStream`            | that stream is Lugn's own (sent within 3 s)                       |
 | `reachable`            | answers status requests now                                       |
 | `lastSeenAt`, `infoAt` | epoch ms of the last status reply or `/info`; of the last `/info` |
 | `firmware`, `uptimeS`  | e.g. `"0.1.19"`; seconds since boot                               |
@@ -392,7 +408,7 @@ Belysning → "Om enheterna". For the LB100:
 | `thermalState`         | over-temperature guard: 0 normal, 1 derated (30 % cap), 2 off     |
 | `thermalScalePermille` | the guard's output scale                                          |
 
-Every field but `kind`, `deviceId` and `reachable` may be null: before first
+Every field but `kind`, `deviceId`, `link`, `reachable` and `ownStream` may be null: before first
 contact, or on firmware without that reading (0.1.18 has no guard fields).
 
 ## Automatic entry policy

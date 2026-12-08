@@ -1,6 +1,6 @@
 /**
  * The Cleverio LB100 strip's native firmware protocol (0.1.x), as pure
- * functions: control encoders, the 52-byte status decoder, realtime frames,
+ * functions: control encoders, the status decoder (52 bytes, 58 with the MAC), realtime frames,
  * the `GET /info` reader and the mapping between Lugn's lighting values and
  * the firmware's light model. Device I/O lives in src/adapters/lb100.ts; the
  * byte layouts follow the firmware's core/proto.c (PROTOCOL.md next to it).
@@ -17,6 +17,10 @@ import type { Rgb } from './lamp15.js';
 export const LB100_CONTROL_PORT = 21326;
 export const LB100_STREAM_PORT = 21324;
 export const LB100_STATUS_BYTES = 52;
+/** 0.1.25+: the station MAC follows the 52 bytes. */
+export const LB100_STATUS_MAC_BYTES = 58;
+/** 0.1.25+: the strip broadcasts its status frame here every 30 s. */
+export const LB100_ANNOUNCE_PORT = 21327;
 /** Longest stream timeout the firmware takes, in seconds. */
 export const LB100_STREAM_TIMEOUT_MAX_S = 10;
 
@@ -221,6 +225,8 @@ export type Lb100Status = {
   /** The last frame was limited by the total cap. */
   limited: boolean;
   effectId: number;
+  /** Station MAC, lower case `aa:bb:..`; null before firmware 0.1.25. */
+  mac: string | null;
 };
 
 /** Decodes a 0x84 status reply (52 bytes; later firmware may append fields). */
@@ -265,6 +271,12 @@ export function decodeStatus(bytes: Uint8Array): Lb100Status | null {
     streamFps: bytes[49]!,
     limited: (bytes[50]! & 1) !== 0,
     effectId: bytes[51]!,
+    mac:
+      bytes.length >= LB100_STATUS_MAC_BYTES
+        ? [...bytes.subarray(52, 58)]
+            .map((byte) => byte.toString(16).padStart(2, '0'))
+            .join(':')
+        : null,
   };
 }
 

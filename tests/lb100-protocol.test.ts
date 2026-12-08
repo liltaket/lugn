@@ -146,7 +146,16 @@ describe('LB100 status reply', () => {
       streamFps: 30,
       limited: true,
       effectId: 1,
+      mac: null,
     });
+  });
+
+  it('reads the station MAC that 0.1.25 appends', () => {
+    const withMac = new Uint8Array(58);
+    withMac.set(reply());
+    withMac.set([0xd8, 0x1f, 0x12, 0x30, 0x45, 0x9e], 52);
+    expect(decodeStatus(withMac)?.mac).toBe('d8:1f:12:30:45:9e');
+    expect(decodeStatus(withMac.subarray(0, 57))?.mac).toBeNull();
   });
 
   it('takes appended fields and refuses short, foreign or lamp15 replies', () => {

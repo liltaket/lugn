@@ -533,6 +533,7 @@ describe('runtime configuration cross references', () => {
     expect(loadConfig(stripConfig(lb100)).lb100).toEqual({
       ...lb100,
       discover: true,
+      announcePort: 21327,
       controlPort: 21326,
       streamPort: 21324,
       httpPort: 80,
