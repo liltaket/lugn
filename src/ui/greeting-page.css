@@ -507,16 +507,16 @@
   opacity: 1;
 }
 .greeting-page[data-stage='3'] .owl-brow-left {
-  transform: translateY(6px) rotate(10deg);
-}
-.greeting-page[data-stage='3'] .owl-brow-right {
   transform: translateY(6px) rotate(-10deg);
 }
+.greeting-page[data-stage='3'] .owl-brow-right {
+  transform: translateY(6px) rotate(10deg);
+}
 .greeting-page[data-stage='4'] .owl-brow-left {
-  transform: translateY(10px) rotate(16deg);
+  transform: translateY(10px) rotate(-16deg);
 }
 .greeting-page[data-stage='4'] .owl-brow-right {
-  transform: translateY(10px) rotate(-16deg);
+  transform: translateY(10px) rotate(16deg);
 }
 .gp-duo-streak {
   margin-top: 18px;
