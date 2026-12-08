@@ -21,7 +21,12 @@ import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
 import { Lamp15ConfigSchema } from '../adapters/lamp15.js';
 import { Lb100ConfigSchema } from '../adapters/lb100.js';
 import { MusicReactiveSourceSchema } from '../adapters/audio-features.js';
-import { MUSIC_PROFILES } from '../core/music-reactive.js';
+import {
+  BUILTIN_MODES,
+  MUSIC_MODES,
+  type LampTuning,
+  type ModeOverrides,
+} from '../core/music-light/index.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
@@ -510,8 +515,67 @@ const LyricsConfigSchema = z
   })
   .strict();
 
-const MusicProfileSchema = z.enum(MUSIC_PROFILES);
+const MusicProfileSchema = z.enum(MUSIC_MODES);
 const ProfilePerLampSchema = z.record(z.string(), MusicProfileSchema);
+
+/** The numbers of one layer of a music mode (see core/music-light/modes.ts). */
+const MusicLayerOverrideSchema = z
+  .object({
+    amount: z.number().min(-1).max(2).optional(),
+    attackMs: z.number().min(0).max(1_000).optional(),
+    decayMs: z.number().min(1).max(10_000).optional(),
+    decayBeats: z.number().min(0.05).max(16).optional(),
+    quantize: z
+      .union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)])
+      .optional(),
+    every: z.number().int().min(1).max(16).optional(),
+    minStrength: z.number().min(0).max(1).optional(),
+    velocity: z.number().min(0).max(1).optional(),
+    energy: z.number().min(0).max(1).optional(),
+    width: z.number().min(0.01).max(1).optional(),
+    travelBeats: z.number().min(0.05).max(16).optional(),
+    density: z.number().min(0).max(1).optional(),
+    beatsPerTurn: z.number().min(0.25).max(64).optional(),
+    direction: z.union([z.literal(1), z.literal(-1)]).optional(),
+    step: z.number().min(0).max(1).optional(),
+    offset: z.number().min(0).max(1).optional(),
+    downbeat: z.number().min(0).max(2).optional(),
+    fadeBeats: z.number().min(0.01).max(8).optional(),
+  })
+  .strict();
+const MusicModeOverridesSchema = z.partialRecord(
+  z.enum(MUSIC_MODES),
+  z
+    .object({
+      /** Level while the music plays and nothing hits (1 = the calm look). */
+      rest: z.number().min(0.2).max(1).optional(),
+      layers: z.record(z.string(), MusicLayerOverrideSchema).optional(),
+    })
+    .strict(),
+);
+
+/** How one lamp plays the music modes. */
+const MusicLampSchema = z
+  .object({
+    /** Default: `speakerDelayMs` − 15, never below 0. */
+    delayMs: z.number().min(0).max(1_000).optional(),
+    /** Scales every layer's amount (0..2). */
+    intensity: z.number().min(0).max(2).default(1),
+    maxBoost: z.number().min(0).max(1).optional(),
+    minLevel: z.number().min(0).max(1).optional(),
+    saturation: z.number().min(0).max(2).optional(),
+    hueShiftDeg: z.number().min(-180).max(180).optional(),
+    rotation: z
+      .object({
+        offset: z.number().min(0).max(1).optional(),
+        direction: z.union([z.literal(1), z.literal(-1)]).optional(),
+        beatsPerTurn: z.number().min(0.25).max(64).optional(),
+      })
+      .strict()
+      .optional(),
+    modes: MusicModeOverridesSchema.optional(),
+  })
+  .strict();
 
 /** See docs/LIGHTING.md, "Music-reactive light". */
 export const MusicReactiveConfigSchema = MusicReactiveSourceSchema.extend({
@@ -528,7 +592,46 @@ export const MusicReactiveConfigSchema = MusicReactiveSourceSchema.extend({
     .default({}),
   /** LB100: summed linear drive where its supply steps up (0 = no guard). */
   supplyStep: z.number().min(0).max(1).default(0.135),
+  /** How long the speaker plays after the computer's output, ms. */
+  speakerDelayMs: z.number().min(0).max(1_000).default(0),
+  /** Per lamp: delay, strength, caps, colours, rotation, mode numbers. */
+  lamps: z.record(z.string(), MusicLampSchema).default({}),
+  /** Mode numbers for every lamp (a lamp's own `modes` win). */
+  modes: MusicModeOverridesSchema.default({}),
 }).strict();
+
+/** The music-light tuning of one lamp, defaults filled in. */
+export function musicLampTuning(
+  config: z.output<typeof MusicReactiveConfigSchema>,
+  target: string,
+): LampTuning {
+  const lamp = config.lamps[target];
+  const modes: ModeOverrides[] = [config.modes];
+  if (lamp?.modes) modes.push(lamp.modes);
+  const rotation = lamp?.rotation
+    ? {
+        ...(lamp.rotation.offset !== undefined
+          ? { offset: lamp.rotation.offset }
+          : {}),
+        ...(lamp.rotation.direction !== undefined
+          ? { direction: lamp.rotation.direction }
+          : {}),
+        ...(lamp.rotation.beatsPerTurn !== undefined
+          ? { beatsPerTurn: lamp.rotation.beatsPerTurn }
+          : {}),
+      }
+    : undefined;
+  return {
+    delayMs: lamp?.delayMs ?? Math.max(0, config.speakerDelayMs - 15),
+    intensity: lamp?.intensity ?? 1,
+    maxBoost: lamp?.maxBoost ?? 0.5,
+    minLevel: lamp?.minLevel ?? 0.3,
+    saturation: lamp?.saturation ?? 1,
+    hueShiftDeg: lamp?.hueShiftDeg ?? 0,
+    ...(rotation ? { rotation } : {}),
+    modes,
+  };
+}
 
 const FileConfigSchema = z
   .object({
@@ -722,7 +825,7 @@ const FileConfigSchema = z
         ...(config.lb100 ? [config.lb100.target] : []),
       ]);
       const check = (
-        table: Record<string, string>,
+        table: Record<string, unknown>,
         path: Array<string | number>,
       ) => {
         for (const target of Object.keys(table))
@@ -733,7 +836,30 @@ const FileConfigSchema = z
               message: `${target} cannot follow the beat: only the lamp15 rear and the LB100 can`,
             });
       };
+      const checkLayers = (
+        modes: z.output<typeof MusicModeOverridesSchema>,
+        path: Array<string | number>,
+      ) => {
+        for (const [mode, override] of Object.entries(modes))
+          for (const layer of Object.keys(override?.layers ?? {}))
+            if (
+              !(
+                layer in
+                BUILTIN_MODES[mode as keyof typeof BUILTIN_MODES].layers
+              )
+            )
+              context.addIssue({
+                code: 'custom',
+                path: [...path, mode, 'layers', layer],
+                message: `mode ${mode} has no layer ${layer}`,
+              });
+      };
       check(config.musicReactive.defaults, ['musicReactive', 'defaults']);
+      check(config.musicReactive.lamps, ['musicReactive', 'lamps']);
+      checkLayers(config.musicReactive.modes, ['musicReactive', 'modes']);
+      for (const [target, lamp] of Object.entries(config.musicReactive.lamps))
+        if (lamp.modes)
+          checkLayers(lamp.modes, ['musicReactive', 'lamps', target, 'modes']);
       for (const [scene, table] of Object.entries(config.musicReactive.scenes))
         check(table, ['musicReactive', 'scenes', scene]);
       for (const [situation, table] of Object.entries(

@@ -122,3 +122,32 @@ predicted time (it may lie a few ms in the future: age is then 0 and the
 A one-zone lamp (LB100) uses the same programs reduced to one colour (spatial
 effects become level and colour). Every program respects the lamp's caps
 (`maxBoost`, `minLevel`) and, on the LB100, the supply-step guard.
+
+### As built (`src/core/music-light/`)
+
+Pure TypeScript (no Node imports), so a browser workbench can bundle it:
+`MusicFeed` (one per sender: clock map, deduplicated events, grid
+observations, section values), `MusicLamp` (one per lamp: its BeatClock,
+delay queue and the hits its mode scheduled; `renderBar`, `renderZone`),
+modes as data in `modes.ts`; the decoder and an encoder are in
+`src/adapters/lgau.ts`. Details the notes above leave open, as settled:
+
+- **Clock map.** A sample more than 50 ms under the offset (the sender's clock
+  jumped ahead) resets at once; one more than 50 ms over it must stay so for
+  0.5 s (a delay spike is not a jump); a sender clock going back more than 1 s
+  is a restart. Event ids are forgotten on a reset and after a 2 s pause.
+- **Lamp time.** Each lamp runs at `now − delayMs`; grid observations and
+  events are applied when due on that timeline. Grid beats are scheduled
+  120 ms ahead, so an attack peaks on the beat. The wire's `beat` and
+  `downbeat` events are not used: grid triggers come from the BeatClock.
+- **Quantize.** While the grid is trusted (weight ≥ 0.5), an event within
+  0.3 of a grid slot (beat, eighth or sixteenth, per layer) snaps to it and
+  one further off is dropped; otherwise events play as they come. Hits of one
+  layer within 30 ms are one hit (a kick on the beat and the grid beat make
+  one swell). Layers ignore events under their `minStrength`.
+- **Relock.** A phase error over half a beat fades the grid out in 0.25 s and
+  then jumps; a new bar position waits until the bar-locked layers have faded
+  out.
+- **Stale.** Once no datagram arrived for 300 ms (or silent), nothing new is
+  scheduled; everything already scheduled fades with `liveness` (1 s), so the
+  calm look returns exactly.

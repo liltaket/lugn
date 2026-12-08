@@ -29,9 +29,10 @@ Current configuration covers:
   light bar, with its Home Assistant entities as fallback) and `lb100` (the
   Cleverio strip, not a Home Assistant entity); see
   [Lighting](LIGHTING.md#cleverio-lb100-strip-on-native-firmware);
-- optional `musicReactive`: the port that receives the music measurements
-  from the computer and which profile the rear and the LB100 follow the beat
-  with, per lamp, scene and Dynamisk situation; see
+- optional `musicReactive`: the port that receives the beat grid and events
+  from the computer, which mode the rear and the LB100 follow the music
+  with (per lamp, scene and Dynamisk situation), the speaker delay and each
+  lamp's tuning; see
   [Lighting](LIGHTING.md#music-reactive-light);
 - prelight targets and duration;
 - scenes and optional Bed/Desk Hub roles, Cast receiver addresses and tokens;

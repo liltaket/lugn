@@ -5,11 +5,13 @@
  * display, the cameras); see src/application/hub-settings.ts.
  */
 import { z } from 'zod';
-import { MUSIC_PROFILES, type MusicProfile } from './music-reactive.js';
+import { MUSIC_MODES, type MusicModeName } from './music-light/modes.js';
 
 /** The rules a settings page may switch off (a rule's `switch`). */
 export const HUB_RULE_SWITCHES = ['film', 'away'] as const;
 export type HubRuleSwitch = (typeof HUB_RULE_SWITCHES)[number];
+
+const beatSetting = z.number().int().min(0).max(MUSIC_MODES.length).default(0);
 
 export const HubSettingsSchema = z
   .object({
@@ -20,11 +22,11 @@ export const HubSettingsSchema = z
     /** Whether the monitor bar's rear light shows the playing artwork. */
     musicLight: z.boolean().default(true),
     /**
-     * How the monitor bar's rear and the LB100 follow the beat: 0 as the
-     * scene and situation say, else 1 + the index in MUSIC_PROFILES.
+     * How the monitor bar's rear and the LB100 follow the music: 0 as the
+     * scene and situation say, else 1 + the index in MUSIC_MODES.
      */
-    rearBeat: z.number().int().min(0).max(MUSIC_PROFILES.length).default(0),
-    underBeat: z.number().int().min(0).max(MUSIC_PROFILES.length).default(0),
+    rearBeat: beatSetting,
+    underBeat: beatSetting,
   })
   .strict();
 export type HubSettings = z.output<typeof HubSettingsSchema>;
@@ -38,9 +40,9 @@ export const defaultHubSettings: HubSettings = {
   underBeat: 0,
 };
 
-/** The profile a beat setting forces, or null for "as the scene says". */
-export function beatSettingProfile(value: number): MusicProfile | null {
-  return MUSIC_PROFILES[value - 1] ?? null;
+/** The mode a beat setting forces, or null for "as the scene says". */
+export function beatSettingProfile(value: number): MusicModeName | null {
+  return MUSIC_MODES[value - 1] ?? null;
 }
 
 /** One row of the settings page, as a Hub draws it. */

@@ -17,12 +17,13 @@ import {
   type RearScene,
 } from '../core/rear-light.js';
 import {
-  modulateBar,
-  MusicReactor,
-  paletteFromLab,
-  type MusicFeatures,
-  type MusicProfile,
-} from '../core/music-reactive.js';
+  MusicLamp,
+  preparePalette,
+  type LampTuning,
+  type MusicFeed,
+  type MusicModeName,
+  type MusicPalette,
+} from '../core/music-light/index.js';
 import type { RoomState } from '../core/schemas.js';
 
 /** What is playing in the room and the look of its artwork, without blocking. */
@@ -74,13 +75,16 @@ export type RearLightOptions = {
    */
   ambilight?: () => 'off' | 'cinema' | 'gaming';
   /**
-   * Music measurements from the computer and the profile to show them with
-   * (see core/music-reactive.ts). Without it the music look never follows
-   * the beat.
+   * The computer's music (beat grid and events), the mode to show it with
+   * and the lamp's tuning (see core/music-light). Without it the music look
+   * never follows the beat.
    */
   reactive?: {
-    subscribe(listener: (features: MusicFeatures) => void): () => void;
-    profile(): MusicProfile;
+    feed: MusicFeed;
+    /** Called after each datagram. */
+    subscribe(listener: () => void): () => void;
+    profile(): MusicModeName;
+    tuning?: Partial<LampTuning>;
   };
   config: RearLightConfig;
   onDecision?: (message: string) => void;
@@ -108,7 +112,7 @@ const stopGraceMs = 8_000;
 const streamTimeoutS = 2;
 /** A still look is refreshed well inside the stream timeout. */
 const stillRefreshMs = 500;
-/** Frames while the look follows the beat: at most this often, but at once on a kick. */
+/** Frames while the look follows the music. */
 const reactiveFrameMs = 16;
 const settledAmount = 0.002;
 
@@ -154,12 +158,15 @@ export class Lamp15RearLightController {
   private disposed = false;
   /** The look the stream shows now (`music`, `paused`, `accent`, `plain`). */
   private mode: string | null = null;
-  private readonly reactor = new MusicReactor();
+  private readonly lamp: MusicLamp;
   private readonly calm = new Float32Array(LAMP15_REAR_LEDS * 3);
-  private palette: Array<[number, number, number]> = [];
+  private palette: MusicPalette | null = null;
+  /** The frame loop runs at the reactive rate. */
+  private reacting = false;
 
   constructor(private readonly options: RearLightOptions) {
     this.musicEnabled = options.config.music.enabled;
+    this.lamp = new MusicLamp(options.reactive?.tuning);
     this.unsubscribers.push(
       options.engine.stream.subscribe(() => this.update()),
     );
@@ -167,30 +174,26 @@ export class Lamp15RearLightController {
       this.unsubscribers.push(options.music.subscribe(() => this.update()));
     if (options.reactive)
       this.unsubscribers.push(
-        options.reactive.subscribe((features) => this.onFeatures(features)),
+        options.reactive.subscribe(() => this.onDatagram()),
       );
     this.update();
   }
 
-  /** The profile the music look follows the beat with now. */
-  reactiveProfile(): MusicProfile {
+  /** The mode the music look follows the music with now. */
+  reactiveProfile(): MusicModeName {
     return this.options.reactive?.profile() ?? 'album';
   }
 
-  private onFeatures(features: MusicFeatures): void {
-    if (this.disposed) return;
-    this.reactor.profile = this.reactiveProfile();
-    this.reactor.observe(features);
+  private onDatagram(): void {
+    if (this.disposed || this.reacting) return;
     if (
       !this.streaming ||
       this.mode !== 'music' ||
-      this.reactor.profile === 'album'
+      this.reactiveProfile() === 'album'
     )
       return;
-    const now = this.options.clock.monotonicNow();
-    const kick = features.onset[0] > 0 || features.onset[2] > 0;
-    // A kick shows at once; otherwise the frame loop carries on.
-    if (kick || now - this.lastSentAt >= reactiveFrameMs) this.arm(0);
+    // Music started: the frame loop goes to the reactive rate now.
+    this.arm(0);
   }
 
   /** The Hub's runtime switch for music mode. */
@@ -244,7 +247,20 @@ export class Lamp15RearLightController {
       this.fadeMs = want.fadeMs;
       this.key = want.key;
       this.scene = want.scene();
-      this.palette = this.scene ? paletteFromLab(this.scene.stops) : [];
+      const tuning = this.options.reactive?.tuning ?? {};
+      this.palette = this.scene
+        ? preparePalette(
+            this.scene.stops.map((stop) => stop.lab),
+            {
+              ...(tuning.saturation !== undefined
+                ? { saturation: tuning.saturation }
+                : {}),
+              ...(tuning.hueShiftDeg !== undefined
+                ? { hueShiftDeg: tuning.hueShiftDeg }
+                : {}),
+            },
+          )
+        : null;
       changed = true;
     }
     this.mode = want.mode;
@@ -415,6 +431,7 @@ export class Lamp15RearLightController {
 
   private stopStreaming(): void {
     this.streaming = false;
+    this.reacting = false;
     this.mode = null;
     this.key = null;
     this.scene = null;
@@ -446,11 +463,14 @@ export class Lamp15RearLightController {
       this.amount = this.amountTarget;
     if (Math.abs(this.level - this.levelTarget) < this.levelTarget * 0.002)
       this.level = this.levelTarget;
-    const profile = this.reactiveProfile();
-    this.reactor.profile = profile;
-    this.reactor.advance(now);
-    const reacting =
-      this.mode === 'music' && profile !== 'album' && this.reactor.active;
+    let reacting = false;
+    const reactive = this.options.reactive;
+    if (reactive && this.mode === 'music') {
+      this.lamp.setMode(this.reactiveProfile());
+      this.lamp.advance(reactive.feed, now);
+      reacting = this.lamp.active && this.palette !== null;
+    }
+    this.reacting = reacting;
     if (this.scene) {
       renderRearScene(
         this.scene,
@@ -461,13 +481,10 @@ export class Lamp15RearLightController {
         reacting ? this.calm : this.target,
       );
       if (reacting)
-        modulateBar(
-          profile,
-          this.reactor,
+        this.lamp.renderBar(
           this.calm,
           this.positions,
-          this.palette,
-          now,
+          this.palette!,
           this.target,
         );
     } else fillFrame(this.solid[0], this.solid[1], this.solid[2], this.target);

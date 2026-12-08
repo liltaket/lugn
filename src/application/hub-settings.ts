@@ -12,10 +12,7 @@ import {
   type HubSettings,
 } from '../core/hub-settings.js';
 import type { Condition, HubRule } from '../core/hub-rules.js';
-import {
-  MUSIC_PROFILE_LABELS,
-  MUSIC_PROFILES,
-} from '../core/music-reactive.js';
+import { MUSIC_MODE_LABELS, MUSIC_MODES } from '../core/music-light/modes.js';
 import type { DisplayPowerSettingsService } from './display-power-settings-service.js';
 import type { PresenceFeedback } from './presence-feedback.js';
 
@@ -230,9 +227,9 @@ export class HubSettingsService {
     const beat = this.options.beat;
     const beatChoices = [
       { value: 0, label: 'Som scenen' },
-      ...MUSIC_PROFILES.map((profile, index) => ({
+      ...MUSIC_MODES.map((mode, index) => ({
         value: index + 1,
-        label: MUSIC_PROFILE_LABELS[profile],
+        label: MUSIC_MODE_LABELS[mode],
       })),
     ];
     const beatRows: Array<['rearBeat' | 'underBeat', string, boolean]> = [

@@ -370,8 +370,8 @@ The same answer can also put the LB100 under the desk on the screen
 
 ## Following the beat per situation
 
-How the rear and the LB100 follow the beat (`musicReactive`, profiles
-`album`, `pulse`, `beat`, `disco`, `wave`) can be chosen per Dynamisk
+How the rear and the LB100 follow the beat (`musicReactive`, modes
+`album`, `andas`, `puls`, `trummor`, `snurr`, `fest`) can be chosen per Dynamisk
 situation: `situations.desk`, `lounge`, `cinema`, `unknown`, and `music` for
 the Musik mode. A situation's choice beats the scene's and the default; the
 Hub setting beats them all. Details in

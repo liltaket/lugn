@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { Lb100MusicLightController } from '../src/application/lb100-music-light.js';
 import { FakeClock } from '../src/core/clock.js';
-import type {
-  MusicFeatures,
-  MusicProfile,
-} from '../src/core/music-reactive.js';
+import {
+  MusicFeed,
+  type MusicModeName,
+} from '../src/core/music-light/index.js';
 import type { Ownership, RoomState } from '../src/core/schemas.js';
+import { deliver, simulate } from './support/music-light-sim.js';
 
 const strip = 'lighting.cleverio_bar';
+const DELAY = 80;
 
 function setup(
   options: {
-    profile?: MusicProfile;
+    profile?: MusicModeName;
     rgb?: [number, number, number];
     colorTemperature?: number;
     brightness?: number;
@@ -52,8 +54,9 @@ function setup(
       },
     },
   };
-  const featureListeners = new Set<(f: MusicFeatures) => void>();
-  let profile: MusicProfile = options.profile ?? 'beat';
+  const feed = new MusicFeed();
+  const datagramListeners = new Set<() => void>();
+  let profile: MusicModeName = options.profile ?? 'puls';
   let ready = true;
   let screen = options.screenAmbilight ?? false;
   const frames: Array<{ at: number; frame: number[]; timeout: number }> = [];
@@ -74,34 +77,28 @@ function setup(
       },
     },
     reactive: {
+      feed,
       subscribe(listener) {
-        featureListeners.add(listener);
-        return () => featureListeners.delete(listener);
+        datagramListeners.add(listener);
+        return () => datagramListeners.delete(listener);
       },
       profile: () => profile,
+      tuning: { delayMs: DELAY },
     },
     supplyStep: 0.135,
     screenAmbilight: () => screen,
     onDecision: (message) => decisions.push(message),
   });
-  const send = (f: Omit<MusicFeatures, 'receivedAt'>) => {
-    const full = { ...f, receivedAt: clock.monotonicNow() };
-    for (const listener of featureListeners) listener(full);
-  };
-  /** Music for `ms`, a kick every 500 ms. */
+  /** A 120 BPM groove for `ms` from now; returns the beat times. */
   const music = (ms: number) => {
-    const end = clock.monotonicNow() + ms;
-    let i = 0;
-    while (clock.monotonicNow() < end) {
-      send({
-        level: [0.5, 0.3, 0.2],
-        onset: [i % 50 === 0 ? 0.9 : 0, 0, 0],
-        loudDb: -20,
-        silent: false,
-      });
-      clock.advanceBy(10);
-      i += 1;
-    }
+    const start = clock.monotonicNow();
+    const sim = simulate({ startAt: start, durationMs: ms });
+    deliver(clock, feed, sim.datagrams, () => {
+      for (const listener of datagramListeners) listener();
+    });
+    const end = start + ms;
+    if (clock.monotonicNow() < end) clock.advanceBy(end - clock.monotonicNow());
+    return sim.beats;
   };
   return {
     clock,
@@ -110,11 +107,10 @@ function setup(
     decisions,
     controller,
     music,
-    send,
     publish: () => {
       for (const listener of engineListeners) listener();
     },
-    setProfile: (p: MusicProfile) => {
+    setProfile: (p: MusicModeName) => {
       profile = p;
     },
     setReady: (value: boolean) => {
@@ -129,41 +125,50 @@ function setup(
 const sum = (f: number[]) => f.reduce((a, b) => a + b, 0);
 
 describe('LB100 music light', () => {
-  it('streams nothing while the profile is album', () => {
+  it('streams nothing while the mode is album', () => {
     const s = setup({ profile: 'album' });
     s.music(2_000);
     expect(s.frames).toEqual([]);
   });
 
-  it('beat: flashes on kicks over the colour Lugn set, at most every 10 ms', () => {
-    const s = setup({ profile: 'beat', brightness: 60 });
-    s.music(3_000);
+  it('puls: swells the colour Lugn set on the beat, frames every 10 ms', () => {
+    const s = setup({ profile: 'puls', brightness: 60 });
+    const beats = s.music(4_000);
     expect(s.controller.active).toBe(true);
-    const late = s.frames.filter((f) => f.at >= 2_000);
-    // 100 frames a second (one per measurement), short timeout.
-    expect(late.length).toBeGreaterThanOrEqual(95);
+    const late = s.frames.filter((f) => f.at >= 2_000 && f.at < 4_000);
+    expect(late.length).toBeGreaterThanOrEqual(195);
     expect(late.every((f) => f.timeout === 1)).toBe(true);
-    // Hue stays the colour Lugn set (pink: red leads, blue second, no green).
+    // Brightest on the beat (plus the lamp's delay), resting between beats.
+    for (const beat of beats.filter((b) => b > 2_100 && b < 3_700)) {
+      const near = late.filter((f) => Math.abs(f.at - beat - DELAY) < 200);
+      const top = near.reduce((a, f) => (sum(f.frame) > sum(a.frame) ? f : a));
+      expect(Math.abs(top.at - beat - DELAY)).toBeLessThanOrEqual(10);
+      const between = late.find((f) => f.at >= beat + DELAY + 400)!;
+      expect(sum(top.frame)).toBeGreaterThan(1.15 * sum(between.frame));
+    }
+  });
+
+  it('andas keeps the hue the strip has', () => {
+    const s = setup({ profile: 'andas', brightness: 60 });
+    s.music(3_000);
+    const late = s.frames.filter((f) => f.at >= 2_000);
+    expect(late.length).toBeGreaterThan(50);
+    // Pink: red leads, blue second, no green.
     for (const f of late) {
       expect(f.frame[1]!).toBeLessThan(0.01);
       expect(f.frame[0]!).toBeGreaterThan(f.frame[2]!);
     }
-    // Bright on the kick (at 2.5 s), dim before the next (2.99 s).
-    const onKick = late.find((f) => f.at === 2_500)!;
-    const beforeNext = late.find((f) => f.at === 2_990)!;
-    expect(sum(onKick.frame)).toBeGreaterThan(1.5 * sum(beforeNext.frame));
   });
 
-  it('fades the beat out when the music stops, then ends the stream', () => {
-    const s = setup({ profile: 'beat', brightness: 60 });
+  it('fades out when the music stops, then ends the stream', () => {
+    const s = setup({ profile: 'puls', brightness: 60 });
     s.music(2_000);
     const playing = s.frames.length;
     s.clock.advanceBy(3_000);
     expect(s.controller.active).toBe(false);
-    // Frames kept coming while the beat faded, then stopped.
-    expect(s.frames.length).toBeGreaterThan(playing + 20);
-    const last = s.frames.at(-1)!;
-    expect(last.at).toBeLessThan(2_000 + 1_600);
+    // Frames kept coming while the light faded (0.3 s stale + 1 s), then stopped.
+    expect(s.frames.length).toBeGreaterThan(playing + 100);
+    expect(s.frames.at(-1)!.at).toBeLessThan(2_000 + 1_400);
     expect(s.decisions.at(-1)).toContain('music stopped');
   });
 
@@ -187,7 +192,7 @@ describe('LB100 music light', () => {
       (s) => s.setReady(false),
     ];
     for (const change of cases) {
-      const s = setup({ profile: 'disco' });
+      const s = setup({ profile: 'fest' });
       s.music(1_500);
       expect(s.controller.active).toBe(true);
       change(s);
@@ -199,9 +204,9 @@ describe('LB100 music light', () => {
     }
   });
 
-  it('a white base pulses on the white channels', () => {
+  it('a white base breathes on the white channels', () => {
     const s = setup({
-      profile: 'pulse',
+      profile: 'andas',
       colorTemperature: 2700,
       brightness: 50,
     });
@@ -214,10 +219,23 @@ describe('LB100 music light', () => {
     expect(f[3]!).toBeCloseTo(0, 5);
   });
 
+  it('fest brings colour onto a white base', () => {
+    const s = setup({
+      profile: 'fest',
+      colorTemperature: 4000,
+      brightness: 50,
+    });
+    s.music(3_000);
+    const f = s.frames.at(-1)!.frame;
+    expect(f[0]! + f[1]! + f[2]!).toBeGreaterThan(0.1);
+    expect(f[3]! + f[4]!).toBeGreaterThan(0);
+  });
+
   it('keeps a dim strip under the supply step through every flash', () => {
-    const s = setup({ profile: 'disco', brightness: 4 });
+    const s = setup({ profile: 'fest', brightness: 4 });
     s.music(4_000);
     const sums = s.frames.map((f) => sum(f.frame));
+    expect(sums.length).toBeGreaterThan(100);
     expect(Math.max(...sums)).toBeLessThanOrEqual(0.85 * 0.135 + 1e-9);
   });
 });

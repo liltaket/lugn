@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   loadRuntimeConfig,
+  musicLampTuning,
   validateStateDirectoryAncestors,
 } from '../src/runtime/config.js';
 
@@ -584,6 +585,62 @@ describe('runtime configuration cross references', () => {
         loadConfig(stripConfig({ ...lb100, target: mapped })),
       ).message,
     ).toContain('remove it from homeAssistant.entities');
+  });
+  it('tunes the music light per lamp and checks lamps, modes and layers', () => {
+    const lb100 = { target: 'lighting.cleverio_bar', host: '192.0.2.137' };
+    const withMusic = (musicReactive: unknown) =>
+      loadConfig({ ...minimal, lb100, musicReactive });
+    const config = withMusic({
+      speakerDelayMs: 110,
+      defaults: { 'lighting.cleverio_bar': 'puls' },
+      modes: { puls: { layers: { swell: { amount: 0.2 } } } },
+      lamps: {
+        'lighting.cleverio_bar': {
+          intensity: 0.8,
+          maxBoost: 0.3,
+          rotation: { direction: -1 },
+          modes: { fest: { rest: 0.8, layers: { chase: { width: 0.2 } } } },
+        },
+      },
+    }).musicReactive!;
+    expect(config.port).toBe(21330);
+    expect(musicLampTuning(config, 'lighting.cleverio_bar')).toEqual({
+      // Unset: the speaker's delay minus the lamp's own 15 ms.
+      delayMs: 95,
+      intensity: 0.8,
+      maxBoost: 0.3,
+      minLevel: 0.3,
+      saturation: 1,
+      hueShiftDeg: 0,
+      rotation: { direction: -1 },
+      modes: [
+        { puls: { layers: { swell: { amount: 0.2 } } } },
+        { fest: { rest: 0.8, layers: { chase: { width: 0.2 } } } },
+      ],
+    });
+    expect(
+      musicLampTuning(withMusic({ speakerDelayMs: 10 }).musicReactive!, 'x')
+        .delayMs,
+    ).toBe(0);
+    for (const [musicReactive, message] of [
+      [{ defaults: { 'lighting.cleverio_bar': 'pulse' } }, 'Invalid'],
+      [{ lamps: { 'lighting.ceiling': {} } }, 'cannot follow the beat'],
+      [{ modes: { puls: { layers: { flash: { amount: 1 } } } } }, 'no layer'],
+      [
+        {
+          lamps: {
+            'lighting.cleverio_bar': {
+              modes: { andas: { layers: { breathe: { colour: 'red' } } } },
+            },
+          },
+        },
+        'Invalid',
+      ],
+      [{ lamps: { 'lighting.cleverio_bar': { intensity: 3 } } }, 'Invalid'],
+    ] as const)
+      expect(
+        captureConfigError(() => withMusic(musicReactive)).message,
+      ).toContain(message);
   });
   it('resolves the screen ambilight token and needs the display server', () => {
     const environment = {

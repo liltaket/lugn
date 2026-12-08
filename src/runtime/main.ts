@@ -53,8 +53,8 @@ import { AudioFeaturesReceiver } from '../adapters/audio-features.js';
 import { createAudioFeaturesTransport } from './audio-features-transport.js';
 import {
   resolveMusicProfile,
-  type MusicProfile,
-} from '../core/music-reactive.js';
+  type MusicModeName,
+} from '../core/music-light/index.js';
 import { beatSettingProfile } from '../core/hub-settings.js';
 import { underDeskAnswer } from '../core/lamp15-ambilight.js';
 import { isHumanActor } from '../core/automation-holds.js';
@@ -132,6 +132,7 @@ import {
 } from './mqttjs-subscriber.js';
 import {
   loadRuntimeConfig,
+  musicLampTuning,
   RuntimeConfigError,
   type RuntimeConfig,
 } from './config.js';
@@ -846,9 +847,12 @@ export async function startRuntime(
       })
     : undefined;
   const beatOverride: { rear: number; under: number } = { rear: 0, under: 0 };
-  const profileCache = new Map<string, { at: number; profile: MusicProfile }>();
+  const profileCache = new Map<
+    string,
+    { at: number; profile: MusicModeName }
+  >();
   const profileLog = new Map<string, string>();
-  const beatProfile = (target: string, override: number): MusicProfile => {
+  const beatProfile = (target: string, override: number): MusicModeName => {
     if (!musicReactive) return 'album';
     const now = systemClock.monotonicNow();
     const cached = profileCache.get(target);
@@ -884,9 +888,14 @@ export async function startRuntime(
           ...(audioFeatures
             ? {
                 reactive: {
+                  feed: audioFeatures.feed,
                   subscribe: (listener) => audioFeatures.subscribe(listener),
                   profile: () =>
                     beatProfile(config.lamp15!.rear.target, beatOverride.rear),
+                  tuning: musicLampTuning(
+                    musicReactive!,
+                    config.lamp15.rear.target,
+                  ),
                 },
               }
             : {}),
@@ -926,9 +935,11 @@ export async function startRuntime(
           target: config.lb100.target,
           ...(rearArtwork ? { music: rearArtwork } : {}),
           reactive: {
+            feed: audioFeatures.feed,
             subscribe: (listener) => audioFeatures.subscribe(listener),
             profile: () =>
               beatProfile(config.lb100!.target, beatOverride.under),
+            tuning: musicLampTuning(musicReactive!, config.lb100.target),
           },
           supplyStep: musicReactive!.supplyStep,
           screenAmbilight: () =>
