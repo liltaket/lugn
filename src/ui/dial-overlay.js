@@ -27,6 +27,7 @@
 
   const overlay = document.getElementById('dial-overlay');
   if (!overlay) return;
+  const appRoot = document.getElementById('app-root');
   const label = overlay.querySelector('.do-label');
   const value = overlay.querySelector('.do-value-number');
   const unit = overlay.querySelector('.do-value-unit');
@@ -50,15 +51,25 @@
   // A view that waited behind a slow stream is history by now.
   const STALE_MS = 2500;
   const REPORT_MS = 60_000;
-  const PROBE_URL = `${location.pathname.replace(/\/?$/, '/')}display-api/probe`;
+  const BASE_PATH = location.pathname.replace(/\/?$/, '/');
+  const PROBE_URL = `${BASE_PATH}display-api/probe`;
+  const DIAL_EVENTS_URL = `${BASE_PATH}display-api/dial-events`;
 
   let hideTimer = 0;
   let stripKey = '';
+  let lastFillTransform = '';
+  let lastTrackTransform = '';
+  let lastSid = '';
+  let lastSeq = 0;
   let frame = 0;
   /** The newest view waiting for the next frame, with when it arrived. */
   let pending = null;
   const stats = { paint: [], coalesced: 0, stale: 0 };
   let reportTimer = 0;
+  let dialSource = null;
+  let dialReconnectTimer = 0;
+  let dialReconnectDelay = 1000;
+  let stopped = false;
 
   function fit() {
     const width = window.innerWidth;
@@ -75,6 +86,12 @@
     if (el && el.textContent !== next) el.textContent = next;
   }
 
+  // Setting a dataset attribute to the value it already has still invalidates
+  // attribute-selector styles across the subtree in Chrome on the Hub.
+  function setData(el, key, next) {
+    if (el && el.dataset[key] !== next) el.dataset[key] = next;
+  }
+
   function serverNow() {
     return typeof estimatedServerNow === 'function'
       ? estimatedServerNow()
@@ -82,13 +99,13 @@
   }
 
   function role() {
-    return document.getElementById('app-root')?.dataset.role ?? 'unknown';
+    return appRoot?.dataset.role ?? 'unknown';
   }
 
   function hideLater(ms) {
     window.clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => {
-      overlay.dataset.visible = 'false';
+      setData(overlay, 'visible', 'false');
     }, ms);
   }
 
@@ -98,16 +115,21 @@
 
   function showBrightness(view) {
     text(label, 'Ljusstyrka');
+    let nextTransform;
     if (view.percent === null) {
       text(value, '–');
       text(unit, '');
-      fill.style.transform = 'scaleX(0)';
+      nextTransform = 'scaleX(0)';
       text(meta, 'Ingen lampa är tänd');
     } else {
       text(value, String(view.percent));
       text(unit, '%');
-      fill.style.transform = `scaleX(${Math.max(0.01, view.percent / 100)})`;
+      nextTransform = `scaleX(${Math.max(0.01, view.percent / 100)})`;
       text(meta, lights(view.lights));
+    }
+    if (nextTransform !== lastFillTransform) {
+      lastFillTransform = nextTransform;
+      fill.style.transform = nextTransform;
     }
     hideLater(HIDE_MS.brightness);
   }
@@ -144,12 +166,16 @@
         }),
       );
     }
-    track.style.transform = `translateX(${-(view.index * (ITEM + GAP) + ITEM / 2)}px)`;
+    const nextTransform = `translateX(${-(view.index * (ITEM + GAP) + ITEM / 2)}px)`;
+    if (nextTransform !== lastTrackTransform) {
+      lastTrackTransform = nextTransform;
+      track.style.transform = nextTransform;
+    }
     Array.prototype.forEach.call(track.children, (item, index) => {
       const on = index === view.index;
       if ((item.dataset.on === 'true') !== on) item.dataset.on = String(on);
     });
-    strip.dataset.state = view.state;
+    setData(strip, 'state', view.state);
     text(
       stripState,
       view.state === 'selected' ? 'Valt' : 'Vrid och vänta för att välja',
@@ -170,7 +196,7 @@
       stats.stale += 1;
       return false;
     }
-    overlay.dataset.role = role();
+    setData(overlay, 'role', role());
     if (view.kind === 'brightness') showBrightness(view);
     else if (view.kind === 'volume') showVolume(view);
     else if (view.kind === 'scenes' && Array.isArray(view.scenes))
@@ -178,8 +204,8 @@
     else if (view.kind === 'toast' && typeof view.title === 'string')
       showToast(view);
     else return false;
-    overlay.dataset.kind = view.kind;
-    overlay.dataset.visible = 'true';
+    setData(overlay, 'kind', view.kind);
+    setData(overlay, 'visible', 'true');
     if (overlay.hidden) overlay.hidden = false;
     return true;
   }
@@ -212,6 +238,19 @@
   }
 
   function queue(view, arrivedAt) {
+    // Drop duplicate or out-of-order views within a server instance (e.g.
+    // during handoff between the dedicated dial stream and the fallback).
+    if (view && typeof view.seq === 'number') {
+      const sid = typeof view.sid === 'string' ? view.sid : '';
+      if (sid !== lastSid) {
+        lastSid = sid;
+        lastSeq = view.seq;
+      } else if (view.seq <= lastSeq) {
+        return;
+      } else {
+        lastSeq = view.seq;
+      }
+    }
     if (pending) stats.coalesced += 1;
     pending = { view, arrivedAt };
     if (!frame) frame = nextFrame(draw);
@@ -248,17 +287,85 @@
     }).catch(() => undefined);
   }
 
-  window.addEventListener('lugn:dial', (event) => {
+  function acceptRaw(raw, arrivedAt) {
     try {
-      const detail = event.detail;
-      const raw =
-        detail && typeof detail === 'object' && 'data' in detail
-          ? detail.data
-          : detail;
-      queue(typeof raw === 'string' ? JSON.parse(raw) : raw, detail?.arrivedAt);
+      queue(typeof raw === 'string' ? JSON.parse(raw) : raw, arrivedAt);
     } catch {
       // A view that cannot be read is skipped; the next one draws.
     }
+  }
+
+  // Dedicated, uncompressed SSE stream for wireless dial events: never queued
+  // behind compressed snapshots on `/display-api/events`. When unavailable or
+  // reconnecting, `display.js` still relays fallback `dial` events via
+  // `lugn:dial`, and `(sid, seq)` deduplicates across both paths.
+  function disconnectDialStream() {
+    dialSource?.close();
+    dialSource = null;
+    window.clearTimeout(dialReconnectTimer);
+    dialReconnectTimer = 0;
+  }
+
+  function retryDialStream() {
+    disconnectDialStream();
+    if (stopped || document.visibilityState === 'hidden') return;
+    dialReconnectTimer = window.setTimeout(
+      connectDialStream,
+      dialReconnectDelay,
+    );
+    dialReconnectDelay = Math.min(30_000, dialReconnectDelay * 2);
+  }
+
+  function connectDialStream() {
+    if (
+      stopped ||
+      dialSource ||
+      document.visibilityState === 'hidden' ||
+      typeof window.EventSource !== 'function'
+    )
+      return;
+    let source;
+    try {
+      source = new window.EventSource(DIAL_EVENTS_URL);
+    } catch {
+      retryDialStream();
+      return;
+    }
+    dialSource = source;
+    source.onopen = () => {
+      if (source === dialSource) dialReconnectDelay = 1000;
+    };
+    source.addEventListener('dial', (event) => {
+      if (source !== dialSource || stopped) return;
+      acceptRaw(event.data, performance.now());
+    });
+    source.onerror = () => {
+      if (source === dialSource) retryDialStream();
+    };
+  }
+
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') disconnectDialStream();
+      else {
+        dialReconnectDelay = 1000;
+        connectDialStream();
+      }
+    });
+  }
+  window.addEventListener('pagehide', () => {
+    stopped = true;
+    disconnectDialStream();
+  });
+  connectDialStream();
+
+  window.addEventListener('lugn:dial', (event) => {
+    const detail = event.detail;
+    const raw =
+      detail && typeof detail === 'object' && 'data' in detail
+        ? detail.data
+        : detail;
+    acceptRaw(raw, detail?.arrivedAt);
   });
 
   // For the loopback preview and tests.

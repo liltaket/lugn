@@ -201,4 +201,182 @@ describe('Hub dial overlay', () => {
     await vi.advanceTimersByTimeAsync(1_300);
     expect(ui.root.dataset['visible']).toBe('false');
   });
+
+  it('drops duplicate or out-of-order sequences within a server instance and resets after restart', () => {
+    const ui = overlay(() => 1_000);
+    ui.dial({
+      kind: 'brightness',
+      percent: 40,
+      lights: 6,
+      at: 1_000,
+      sid: 'inst-a',
+      seq: 5,
+    });
+    ui.frame();
+    expect(ui.parts['.do-value-number']!.textContent).toBe('40');
+
+    // Duplicate and older seq within same server instance are ignored.
+    ui.dial({
+      kind: 'brightness',
+      percent: 35,
+      lights: 6,
+      at: 1_000,
+      sid: 'inst-a',
+      seq: 5,
+    });
+    ui.dial({
+      kind: 'brightness',
+      percent: 30,
+      lights: 6,
+      at: 1_000,
+      sid: 'inst-a',
+      seq: 4,
+    });
+    expect(ui.frames).toHaveLength(0);
+    expect(ui.parts['.do-value-number']!.textContent).toBe('40');
+
+    // Higher seq draws normally.
+    ui.dial({
+      kind: 'brightness',
+      percent: 45,
+      lights: 6,
+      at: 1_000,
+      sid: 'inst-a',
+      seq: 6,
+    });
+    ui.frame();
+    expect(ui.parts['.do-value-number']!.textContent).toBe('45');
+
+    // After a server restart (new sid), seq 1 is accepted.
+    ui.dial({
+      kind: 'brightness',
+      percent: 50,
+      lights: 6,
+      at: 1_000,
+      sid: 'inst-b',
+      seq: 1,
+    });
+    ui.frame();
+    expect(ui.parts['.do-value-number']!.textContent).toBe('50');
+  });
+
+  it('skips redundant dataset writes on repeated brightness ticks', () => {
+    const ui = overlay(() => 1_000);
+    ui.dial({ kind: 'brightness', percent: 40, lights: 6, at: 1_000 });
+    ui.frame();
+    const writes: string[] = [];
+    ui.root.dataset = new Proxy(ui.root.dataset, {
+      set(target, prop, val) {
+        writes.push(String(prop));
+        target[String(prop)] = String(val);
+        return true;
+      },
+    });
+    ui.dial({ kind: 'brightness', percent: 45, lights: 6, at: 1_000 });
+    ui.frame();
+    expect(ui.parts['.do-value-number']!.textContent).toBe('45');
+    expect(writes).toEqual([]);
+  });
+
+  it('connects to the dedicated /dial-events SSE stream and respects page visibility', async () => {
+    vi.useFakeTimers();
+    const parts: Record<string, Element> = {};
+    for (const name of [
+      '.do-label',
+      '.do-value-number',
+      '.do-value-unit',
+      '.do-bar-fill',
+      '.do-meta',
+      '.do-strip',
+      '.do-track',
+      '.do-strip-state',
+    ])
+      parts[name] = new Element();
+    const root = Object.assign(new Element(), {
+      hidden: true,
+      querySelector: (selector: string) => parts[selector],
+    });
+    const app = Object.assign(new Element(), { dataset: { role: 'desk' } });
+    const winListeners = new Map<string, (event: unknown) => void>();
+    const docListeners = new Map<string, () => void>();
+    const frames: Array<() => void> = [];
+    const opened: Array<{
+      url: string;
+      closed: boolean;
+      listeners: Map<string, (ev: { data: string }) => void>;
+      onerror?: () => void;
+      onopen?: () => void;
+    }> = [];
+    class FakeEventSource {
+      closed = false;
+      listeners = new Map<string, (ev: { data: string }) => void>();
+      onerror?: () => void;
+      onopen?: () => void;
+      constructor(public readonly url: string) {
+        opened.push(this);
+      }
+      addEventListener(name: string, fn: (ev: { data: string }) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    const doc = {
+      visibilityState: 'visible',
+      getElementById: (id: string) =>
+        id === 'dial-overlay' ? root : id === 'app-root' ? app : null,
+      createElement: () => new Element(),
+      addEventListener: (name: string, fn: () => void) =>
+        docListeners.set(name, fn),
+    };
+    const context = createContext({
+      window: {
+        innerWidth: 1024,
+        innerHeight: 600,
+        EventSource: FakeEventSource,
+        addEventListener: (name: string, fn: (event: unknown) => void) =>
+          winListeners.set(name, fn),
+        requestAnimationFrame: (fn: () => void) => frames.push(fn),
+        setTimeout,
+        clearTimeout,
+      },
+      document: doc,
+      location: { pathname: '/k/token/' },
+      performance: { now: () => 5 },
+      estimatedServerNow: () => 1_000,
+      globalThis: {},
+    });
+    runInContext(source, context);
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.url).toBe('/k/token/display-api/dial-events');
+    opened[0]!.onopen?.();
+    opened[0]!.listeners.get('dial')!({
+      data: JSON.stringify({
+        kind: 'brightness',
+        percent: 72,
+        lights: 6,
+        at: 1_000,
+        sid: 's1',
+        seq: 1,
+      }),
+    });
+    frames.splice(0).forEach((fn) => fn());
+    expect(parts['.do-value-number']!.textContent).toBe('72');
+
+    // Error triggers bounded reconnect; hidden closes and visible reconnects.
+    opened[0]!.onerror?.();
+    expect(opened[0]!.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(opened).toHaveLength(2);
+    doc.visibilityState = 'hidden';
+    docListeners.get('visibilitychange')?.();
+    expect(opened[1]!.closed).toBe(true);
+    doc.visibilityState = 'visible';
+    docListeners.get('visibilitychange')?.();
+    expect(opened).toHaveLength(3);
+    winListeners.get('pagehide')?.({});
+    expect(opened[2]!.closed).toBe(true);
+  });
 });
