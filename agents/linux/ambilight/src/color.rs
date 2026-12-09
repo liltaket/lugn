@@ -6,8 +6,6 @@ use std::sync::OnceLock;
 /// Linear RGB or Oklab triple.
 pub type C3 = [f32; 3];
 
-pub const BLACK: C3 = [0.0; 3];
-
 pub fn srgb_to_linear(x: f32) -> f32 {
     if x <= 0.04045 {
         x / 12.92
@@ -112,6 +110,21 @@ pub fn clip_hue(c: C3) -> C3 {
     let c = [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)];
     let m = max3(c);
     if m > 1.0 { scale(c, 1.0 / m) } else { c }
+}
+
+/// HSV (all 0..1, hue wrapping) to RGB 0..1, in whatever space `v` is in.
+pub fn hsv(h: f32, s: f32, v: f32) -> C3 {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
+    match (i as i32).rem_euclid(6) {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
 }
 
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {

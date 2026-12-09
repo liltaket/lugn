@@ -140,17 +140,7 @@ pub fn to_hsv(c: Rgb) -> (f32, f32, f32) {
 }
 
 pub fn from_hsv(h: f32, s: f32, v: f32) -> u32 {
-    let i = (h * 6.0).floor();
-    let f = h * 6.0 - i;
-    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
-    let (r, g, b) = match (i as i32).rem_euclid(6) {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
+    let [r, g, b] = crate::color::hsv(h, s, v);
     let byte = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u32;
     byte(r) << 16 | byte(g) << 8 | byte(b)
 }
@@ -186,13 +176,6 @@ pub fn led_colour(c: Rgb, sat_boost: f32, max_bright: u8) -> [u8; 3] {
     let rgb = from_hsv(h, (s * sat_boost).min(1.0) * fade, v);
     let cap = f32::from(max_bright) / 100.0;
     [16, 8, 0].map(|shift| (f32::from(((rgb >> shift) & 0xFF) as u8) * cap).round() as u8)
-}
-
-/// Pulls three zone colours towards their mean. The wall behind a monitor
-/// blends the zones, so strongly different neighbours just turn white there.
-pub fn spread_zones(zones: &[Rgb], spread: f32) -> Vec<Rgb> {
-    let mean = Rgb::mean(zones);
-    zones.iter().map(|z| mean.mix(*z, spread)).collect()
 }
 
 /// The prototype's WLED loop (`--target wled`), step by step with simulated time,
@@ -516,35 +499,6 @@ mod tests {
             )
             .1 + 1
         );
-    }
-
-    #[test]
-    fn spread_pulls_zones_towards_their_mean() {
-        let zones = [
-            Rgb {
-                r: 255.0,
-                g: 0.0,
-                b: 0.0,
-            },
-            Rgb {
-                r: 0.0,
-                g: 255.0,
-                b: 0.0,
-            },
-            Rgb {
-                r: 0.0,
-                g: 0.0,
-                b: 255.0,
-            },
-        ];
-        assert_eq!(spread_zones(&zones, 1.0), zones);
-        let flat = spread_zones(&zones, 0.0);
-        assert!(
-            flat.iter()
-                .all(|z| (z.r - 85.0).abs() < 1e-3 && (z.g - 85.0).abs() < 1e-3)
-        );
-        let half = spread_zones(&zones, 0.5);
-        assert!((half[0].r - 170.0).abs() < 1e-3 && (half[0].g - 42.5).abs() < 1e-3);
     }
 
     #[test]
