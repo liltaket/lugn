@@ -1,4 +1,4 @@
-# lamp15 native firmware 1.2.2: control protocol
+# lamp15 native firmware 1.2.3: control protocol
 
 Two UDP ports and a small HTTP API. Nothing is authenticated: anyone on the LAN can
 drive the lamp, as with the stock LAN protocol.
@@ -8,7 +8,7 @@ drive the lamp, as with the stock LAN protocol.
 | UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
-| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.2 ip=… up=… confirmed=…` every 5 s |
+| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.2.3 ip=… up=… confirmed=…` every 5 s |
 
 **The firmware is stateless across reboots.** NVS is never touched, so every runtime
 setting in this document (profile, calibration, power budget, pulse limits …) is held in
@@ -513,7 +513,7 @@ drops repeats (the same id within 5 s; 1.2.0 counted the first event after a lon
 silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients.
 Since 1.2.2 the interrupt wakes the task at once instead of at its next 10 ms tick, and
 the frame's last byte is taken as soon as its stop bit has passed (a wait of at most
-~2 ms), not on the next tick. The dial task runs at priority 6 (above `httpd` at 5, below
+~2 ms), not on the next tick. Since 1.2.3 the dial task runs at priority 6 (above `httpd` at 5, below
 `lamp_task` at 7), refreshes `mono_us()` and drains any newly arrived edges before the
 idle check so preemption cannot push a completed byte to the next 10 ms tick, skips the
 2 ms wait on repeat frames whose id already matches the last event, and defers the

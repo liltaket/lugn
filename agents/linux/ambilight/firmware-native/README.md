@@ -81,7 +81,7 @@ It then appends the 4-byte trailer that the vendor OTA path expects.
 `idf.py -DLAMP15_PROBE=1 build` (use a separate build directory, `-B build-probe`, so the
 two images do not mix) adds the hardware probe: it looks for what else is on the board
 (a sensor on the ADC pin, signals on the free
-pins) and reports it on `GET /hw`. Its version reads `1.2.2-probe`. It is passive unless
+pins) and reports it on `GET /hw`. Its version reads `1.2.3-probe`. It is passive unless
 asked: only `POST /probe?do=pulse` and `do=i2c` drive a pin, under the limits in
 [PROTOCOL.md](PROTOCOL.md) "Hardware probe". The normal image does not contain it.
 
