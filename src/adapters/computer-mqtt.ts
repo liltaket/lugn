@@ -9,6 +9,7 @@ import {
   type ComputerReadings,
 } from '../core/computer.js';
 import type { PresenceMqttSubscriber } from '../runtime/mqttjs-subscriber.js';
+import { computerTopic, decodeJsonPayload } from './computer-session-mqtt.js';
 
 const MAX_PAYLOAD_BYTES = 262_144;
 const MAX_FUTURE_SKEW_MS = 5_000;
@@ -240,10 +241,11 @@ export class ComputerMqttAdapter {
     options: ComputerMqttOptions,
   ) {
     this.deviceId = ComputerDeviceIdSchema.parse(options.deviceId);
-    const prefix = (options.baseTopic ?? 'lugn/computers').replace(/\/+$/, '');
-    if (!prefix || /[+#\0]/.test(prefix))
-      throw new Error('Computer MQTT prefix must be a concrete topic');
-    this.topic = `${prefix}/${this.deviceId}`;
+    this.topic = computerTopic(
+      options.baseTopic,
+      this.deviceId,
+      'Computer MQTT',
+    );
     this.maxAgeMs = options.maxAgeMs ?? 90_000;
     if (
       !Number.isSafeInteger(this.maxAgeMs) ||
@@ -312,7 +314,9 @@ export class ComputerMqttAdapter {
   ): void {
     if (suffix === 'events') {
       if (retained) return;
-      const parsed = EventMessageSchema.safeParse(decode(payload));
+      const parsed = EventMessageSchema.safeParse(
+        decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+      );
       if (!parsed.success) return;
       const event = parsed.data;
       if (
@@ -335,7 +339,9 @@ export class ComputerMqttAdapter {
       return;
     }
     if (suffix === 'availability') {
-      const parsed = AvailabilityMessageSchema.safeParse(decode(payload));
+      const parsed = AvailabilityMessageSchema.safeParse(
+        decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+      );
       if (!parsed.success || parsed.data.device_id !== this.deviceId) {
         this.availability = undefined;
         this.invalidate('malformed');
@@ -390,7 +396,9 @@ export class ComputerMqttAdapter {
       return;
     }
 
-    const parsed = StateMessageSchema.safeParse(decode(payload));
+    const parsed = StateMessageSchema.safeParse(
+      decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+    );
     if (!parsed.success || parsed.data.device_id !== this.deviceId) {
       this.invalidate('malformed');
       this.emit();
@@ -637,27 +645,4 @@ function normalizeBrowser(
     })),
     background: browser.background,
   };
-}
-
-function decode(payload: unknown): unknown {
-  let text: string;
-  if (typeof payload === 'string') {
-    if (Buffer.byteLength(payload, 'utf8') > MAX_PAYLOAD_BYTES)
-      return undefined;
-    text = payload;
-  } else if (
-    payload instanceof Uint8Array &&
-    payload.byteLength <= MAX_PAYLOAD_BYTES
-  ) {
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(payload);
-    } catch {
-      return undefined;
-    }
-  } else return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 }

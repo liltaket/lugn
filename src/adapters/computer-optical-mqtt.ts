@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { systemClock, type Clock, type TimerHandle } from '../core/clock.js';
 import { ComputerDeviceIdSchema } from '../core/computer.js';
 import type { OpticalSwitchSettings } from '../core/optical-switch-settings.js';
-import type { PresenceMqttSubscriber } from '../runtime/mqttjs-subscriber.js';
+import {
+  computerTopic,
+  decodeJsonPayload,
+  type ComputerMqttPort,
+} from './computer-session-mqtt.js';
 
 const Integer = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const Generation = z.string().regex(/^[0-9a-fA-F-]{1,36}$/);
@@ -61,14 +65,7 @@ export type ComputerOpticalAgentStatus = {
   } | null;
 };
 
-export type ComputerOpticalMqttPort = PresenceMqttSubscriber & {
-  publish(
-    topic: string,
-    payload: string,
-    options: { qos: 1; retain: boolean },
-    signal?: AbortSignal,
-  ): Promise<void>;
-};
+export type ComputerOpticalMqttPort = ComputerMqttPort;
 
 export type ComputerOpticalMqttOptions = {
   deviceId: string;
@@ -103,10 +100,7 @@ export class ComputerOpticalMqttAdapter {
 
   constructor(private readonly options: ComputerOpticalMqttOptions) {
     ComputerDeviceIdSchema.parse(options.deviceId);
-    const prefix = (options.baseTopic ?? 'lugn/computers').replace(/\/+$/, '');
-    if (!prefix || /[+#\0]/.test(prefix))
-      throw new Error('Computer optical prefix must be a concrete topic');
-    this.topic = `${prefix}/${options.deviceId}/optical`;
+    this.topic = `${computerTopic(options.baseTopic, options.deviceId, 'Computer optical')}/optical`;
     this.clock = options.clock ?? systemClock;
     this.maxAgeMs = options.maxAgeMs ?? 90_000;
     if (
@@ -222,7 +216,9 @@ export class ComputerOpticalMqttAdapter {
   }
 
   private receive(payload: unknown, retained: boolean): void {
-    const parsed = ComputerOpticalStateSchema.safeParse(decode(payload, 8_192));
+    const parsed = ComputerOpticalStateSchema.safeParse(
+      decodeJsonPayload(payload, 8_192),
+    );
     if (!parsed.success || parsed.data.device_id !== this.options.deviceId)
       return;
     const state = parsed.data;
@@ -266,19 +262,5 @@ export class ComputerOpticalMqttAdapter {
 
   private changed(): void {
     for (const listener of [...this.listeners]) listener();
-  }
-}
-
-function decode(payload: unknown, limit: number): unknown {
-  try {
-    let text: string;
-    if (typeof payload === 'string' && Buffer.byteLength(payload) <= limit)
-      text = payload;
-    else if (payload instanceof Uint8Array && payload.byteLength <= limit)
-      text = new TextDecoder('utf-8', { fatal: true }).decode(payload);
-    else return undefined;
-    return JSON.parse(text);
-  } catch {
-    return undefined;
   }
 }
