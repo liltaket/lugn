@@ -55,6 +55,15 @@ const SetLightingInput = z.object({
   /** Explicit routine targets must not expand through scene temperature synchronization. */
   temperatureScope: z.enum(['target', 'scene']).optional(),
 });
+/** Several lights at once (the lamp15 dial), committed in one publication. */
+const SetManyLightingInput = z
+  .object({
+    changes: z
+      .array(z.object({ target: z.string(), values: LightingValuesSchema }))
+      .min(1)
+      .max(64),
+  })
+  .strict();
 const AdjustInput = z.object({
   target: z.string(),
   brightnessDelta: z.number().int(),
@@ -256,6 +265,10 @@ export const CapabilitySchemas = {
   },
   'lighting.set': {
     input: SetLightingInput,
+    output: z.object({ accepted: z.literal(true) }),
+  },
+  'lighting.setMany': {
+    input: SetManyLightingInput,
     output: z.object({ accepted: z.literal(true) }),
   },
   'lighting.adjust': {
@@ -686,6 +699,29 @@ export class CapabilityRegistry {
         output = { accepted: true };
         break;
       }
+      case 'lighting.setMany': {
+        const input = SetManyLightingInput.parse(rawInput);
+        for (const { target } of input.changes)
+          assertLightingTarget(this.engine, target);
+        await this.engine.setLightingMany(
+          input.changes,
+          {
+            actor: provenance.actor,
+            ...(provenance.source === undefined
+              ? {}
+              : { source: provenance.source }),
+            ...(provenance.reason === undefined
+              ? {}
+              : { reason: provenance.reason }),
+            ...(provenance.requestId === undefined
+              ? {}
+              : { requestId: provenance.requestId }),
+          },
+          isCurrent,
+        );
+        output = { accepted: true };
+        break;
+      }
       case 'lighting.adjust': {
         const input = AdjustInput.parse(rawInput);
         assertLightingTarget(this.engine, input.target);
@@ -712,11 +748,14 @@ export class CapabilityRegistry {
  * A Hub or the control panel shows lamp feedback as it arrives, so its scene
  * request is answered once the scene is committed and every lamp's command
  * has been sent, not when the slowest lamp answers. A lamp failure never
- * failed the request; it shows on the lamp and in the command ledger.
+ * failed the request; it shows on the lamp and in the command ledger. The
+ * lamp15 dial is answered the same way, so its next click is not held back.
  */
 function answersBeforeLamps(source: string | undefined): boolean {
   return (
-    source === 'lugn.ui' || source?.startsWith('lugn.cast_dashboard.') === true
+    source === 'lugn.ui' ||
+    source === 'lugn.dial' ||
+    source?.startsWith('lugn.cast_dashboard.') === true
   );
 }
 

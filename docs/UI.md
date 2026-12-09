@@ -12,6 +12,7 @@ The sections to open instead of the whole file:
 - [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
 - [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
 - [Duo peeking in](#duo-peeking-in) — the Duolingo reminder on Hem's cards and over other pages
+- [The dial on the Hub](#the-dial-on-the-hub) — what the bar's wireless dial does, shown on every Hub
 - [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
 - [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
 - [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
@@ -51,12 +52,12 @@ compression. This replaces `no-store` on purpose: the files may now sit in the
 Hub's disk cache, but they are revalidated on every load, so an update on disk
 is picked up on the next reload as before.
 
-To a client that accepts gzip the stream and the state reply are sent
-compressed too; others get them as plain text. The stream keeps one deflate
-context for the whole connection and flushes after every message and
-heartbeat, so each one decodes as it arrives and a snapshot that differs
-little from the one before costs a few hundred bytes instead of the whole
-snapshot.
+To a client that accepts gzip the state stream and the state reply are sent
+compressed too; others get them as plain text. The state stream keeps one
+fast (`level: 1`) deflate context for the whole connection and flushes after
+every message and heartbeat, so each one decodes as it arrives and a snapshot
+that differs little from the one before costs a few hundred bytes instead of
+the whole snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
@@ -75,6 +76,21 @@ arrived for thirty seconds of visible time, or when Lugn's answer cannot be
 used. Shorter interruptions keep the last picture. Once the stream is back the
 Hub reports the interruption (cause, length, whether the notice showed) as a
 `link` report, which Lugn writes to its log.
+
+Wireless dial events (`event: dial`) are carried on a dedicated, uncompressed
+SSE stream (`/k/<token>/display-api/dial-events`, same auth, Host/Origin checks
+and two-per-Hub limit, with `TCP_NODELAY` and a 25 s keepalive comment) so each
+small view writes straight to the socket without waiting on zlib, the libuv
+threadpool or compressed snapshots. While the dial is turning, the main state
+stream coalesces intermediate lamp-feedback snapshots until the knob has been
+still for 250 ms (or at most 500 ms during a continuous spin), leaving the Hub's
+CPU free to paint the overlay. A Hub that only holds `/display-api/events` open
+(before reload or while `/dial-events` reconnects) still receives `event: dial`
+on the main stream as a fallback; each view carries a server instance tag (`sid`)
+and monotonic sequence (`seq`) so the overlay drops duplicates and out-of-order
+views without blocking after a restart. A blocked stream keeps only the newest
+view and sends it once drained. Hubs that poll do not get them. See
+[The dial on the Hub](#the-dial-on-the-hub).
 
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
 Reported music volume is labelled `Nu`, or `Senast` when the player or Lugn is
@@ -592,6 +608,56 @@ title, else the print's card, else the clock and air values), so no dashboard
 control is covered; on other pages he rises over the bottom right corner with a
 bubble and the page keeps working. From the angry stage the screen's edges glow
 red while he is there. The Hub's dimming covers him like the rest.
+
+### The dial on the Hub
+
+When the bar's wireless dial is used ([LIGHTING § The wireless dial](LIGHTING.md#the-wireless-dial-a-whole-room-control)),
+every open Hub, desk and bed, shows what it does, iDrive style
+(`dial-overlay.js`, `dial-overlay.css`, fed by the stream's `dial` event):
+
+It is made to be read across the room: large type on solid surfaces.
+
+- **Turn** (music layout): the same card as below, **Volym**, the volume the
+  turn sets and what is playing (_Artist – Låt_, else the source), or a dash
+  with _Ingen musikspelare_ / _Musiken svarar inte_. It fades 1.5 s after the
+  last click.
+- **Press / double press** (music layout): a short card, _Paus_ or _Spelar_
+  with what is playing, or _Nästa låt_; _Går inte att byta låt_ when the player
+  refuses. A single press shows once the double-press wait (300 ms) is over.
+- **Turn** (lights layout), or **press and turn** (music layout): a centred
+  card, **Ljusstyrka**, the level in large figures, a thick
+  bar and the number of lights (`7 lampor`). The level is the dial's own
+  target, the mean of the lit lights after the click, not what the lamps report
+  yet; it changes with every event, before the lights do. With no light on it
+  shows a dash and _Ingen lampa är tänd_. It fades 1.5 s after the last click.
+- **Press and turn** (lights layout): a strip of large scene cards in the dial's order, about
+  three in view, with the highlighted one in the middle, full size and filled
+  with the Hub's accent (dark text); _Vrid och vänta för att välja_. Nothing is
+  selected while it moves. Once the knob has been still for 700 ms (or is
+  pressed) Lugn selects it and the strip shows _Valt_ for 1.3 s.
+- **Press / long press** (a long press in both layouts): a short card with the scene the press selects
+  (_Helt släckt_, _Dynamisk_), or for a long press _Dynamisk_ with _Tar
+  tillbaka alla lampor_.
+
+It lies above the pages and under the night dimming, in the band between the
+navbar's top row and its scene dock that [Hub rules](HUB-RULES.md) keep for
+the page, takes no taps, isolates layout/paint (`contain: layout style paint`),
+promotes its animated layers (`will-change`), skips unchanged attribute writes
+and changes only opacity and transform. Each view is drawn in the next animation
+frame (only the newest when several arrive within one frame), and no motion
+takes longer than 120 ms, so the number never trails the knob. A view that
+reaches the Hub more than 2.5 s late (by the server's clock) is not drawn.
+
+The Hub times each view from the stream message's arrival to the task after
+its frame (about when it is painted) and reports it at most once a minute as
+a `dial` probe phase in Lugn's journal: `hub probe hub=<id>
+{"run":"dial","phase":"dial","data":{"role","views","paintP50","paintP95","paintMax","coalesced","stale"}}`
+(milliseconds; `coalesced`: views replaced before their frame; `stale`: views
+dropped as late). Lugn's own side, from the datagram to the Hub sockets, is
+its `lamp15 dial: …` log line (see
+[LIGHTING](LIGHTING.md#the-wireless-dial-a-whole-room-control)).
+`scripts/preview-hub.mjs` shows one with `POST /__fixture/dial` and the view as
+JSON (`"repeat": true` keeps it up).
 
 ### Hub rules on the page
 

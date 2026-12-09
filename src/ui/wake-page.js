@@ -100,6 +100,22 @@
       ordered: false,
     },
     {
+      // After the wake the room goes back to Dynamisk; -1 keeps the morning light.
+      id: 'after',
+      label: 'Till Dynamisk',
+      values: [-1, 0, 15, 30, 45, 60, 90, 120],
+      get: (s) =>
+        s.after && s.after.enabled === false ? -1 : (s.after?.minutes ?? 30),
+      set: (s, v) => {
+        s.after =
+          v === -1
+            ? { enabled: false, minutes: s.after?.minutes ?? 30 }
+            : { enabled: true, minutes: v };
+      },
+      show: (v) =>
+        v === -1 ? 'Stannar' : v === 0 ? 'Vid väcktid' : `+${v} min`,
+    },
+    {
       id: 'mode',
       label: 'Morgonen',
       values: ['auto', 'button'],
