@@ -79,31 +79,49 @@ reported in ms).
   0.17 beat) its own beat is given out, on the line's metrical level. While
   it does not, the line's beat is given out, nudged towards the onset peak
   on each beat so it stays on the music. The line gives way to the model when
-  the model only drifted off (less than 0.3 beat: the tempo moved), after
-  twice its own length (128 beats at most), after a quarter of its length
-  (8 beats at most) at another tempo, or when the model is sure of itself and
-  its beats carry three times the onsets of the line's, or when the kicks
-  and snares of the last 16 held beats fell between the line's beats, twice
-  as strongly as on them. Half a second of silence ends the piece and the
-  line with it.
-- **Accents on the grid**: three checks on the onset heights of the last 16
-  grid beats and the half-beats between them, none of which the model can
-  make itself because both readings explain the onsets equally well.
-  - _Metrical level._ With busy sixteenth notes the model can settle on the
-    eighths of a slow song. When every other grid beat carries less than a
-    share of the accents of the others (0.3 at 120 BPM, more the faster the
-    grid, since a fast grid is the likelier to be a double) and that lasts 16
-    beats, only the stronger beats are given out, at half the tempo; both
-    are beats again when the weaker ones recover.
+  the model only drifted off (less than 0.3 beat: the tempo moved), after as
+  many beats as it had been trusted for (64 at most), after an eighth of
+  that at another tempo, or when the model is sure of itself and its beats
+  carry three times the onsets of the line's. Nothing else moves the phase
+  of a line: a rule that let kicks and snares between the beats end a hold
+  moved correct grids onto the off-beat in syncopated music and was removed.
+  Half a second of silence ends the piece and the line with it.
+- **Accents on the grid**: three readings of the last grid beats and the
+  half-beats between them, none of which the model can make itself because
+  both readings explain the onsets equally well.
+  - _Metrical level._ With busy hi-hats the model can settle on the eighths
+    of a slow song (kick, hat, snare, hat at 174 for a song at 87). Whether
+    the pulse is the grid or half of it is decided by log-odds that add up
+    three things. A tempo prior: log-normal around a beat of 0.55 s with a
+    deviation of 0.4 octaves (Klapuri, Eronen & Astola 2006), which favours
+    the half above about 154 BPM and the grid below. The drum pattern over
+    the last 24 grid beats, read from how much more attack than body each
+    beat has: snares and kicks taking turns on consecutive beats (the
+    period-2 component of the beats that stand out) speak for the grid, a
+    snare on every fourth beat (the period-4 component) does not; the two
+    are compared in power, which chance gives equally to both. And the
+    accents: the stronger half of the weaker beats' onset heights as a share
+    of the stronger beats', counted in proportion to the logarithm of how
+    far it falls short of 0.45. The level changes when the odds have passed
+    ±1 for 8 grid beats in a row. At half level only the beats of one parity
+    are given out: the one with the stronger accents and the snares. A grid
+    on which every other beat is all but empty is halved at any tempo (down
+    to a pulse of 30 BPM), which is also how a 6/8 found at two thirds of
+    its eighths ends up on its dotted quarters.
   - _Phase._ When the half-beats carry more than the beats (trust falls from
     1.05 times, and is gone above 1.25 times until the two are level again),
     the grid sits between the beats. This counts while the model's own beat
-    is given out, not while a line is held through an off-beat passage.
-  - _Triple feel._ When the accents of the last 8 s recur every 1.5 and 3
-    beats more than every 2 and 4 (from 1.25 times, fully at 1.5 times), the
-    music is in threes (12/8, 6/8) and a grid in twos is not its pulse: the
-    grid is not trusted, a line gives way, and the model's belief in this
-    tempo and its double and half is damped so it can find the real one.
+    is given out, not while a line is held through an off-beat passage. It
+    takes trust away; it never moves the grid.
+  - _Triple feel._ When the accents of the last 8 s recur every 1.5 beats
+    and every 3 beats more than every 2 and 4 (twice the weaker of the two
+    against the sum of the others, from 1.25 times, fully at 1.5 times), the
+    grid groups in twos what the music groups in threes (12/8 tracked at 1.5
+    times its tempo): the grid is not trusted, a line gives way, and the
+    model's belief in this tempo and its half is damped so it can find the
+    real one. Both lags are required because a 6/8 counted in its eighths
+    recurs every 3 beats but not every 1.5, and is on the beat; the double
+    of the tempo is left alone for the same reason.
 - **Confidence**: clear ODF peaks on the last 8 beats above the running mean
   (with a median-height consistency term so a couple of stray hits cannot
   lift the mean), concentrated HMM tempo and phase posteriors, and a steady
@@ -115,7 +133,9 @@ reported in ms).
   line at all, the beats must stand out from the off-beats too; after that
   they need not, which keeps trust where every eighth note is hit. A held
   line is trusted no more than it was when the model left it, less the
-  younger it is, and only while onsets keep landing on it. The accent checks
+  younger it is, only while onsets keep landing on it, and not once the
+  model has been at an unrelated tempo for three of its beats (the music
+  changed). The accent checks
   above count as well. When the line breaks while the model's beat was being
   given out (the beats stopped fitting it), trust starts again from zero.
   One tempo reading of the five that is more than 10 % from their median is
@@ -155,49 +175,60 @@ tests' simulator (`tests/support/music-light-sim.ts`) can play into a lamp.
 Synthetic patterns with exact beats come from
 `SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
 
-Results (December 2026) on a development corpus of 56 real tracks (30 s
-previews and full tracks: pop, hip-hop, house, techno, rock, funk, folk,
-drum and bass, slow and rubato ballads) and four synthetic patterns, skipping
-10 s on full tracks and synthetic songs and 4 s on previews. Each track is
-scored against the better-fitting of two offline beat references. Per track,
-`coverage` is the share of the scored music covered by trusted beats and
-`precision` the share of those within 70 ms of a reference beat; the columns
-are means over the tracks:
+Results (December 2026) on a development corpus of 100 real tracks (30 s
+previews and full tracks: pop, hip-hop and trap, R&B, house, techno, EDM,
+rock, funk, folk, drum and bass, slow and rubato ballads) and four
+synthetic patterns, skipping the first 10 s. Each track is scored against
+the better-fitting of two offline beat references, which often differ by a
+tempo octave. Per track, `coverage` is the share of the scored music covered
+by trusted beats and `precision` the share of those within 70 ms of a
+reference beat:
 
-- on beat: all beats given out within 70 ms of a reference beat;
-- right flashes: coverage × precision; false flashes: coverage × (1 −
-  precision); missed music: 1 − coverage.
+- on beat: all beats given out within 70 ms of a reference beat (mean);
+- right flashes: coverage × precision (mean);
+- false-flash rate: the false trusted flashes of all tracks as a share of
+  all trusted coverage (pooled);
+- missed music: 1 − coverage (mean).
 
-| Build                                  | On beat | Right flashes | False flashes | Missed music | Downbeat F |
-| -------------------------------------- | ------- | ------------- | ------------- | ------------ | ---------- |
-| 2-beat model alone                     | 92.0 %  | 77.1 %        | 2.54 %        | 20.9 %       | 0.35       |
-| with established grid, bass downbeat   | 93.5 %  | 84.3 %        | 2.06 %        | 14.0 %       | 0.50       |
-| with accent checks (as built)          | 94.1 %  | 84.8 %        | 0.48 %        | 14.8 %       | 0.51       |
-| synthetic 96, 120, 128, 174 BPM (same) | 99.5 %  | 99.5 %        | 0.50 %        | 0.0 %        | 0.99       |
+| Build                                     | On beat | Right flashes | False-flash rate | Missed music | Downbeat F |
+| ----------------------------------------- | ------- | ------------- | ---------------- | ------------ | ---------- |
+| 2-beat model alone                        | 91.0 %  | 76.2 %        | 3.35 %           | 21.2 %       | 0.38       |
+| with established grid and accent rules    | 91.8 %  | 83.3 %        | 2.37 %           | 14.7 %       | 0.51       |
+| with level odds, trusted holds (as built) | 93.1 %  | 85.1 %        | 0.77 %           | 14.3 %       | 0.51       |
+| synthetic 96, 120, 128, 174 BPM (same)    | 99.5 %  | 99.5 %        | 0.50 %           | 0.0 %        | 0.99       |
 
-The median timing error against the references is 0 ms and +10 ms (one
-reference each) in all three builds, and the analysis runs at 225-245× real
-time in release.
+The median timing error against the references is +10 ms in all three
+builds, and the analysis runs at 220-270× real time in release. On two
+halves of the corpus (alternate tracks) the false-flash rate of the build is
+0.77 % and 0.77 % (model alone: 4.43 % and 2.32 %) and the missed music
+17.2 % and 11.4 % (23.1 % and 19.3 %). The level decision gives the same
+result with its margin between 1 and 1.5, its pattern weight between 2 and 3
+and its accent weight between 2.5 and 4.5.
 
-The established grid holds the pulse through breakdowns, off-beat stabs and
-eighth-note passages that used to flip the phase or double the tempo, which
-gave most of the coverage. The accent checks then removed three quarters of
-the remaining false flashes: a ballad tracked at 1.5 times its tempo is now
-tracked at its own, a track whose line sat on the off-beats throughout is no
-longer trusted, and most of a rubato ballad's beats between the beats are
-gone. They
-cost a little coverage (0.8 points) where a line is rebuilt after a change.
-Against the model alone one track lost right flashes: a house track with a
-12/8 intro, where the earlier 55 % right came with 14 % false and is now
-49 % right and none false.
+Three quarters of the false flashes that were left came from three tracks: two
+songs at 87 and 93 BPM trusted at double tempo, which the level odds now
+give out at their own tempo, and a 6/8 that the triple-feel rule had pushed
+from its eighths to two thirds of them. The rest of the gain is from held
+lines that end sooner when the music changes.
 
-Still weak: coverage, most of all on sparse and rubato ballads (a third to
-a half of the music trusted) and on two tracks with no trackable pulse,
-which alone are 3.5 points of the missed music; swung 12/8 passages, which
-are untrusted rather than followed; a double-tempo lock where the eighths
-are nearly as strong as the beats, which the level check does not see, and
-which otherwise takes 8-15 s to correct; and downbeats in music without a
-clear bass or drum pattern.
+Against the model alone three tracks count as worse by a small margin
+(false flashes up by 3 to 4 points of the music each): a ballad whose
+coverage went from 56 % to 95 % with one late beat in it, a preview that
+cuts to another song, where the line is held for two beats too long, and a
+piano ballad tracked on its off-beats and trusted for a few seconds.
+
+Still weak: coverage. Seven tracks with next to no trusted grid (drum and
+bass, trap and sparse ballads on which the grid sits between the beats or
+finds no pulse) are 6.7 points of the missed music, and sparse and
+rubato ballads have a third to a half of the music trusted. Loosening any
+single confidence term bought at most 1.4 points of coverage for 0.4 points
+of false flashes, and a logistic calibration of the same terms on beat
+labels did no better than their product, so more coverage has to come from
+the model's phase on such music, not from the trust rule. A fast grid is
+given out at half tempo until its drum pattern shows (real drum and bass at
+174 mostly comes out at 87, which is on the beat); a change of level in the
+middle of a song takes 8 grid beats; and downbeats remain weak in music
+without a clear bass or drum pattern.
 
 The 2-beat model itself replaced an earlier 1-beat tracker (84.0 % on beat,
 84.3 % / 83.8 % trusted precision, 4 non-octave tempo errors and downbeat F
