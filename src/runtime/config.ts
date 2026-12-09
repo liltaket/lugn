@@ -23,6 +23,8 @@ import { Lb100ConfigSchema } from '../adapters/lb100.js';
 import { MusicReactiveSourceSchema } from '../adapters/audio-features.js';
 import {
   BUILTIN_MODES,
+  LAYER_EFFECTS,
+  LAYER_TRIGGERS,
   MUSIC_MODES,
   type LampTuning,
   type ModeOverrides,
@@ -532,6 +534,9 @@ const MusicLayerOverrideSchema = z
     minStrength: z.number().min(0).max(1).optional(),
     velocity: z.number().min(0).max(1).optional(),
     energy: z.number().min(0).max(1).optional(),
+    loudness: z.number().min(0).max(1).optional(),
+    tint: z.number().min(0).max(1).optional(),
+    peak: z.number().min(0).max(1).optional(),
     width: z.number().min(0.01).max(1).optional(),
     travelBeats: z.number().min(0.05).max(16).optional(),
     density: z.number().min(0).max(1).optional(),
@@ -541,6 +546,12 @@ const MusicLayerOverrideSchema = z
     offset: z.number().min(0).max(1).optional(),
     downbeat: z.number().min(0).max(2).optional(),
     fadeBeats: z.number().min(0.01).max(8).optional(),
+    /** Required for a layer the mode lacks (one the configuration adds). */
+    effect: z.enum(LAYER_EFFECTS).optional(),
+    triggers: z.array(z.enum(LAYER_TRIGGERS)).min(1).max(8).optional(),
+    colour: z.enum(['accent', 'warm', 'white', 'next']).optional(),
+    curve: z.enum(['soft', 'sharp']).optional(),
+    from: z.enum(['centre', 'ends']).optional(),
   })
   .strict();
 const MusicModeOverridesSchema = z.partialRecord(
@@ -844,8 +855,9 @@ const FileConfigSchema = z
         path: Array<string | number>,
       ) => {
         for (const [mode, override] of Object.entries(modes))
-          for (const layer of Object.keys(override?.layers ?? {}))
+          for (const [layer, value] of Object.entries(override?.layers ?? {}))
             if (
+              !value.effect &&
               !(
                 layer in
                 BUILTIN_MODES[mode as keyof typeof BUILTIN_MODES].layers
@@ -854,7 +866,7 @@ const FileConfigSchema = z
               context.addIssue({
                 code: 'custom',
                 path: [...path, mode, 'layers', layer],
-                message: `mode ${mode} has no layer ${layer}`,
+                message: `mode ${mode} has no layer ${layer} (a new layer needs an effect)`,
               });
       };
       check(config.musicReactive.defaults, ['musicReactive', 'defaults']);

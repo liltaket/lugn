@@ -67,6 +67,16 @@ const LATE_DROP_MS = 1_000;
 const FALLBACK_PERIOD_MS = 500;
 /** Grid ticks in quarters of a beat. */
 const TICKS_PER_BEAT = 4;
+/** Band levels and loudness rise with this time constant ... */
+const METER_ATTACK_MS = 30;
+/** ... and fall with this one, so a meter moves smoothly, never flickers. */
+const METER_RELEASE_MS = 250;
+/** The loudness meter shows this many dB below its top. */
+const LOUD_RANGE_DB = 30;
+/** Its top follows a quieter passage at this many dB per second. */
+const LOUD_TOP_FALL_DB_S = 2;
+/** The peak marker falls this share of the meter per second. */
+const PEAK_FALL_PER_S = 0.6;
 
 type Hit = {
   start: number;
@@ -143,6 +153,13 @@ export class MusicLamp {
   liveness = 0;
   /** Smoothed section energy 0..1. */
   energy = 0;
+  /** Band levels 0..1 at the lamp's time, smoothed (bass first). */
+  readonly bands = new Float32Array(8);
+  /** Loudness 0..1 at the lamp's time, smoothed, over its recent range. */
+  loudness = 0;
+  /** The level meter's falling peak, 0..1. */
+  peak = 0;
+  private loudTopDb = -60;
   /** The lamp's time: now − delay. */
   time = 0;
   private tuning: LampTuning;
@@ -286,6 +303,7 @@ export class MusicLamp {
       this.gridSerial = obs.serial;
     }
     this.clock.advance(t);
+    this.meter(feed, t, live, dt);
 
     // Events wait in the queue until they are due.
     for (const event of feed.events)
@@ -305,6 +323,41 @@ export class MusicLamp {
 
     this.gridTicks(t);
     this.prune(t);
+  }
+
+  /** Band levels and loudness as measured at the lamp's time, smoothed. */
+  private meter(feed: MusicFeed, t: number, live: boolean, dt: number): void {
+    const reading = live ? feed.meterAt(t) : null;
+    const rise = 1 - Math.exp(-dt / METER_ATTACK_MS);
+    const fall = 1 - Math.exp(-dt / METER_RELEASE_MS);
+    const follow = (value: number, target: number) =>
+      value + (target - value) * (target > value ? rise : fall);
+    for (let i = 0; i < 8; i++)
+      this.bands[i] = follow(this.bands[i]!, reading?.levels[i] ?? 0);
+    let loud = 0;
+    if (reading && reading.loudDb > -90) {
+      this.loudTopDb = Math.max(
+        -60,
+        reading.loudDb,
+        this.loudTopDb - (LOUD_TOP_FALL_DB_S * dt) / 1_000,
+      );
+      loud = clamp01(
+        (reading.loudDb - (this.loudTopDb - LOUD_RANGE_DB)) / LOUD_RANGE_DB,
+      );
+    }
+    this.loudness = follow(this.loudness, loud);
+    this.peak = Math.max(
+      this.loudness,
+      this.peak - (PEAK_FALL_PER_S * dt) / 1_000,
+    );
+  }
+
+  /** The smoothed band level at `x` (0 = lowest band .. 1 = highest). */
+  private bandAt(x: number): number {
+    const f = clamp01(x) * 7;
+    const i = Math.min(6, Math.floor(f));
+    const a = this.bands[i]!;
+    return a + (this.bands[i + 1]! - a) * (f - i);
   }
 
   private gridTicks(t: number): void {
@@ -507,16 +560,26 @@ export class MusicLamp {
     return shift;
   }
 
-  /** A layer's amount now: tuning, liveness, mode fade, section energy. */
+  /**
+   * A layer's amount now: tuning, liveness, mode fade, section energy,
+   * loudness.
+   */
   private amount(p: Program, layer: MusicLayer): number {
     const energy = layer.energy ?? 0;
+    const loudness = layer.loudness ?? 0;
     return (
       layer.amount *
       this.tuning.intensity *
       this.liveness *
       p.weight *
-      (1 - energy + energy * this.energy)
+      (1 - energy + energy * this.energy) *
+      (1 - loudness + loudness * this.loudness)
     );
+  }
+
+  /** A display layer's colour share: its tint, faded like the program. */
+  private tint(p: Program, layer: MusicLayer): number {
+    return clamp01(layer.tint ?? 0) * this.liveness * p.weight;
   }
 
   /** Sum of a layer's hits at the lamp's time. */
@@ -728,6 +791,42 @@ export class MusicLamp {
               this.addOverlay(this.tmp, m);
               break;
             }
+            case 'spectrum': {
+              // 0 at `from` (the bass) .. 1 at the far side (the highs).
+              const d =
+                layer.from === 'ends'
+                  ? 1 - 2 * Math.abs(pos - 0.5)
+                  : 2 * Math.abs(pos - 0.5);
+              spatial += this.amount(p, layer) * this.bandAt(d);
+              const m = this.tint(p, layer);
+              if (m > 1e-4) {
+                paletteAt(palette, shift + d * (n - 1), this.tmp);
+                this.addOverlay(this.tmp, m);
+              }
+              break;
+            }
+            case 'level': {
+              const d =
+                layer.from === 'ends'
+                  ? 1 - 2 * Math.abs(pos - 0.5)
+                  : 2 * Math.abs(pos - 0.5);
+              // A soft edge `width` wide; full loudness reaches the far end.
+              const edge = Math.max(0.01, layer.width ?? 0.08);
+              spatial +=
+                this.amount(p, layer) *
+                smooth((this.loudness * (1 + edge) - d) / edge);
+              const mark = layer.peak ?? 0;
+              if (mark > 0 && this.peak > 0.05) {
+                const x = (d - this.peak * (1 + edge) + 0.5 * edge) / edge;
+                whiten += mark * this.liveness * p.weight * Math.exp(-x * x);
+              }
+              const m = this.tint(p, layer);
+              if (m > 1e-4) {
+                paletteAt(palette, shift + d * (n - 1), this.tmp);
+                this.addOverlay(this.tmp, m);
+              }
+              break;
+            }
             default:
               break;
           }
@@ -830,6 +929,40 @@ export class MusicLamp {
               this.tmp,
             );
             this.addOverlay(this.tmp, m);
+            break;
+          }
+          case 'spectrum': {
+            // One colour: the bass level, coloured by where the sound sits.
+            const b = this.bands;
+            level += (this.amount(p, layer) * (b[0]! + b[1]! + b[2]!)) / 3;
+            const m = this.tint(p, layer);
+            let sum = 0;
+            let at = 0;
+            for (let i = 0; i < 8; i++) {
+              sum += b[i]!;
+              at += b[i]! * i;
+            }
+            if (m > 1e-4 && sum > 1e-3) {
+              paletteAt(
+                palette,
+                shift + (at / sum / 7) * (palette.stops.length - 1),
+                this.tmp,
+              );
+              this.addOverlay(this.tmp, m);
+            }
+            break;
+          }
+          case 'level': {
+            level += this.amount(p, layer) * this.loudness;
+            const m = this.tint(p, layer) * this.loudness;
+            if (m > 1e-4) {
+              paletteAt(
+                palette,
+                shift + this.loudness * (palette.stops.length - 1),
+                this.tmp,
+              );
+              this.addOverlay(this.tmp, m);
+            }
             break;
           }
           default:

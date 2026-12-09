@@ -448,7 +448,8 @@ contact, or on firmware without that reading (0.1.18 has no guard fields).
 
 The monitor bar's rear and the LB100 can move with the music's rhythm: on the
 beat grid, with the kicks, snares and hi-hats, never with an instantaneous
-level, so nothing shimmers with a bass line. All analysis runs outside the
+level, so nothing shimmers with a bass line. Two display modes (`spektrum`,
+`niva`) show the spectrum and the loudness instead, smoothed. All analysis runs outside the
 lamps: `lugn-audio` (agents/linux/ambilight) on the computer that plays the
 music finds the beat grid (tempo, next beat, bar position, confidence) and
 discrete events, and sends them to Lugn as LGAU v2 datagrams (UDP 21330;
@@ -491,6 +492,9 @@ or the LB100 target.
 | `trummor` (Trummor)    | rests at 85 %; kick: a flash from the bar's ends inwards; snare: the artwork's accent colour in the middle; hi-hat: faint sparkles              |
 | `snurr` (Snurr)        | the artwork gradient turns along the bar, one turn per two bars, in a short step on every beat; the next colours on the downbeat                |
 | `fest` (Fest)          | rests at 75 %; the next artwork colour on every beat, a flash on the kick, a chase, sparkles, a burst on a drop; scaled by the section's energy |
+| `hihat` (Hi-hat)       | rests at 90 %; sparkles with the hi-hats and other short high sounds, on the sixteenths, and a faint lift with each                             |
+| `spektrum` (Spektrum)  | rests at 45 %; the band levels along the bar, bass in the middle and highs at the ends, in the artwork's colours; the LB100 follows the bass    |
+| `niva` (Nivå)          | rests at 45 %; a level meter from the middle outwards with the loudness, with a falling peak marker; the LB100 follows the loudness             |
 
 Layers that follow the grid fade out over 2 s while the computer is unsure of
 it, and back in when it is sure again; drum layers then take the events as
@@ -509,11 +513,17 @@ mode adds (not the calm look), `rotation` (`offset` 0..1 along the bar,
 `halfTimeAboveBpm` (140; 0 = never: faster music counts half time, so a beat
 layer pulses on the bar's 2 and 4, the snares in drum and bass, and drums on
 the beats between light nothing in that layer), and `modes`:
-per mode, `rest` and the numbers of its layers by name (`amount`,
+per mode, `rest` and its layers by name: their numbers (`amount`,
 `attackMs`, `decayMs` or `decayBeats`, `quantize`, `minStrength`, `width`,
-…; the layer names are in `src/core/music-light/modes.ts`, e.g.
-`{"puls": {"layers": {"swell": {"amount": 0.2}}}}`). `musicReactive.modes`
-does the same for every lamp; a lamp's own `modes` win.
+`loudness` (0..1: the loudness scales the layer), `tint`, `peak`, …),
+`triggers` (`beat`, `downbeat`, `offbeat`, `kick`, `snare`, `hat`, `note`,
+`drop`), `colour`, `curve`, `from` and `effect`; the layer names are in
+`src/core/music-light/modes.ts`, e.g.
+`{"puls": {"layers": {"swell": {"amount": 0.2, "triggers": ["hat"]}}}}`.
+A name the mode lacks adds a layer and then needs an `effect` (`swell`,
+`breathe`, `accent`, `step`, `sparkle`, `wave`, `chase`, `rotate`,
+`spectrum`, `level`). `musicReactive.modes` does the same for every lamp; a
+lamp's own `modes` win.
 
 **Timing.** The computer stamps every event and beat with its own clock;
 Lugn maps that clock onto its own (the fastest datagram over 5 s sets the

@@ -623,10 +623,25 @@ describe('runtime configuration cross references', () => {
       musicLampTuning(withMusic({ speakerDelayMs: 10 }).musicReactive!, 'x')
         .delayMs,
     ).toBe(0);
+    // A layer may take other triggers, and a new one joins with an effect.
+    const added = {
+      trummor: {
+        layers: {
+          kick: { triggers: ['hat'], colour: 'white', loudness: 0.5 },
+          meter: { effect: 'level', amount: 0.3, tint: 0.2, from: 'ends' },
+        },
+      },
+    };
+    expect(withMusic({ modes: added }).musicReactive!.modes).toEqual(added);
     for (const [musicReactive, message] of [
       [{ defaults: { 'lighting.cleverio_bar': 'pulse' } }, 'Invalid'],
       [{ lamps: { 'lighting.ceiling': {} } }, 'cannot follow the beat'],
       [{ modes: { puls: { layers: { flash: { amount: 1 } } } } }, 'no layer'],
+      [
+        { modes: { puls: { layers: { swell: { triggers: ['clap'] } } } } },
+        'Invalid',
+      ],
+      [{ modes: { niva: { layers: { level: { effect: 'vu' } } } } }, 'Invalid'],
       [
         {
           lamps: {

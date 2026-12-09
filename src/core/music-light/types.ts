@@ -62,6 +62,11 @@ export type MusicDatagram = {
   percussiveness: number;
   /** Flux per band, 0..1, max since the last datagram (8 bands). */
   flux: number[];
+  /**
+   * Level per band, 0..1 over the 45 dB below the loudest band (same 8
+   * bands, +3 dB per octave): the spectrum's shape, for a spectrum display.
+   */
+  levels: number[];
 };
 
 /** An event on Lugn's monotonic clock. */
@@ -90,6 +95,15 @@ export type GridObservation = {
   barTrusted: boolean;
   beatConfidence: number;
   barConfidence: number;
+};
+
+/** The spectrum and loudness one datagram measured, on Lugn's clock. */
+export type MeterReading = {
+  /** Lugn ms of the datagram's sending time. */
+  at: number;
+  /** 8 band levels 0..1 (see `MusicDatagram.levels`). */
+  levels: readonly number[];
+  loudDb: number;
 };
 
 /** Slow values of the music section, for scaling and colour only. */

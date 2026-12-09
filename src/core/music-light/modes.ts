@@ -1,12 +1,15 @@
 /**
  * Light programs ("modes") as data. A mode is a resting level and a set of
  * named layers; each layer reacts to a trigger with an effect, shaped by an
- * envelope. Nothing follows an instantaneous level: triggers are grid beats
- * (from the BeatClock) and discrete events from the computer, and the
- * continuous effects follow the beat phase.
+ * envelope. Triggers are grid beats (from the BeatClock) and discrete events
+ * from the computer; the continuous effects follow the beat phase, except
+ * `spectrum` and `level`, which show the measured band levels and loudness
+ * (smoothed, never a flash).
  *
- * Every number can be overridden per lamp or globally (`musicReactive.modes`,
- * `musicReactive.lamps.<target>.modes`) by layer name.
+ * Every layer can be overridden per lamp or globally (`musicReactive.modes`,
+ * `musicReactive.lamps.<target>.modes`) by name: its numbers, triggers,
+ * colour, curve, direction and effect; a name the mode lacks adds a layer
+ * (it then needs an `effect`).
  */
 
 export const MUSIC_MODES = [
@@ -16,6 +19,9 @@ export const MUSIC_MODES = [
   'trummor',
   'snurr',
   'fest',
+  'hihat',
+  'spektrum',
+  'niva',
 ] as const;
 export type MusicModeName = (typeof MUSIC_MODES)[number];
 
@@ -27,6 +33,9 @@ export const MUSIC_MODE_LABELS: Record<MusicModeName, string> = {
   trummor: 'Trummor',
   snurr: 'Snurr',
   fest: 'Fest',
+  hihat: 'Hi-hat',
+  spektrum: 'Spektrum',
+  niva: 'Nivå',
 };
 
 /** Grid triggers come from the BeatClock; the others are events. */
@@ -64,6 +73,13 @@ export const LAYER_EFFECTS = [
   'chase',
   /** Continuous: the palette gradient turns along the bar with the phase. */
   'rotate',
+  /**
+   * Continuous: the band levels along the bar, mirrored (bass at `from`);
+   * a one-zone lamp follows the bass. Not on the beat: a display.
+   */
+  'spectrum',
+  /** Continuous: a level meter from `from` outwards with the loudness. */
+  'level',
 ] as const;
 export type LayerEffect = (typeof LAYER_EFFECTS)[number];
 
@@ -95,6 +111,12 @@ export type MusicLayer = {
   velocity?: number;
   /** How much the section energy scales the amount (0 = not at all). */
   energy?: number;
+  /** How much the loudness now (smoothed, 0..1) scales the amount. */
+  loudness?: number;
+  /** Spectrum, level: how much the palette colours the bands (0..1). */
+  tint?: number;
+  /** Level: a falling peak marker, whitened by this share. */
+  peak?: number;
   colour?: LayerColour;
   /** Spatial width as a share of the bar (accent region, wave, chase). */
   width?: number;
@@ -133,6 +155,9 @@ export const LAYER_NUMBER_KEYS = [
   'minStrength',
   'velocity',
   'energy',
+  'loudness',
+  'tint',
+  'peak',
   'width',
   'travelBeats',
   'density',
@@ -143,8 +168,18 @@ export const LAYER_NUMBER_KEYS = [
   'downbeat',
   'fadeBeats',
 ] as const satisfies ReadonlyArray<keyof MusicLayer>;
+/** The other keys a configuration may set per layer. */
+export const LAYER_CHOICE_KEYS = [
+  'effect',
+  'triggers',
+  'colour',
+  'curve',
+  'from',
+] as const satisfies ReadonlyArray<keyof MusicLayer>;
 export type LayerOverride = {
-  [K in (typeof LAYER_NUMBER_KEYS)[number]]?: MusicLayer[K] | undefined;
+  [
+    K in (typeof LAYER_NUMBER_KEYS)[number] | (typeof LAYER_CHOICE_KEYS)[number]
+  ]?: MusicLayer[K] | undefined;
 };
 export type ModeOverride = {
   rest?: number | undefined;
@@ -312,6 +347,55 @@ export const BUILTIN_MODES: Readonly<Record<MusicModeName, MusicMode>> = {
       },
     },
   },
+  hihat: {
+    rest: 0.9,
+    layers: {
+      // The hi-hats (and other short high sounds) as sparkles on the 16ths.
+      hat: {
+        effect: 'sparkle',
+        triggers: ['hat'],
+        amount: 0.5,
+        density: 0.12,
+        attackMs: 0,
+        decayMs: 120,
+        curve: 'sharp',
+        quantize: 4,
+        minStrength: 0.25,
+        velocity: 0.5,
+      },
+      // A faint lift with each, so a one-zone lamp ticks along too.
+      tick: {
+        effect: 'swell',
+        triggers: ['hat'],
+        amount: 0.08,
+        attackMs: 5,
+        decayMs: 100,
+        curve: 'sharp',
+        quantize: 4,
+        minStrength: 0.25,
+        velocity: 0.5,
+      },
+    },
+  },
+  spektrum: {
+    rest: 0.45,
+    layers: {
+      bands: { effect: 'spectrum', amount: 1.2, tint: 0.5, from: 'centre' },
+    },
+  },
+  niva: {
+    rest: 0.45,
+    layers: {
+      level: {
+        effect: 'level',
+        amount: 1.2,
+        width: 0.08,
+        peak: 0.4,
+        tint: 0.4,
+        from: 'centre',
+      },
+    },
+  },
 };
 
 /** A mode with the overrides applied, global first, then the lamp's. */
@@ -329,7 +413,7 @@ export function resolveMode(
     if (!o) continue;
     if (o.rest !== undefined) rest = o.rest;
     for (const [id, layer] of Object.entries(o.layers ?? {})) {
-      const current = layers[id];
+      const current = layers[id] ?? (layer.effect ? NEW_LAYER : undefined);
       if (current)
         layers[id] = {
           ...current,
@@ -339,6 +423,9 @@ export function resolveMode(
   }
   return { rest, layers };
 }
+
+/** What a layer a configuration adds starts from. */
+const NEW_LAYER: MusicLayer = { effect: 'swell', amount: 0.3 };
 
 function definedOnly<T extends object>(value: T): Partial<T> {
   const out: Partial<T> = {};

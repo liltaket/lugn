@@ -56,6 +56,8 @@ export function decodeLgau(bytes: Uint8Array): MusicDatagram | null {
   const key = bytes[54]!;
   const flux: number[] = [];
   for (let i = 56; i < 64; i++) flux.push(unit(bytes[i]!));
+  const levels: number[] = [];
+  for (let i = 64; i < 72; i++) levels.push(unit(bytes[i]!));
   return {
     seq: view.getUint16(6, true),
     senderMs: view.getUint32(8, true),
@@ -81,6 +83,7 @@ export function decodeLgau(bytes: Uint8Array): MusicDatagram | null {
     },
     percussiveness: unit(bytes[55]!),
     flux,
+    levels,
   };
 }
 
@@ -131,5 +134,6 @@ export function encodeLgau(d: MusicDatagram): Uint8Array {
     (Math.max(0, Math.min(7, Math.round(d.key.tonal * 7))) << 5);
   bytes[55] = toByte(d.percussiveness);
   for (let i = 0; i < 8; i++) bytes[56 + i] = toByte(d.flux[i] ?? 0);
+  for (let i = 0; i < 8; i++) bytes[64 + i] = toByte(d.levels[i] ?? 0);
   return bytes;
 }

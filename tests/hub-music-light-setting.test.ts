@@ -58,12 +58,17 @@ describe('rear music light setting on a Hub', () => {
         'Trummor',
         'Snurr',
         'Fest',
+        'Hi-hat',
+        'Spektrum',
+        'Nivå',
       ],
     );
     expect(settings.list().map((i) => i.id)).not.toContain('underBeat');
     await settings.set('rearBeat', 6);
     expect(beatSettingProfile(changes.at(-1)!.rearBeat)).toBe('fest');
     expect(beatSettingProfile(0)).toBeNull();
-    await expect(settings.set('rearBeat', 7)).rejects.toThrow();
+    await settings.set('rearBeat', 9);
+    expect(beatSettingProfile(changes.at(-1)!.rearBeat)).toBe('niva');
+    await expect(settings.set('rearBeat', 10)).rejects.toThrow();
   });
 });

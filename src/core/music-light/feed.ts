@@ -1,6 +1,7 @@
 import { ClockMap } from './clock-map.js';
 import type {
   GridObservation,
+  MeterReading,
   MusicDatagram,
   MusicEvent,
   MusicSection,
@@ -14,6 +15,7 @@ const HISTORY_MS = 3_000;
 const DEDUPE_MS = 5_000;
 /** A pause this long means the sender may have restarted its counters. */
 const RESTART_GAP_MS = 2_000;
+const SILENT_LEVELS: readonly number[] = Object.freeze(new Array(8).fill(0));
 
 /**
  * Everything one music sender said, on Lugn's clock: the events (deduplicated,
@@ -26,6 +28,8 @@ export class MusicFeed {
   readonly events: MusicEvent[] = [];
   /** Oldest first. */
   readonly grid: GridObservation[] = [];
+  /** Spectrum and loudness per datagram, oldest first. */
+  readonly meter: MeterReading[] = [];
   section: MusicSection = {
     energy: 0,
     build: 0,
@@ -88,12 +92,26 @@ export class MusicFeed {
       beatConfidence: datagram.beatConfidence,
       barConfidence: datagram.barConfidence,
     });
+    this.meter.push({
+      at: sentAt,
+      levels: datagram.silent ? SILENT_LEVELS : datagram.levels,
+      loudDb: datagram.silent ? -90 : datagram.loudDb,
+    });
     const horizon = receivedAt - HISTORY_MS;
     while (this.events.length > 0 && this.events[0]!.at < horizon)
       this.events.shift();
     // Grid observations are only pulled forward in time; one always stays.
     while (this.grid.length > 1 && this.grid[0]!.at < horizon)
       this.grid.shift();
+    while (this.meter.length > 1 && this.meter[0]!.at < horizon)
+      this.meter.shift();
+  }
+
+  /** The newest meter reading due at `t` (Lugn ms), if any. */
+  meterAt(t: number): MeterReading | null {
+    for (let i = this.meter.length - 1; i >= 0; i--)
+      if (this.meter[i]!.at <= t) return this.meter[i]!;
+    return null;
   }
 
   /** Fresh, non-silent numbers arrived within FEED_STALE_MS of `now`. */

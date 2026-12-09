@@ -34,6 +34,7 @@ export {
 export {
   BUILTIN_MODES,
   GRID_TRIGGERS,
+  LAYER_CHOICE_KEYS,
   LAYER_EFFECTS,
   LAYER_NUMBER_KEYS,
   LAYER_TRIGGERS,
@@ -61,6 +62,7 @@ export { SupplyStepGuard } from './supply-guard.js';
 export {
   MUSIC_EVENT_TYPES,
   type GridObservation,
+  type MeterReading,
   type MusicDatagram,
   type MusicEvent,
   type MusicEventType,

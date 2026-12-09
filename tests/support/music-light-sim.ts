@@ -117,6 +117,9 @@ export function simulate(options: SimOptions): {
             ageMs: Math.round(t - e.at),
             id: ids.get(e)!,
           }));
+    // The kick lifts the bass bands and the loudness, fading over 150 ms.
+    const sinceBeat = t - (nextBeat - period);
+    const kick = sinceBeat >= 0 ? Math.exp(-sinceBeat / 150) : 0;
     const d: MusicDatagram = {
       seq: seq & 0xffff,
       senderMs: (t + senderOffset) >>> 0,
@@ -128,7 +131,7 @@ export function simulate(options: SimOptions): {
       barConfidence: low ? 0.2 : 0.7,
       nextBeatMs: Math.round(nextBeat - t),
       nextBeatIndex: k % 4,
-      loudDb: -18,
+      loudDb: -24 + 6 * kick,
       beatCounter: (k + 65_534) & 0xffff,
       events: sent,
       energy: 0.7,
@@ -138,6 +141,16 @@ export function simulate(options: SimOptions): {
       key: { pitchClass: 9, minor: true, tonal: 5 / 7 },
       percussiveness: 0.6,
       flux: [0, 0, 0, 0, 0, 0, 0, 0],
+      levels: [
+        0.6 + 0.4 * kick,
+        0.7 + 0.3 * kick,
+        0.5,
+        0.45,
+        0.4,
+        0.35,
+        0.3,
+        0.2,
+      ],
     };
     seq += 1;
     const jitter = (options.jitterMs ?? 6) * network();

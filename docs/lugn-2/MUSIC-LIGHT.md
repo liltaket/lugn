@@ -101,13 +101,13 @@ Results (December 2026), skipping 10 s on full tracks and synthetic songs, 4 s
 on 30 s previews (scored against offline beat references, running at 185–277×
 real time in release):
 
-| Material                                          | Flashes on beat | Trusted on beat (cov-weighted) | Trusted coverage | Tempo / notes                                  |
-| ------------------------------------------------- | --------------- | ------------------------------ | ---------------- | ---------------------------------------------- |
-| 4 full drum and bass tracks, 171-177 BPM          | 92.0 %          | 95.2 % (96.2 %)                | 68 %             | 99, 100, 73, 96 %; 4/4 exact 174 BPM, 0 ms err |
-| 14 pop tracks (slow ballads, dance, bass-heavy)   | 85.4 %          | 87.3 % (96.3 %)                | 70 %             | hard/bass 98-100 % trusted; slow drops trust   |
-| 20 multi-genre previews (pop, hip-hop, house, rock, ballads) | 94.7 % | 97.0 % (98.4 %)                | 79 %             | 0 non-octave errors; ballads drop to 39 % cov  |
-| all 38 real tracks combined                       | 90.9 %          | 93.2 % (97.5 %)                | 75 %             | 0 non-octave tempo errors, downbeat F 0.32     |
-| synthetic patterns 96, 120, 128, 174 BPM          | 99.5 %          | 99.5 % (99.5 %)                | 100 %            | exact tempo, median error −2..+10 ms, dwn 0.99 |
+| Material                                                     | Flashes on beat | Trusted on beat (cov-weighted) | Trusted coverage | Tempo / notes                                  |
+| ------------------------------------------------------------ | --------------- | ------------------------------ | ---------------- | ---------------------------------------------- |
+| 4 full drum and bass tracks, 171-177 BPM                     | 92.0 %          | 95.2 % (96.2 %)                | 68 %             | 99, 100, 73, 96 %; 4/4 exact 174 BPM, 0 ms err |
+| 14 pop tracks (slow ballads, dance, bass-heavy)              | 85.4 %          | 87.3 % (96.3 %)                | 70 %             | hard/bass 98-100 % trusted; slow drops trust   |
+| 20 multi-genre previews (pop, hip-hop, house, rock, ballads) | 94.7 %          | 97.0 % (98.4 %)                | 79 %             | 0 non-octave errors; ballads drop to 39 % cov  |
+| all 38 real tracks combined                                  | 90.9 %          | 93.2 % (97.5 %)                | 75 %             | 0 non-octave tempo errors, downbeat F 0.32     |
+| synthetic patterns 96, 120, 128, 174 BPM                     | 99.5 %          | 99.5 % (99.5 %)                | 100 %            | exact tempo, median error −2..+10 ms, dwn 0.99 |
 
 Compared with the earlier 1-beat tracker on the same 38 real tracks (84.0 % on
 beat, 84.3 % / 83.8 % trusted precision, 4 non-octave tempo errors, downbeat F
@@ -124,30 +124,30 @@ trackers disagree, and occasional half-beat locks on syncopated or 12/8 intros.
 72 bytes, little endian. Sent every 10 ms while music plays, at once when an event
 is found, twice a second while silent.
 
-| Byte  | Field                                                                                                              |
-| ----- | ------------------------------------------------------------------------------------------------------------------ |
-| 0..4  | `LGAU`                                                                                                             |
-| 4     | version `2`                                                                                                        |
-| 5     | flags: bit 0 silent, bit 1 beat grid trusted, bit 2 bar trusted                                                    |
-| 6..8  | sequence u16                                                                                                       |
-| 8..12 | sender time of sending, ms u32 (sender's monotonic clock, wraps)                                                   |
-| 12-13 | tempo, BPM × 100, u16 (0 = none)                                                                                   |
-| 14    | beat confidence 0..255                                                                                             |
-| 15    | bar confidence 0..255                                                                                              |
-| 16-17 | next beat: ms after the sending time, u16                                                                          |
-| 18    | next beat's index in the bar 0..3                                                                                  |
-| 19    | loudness, (dBFS + 90) × 2.5                                                                                        |
-| 20-21 | beat counter u16 (the next beat's number, wraps)                                                                   |
-| 22-23 | reserved 0                                                                                                         |
-| 24-47 | the last 4 events, newest first, 6 bytes each (below)                                                              |
-| 48    | energy 0..255 (section loudness)                                                                                   |
-| 49    | build 0..255                                                                                                       |
-| 50-52 | slow band levels low, mid, high 0..255 (300 ms, for colour, not motion)                                            |
-| 53    | spectral centroid: 0 = 100 Hz .. 255 = 10 kHz (log)                                                                |
-| 54    | key: bits 0-3 pitch class (0 = C), bit 4 minor, bits 5-7 tonal 0..7                                                |
-| 55    | percussiveness 0..255                                                                                              |
-| 56-63 | band flux 8 × u8: max since the last datagram, bands 30-60, 60-120, 120-250, 250-500, 500-1k, 1-2k, 2-5k, 5-16k Hz |
-| 64-71 | reserved 0                                                                                                         |
+| Byte  | Field                                                                                                               |
+| ----- | ------------------------------------------------------------------------------------------------------------------- |
+| 0..4  | `LGAU`                                                                                                              |
+| 4     | version `2`                                                                                                         |
+| 5     | flags: bit 0 silent, bit 1 beat grid trusted, bit 2 bar trusted                                                     |
+| 6..8  | sequence u16                                                                                                        |
+| 8..12 | sender time of sending, ms u32 (sender's monotonic clock, wraps)                                                    |
+| 12-13 | tempo, BPM × 100, u16 (0 = none)                                                                                    |
+| 14    | beat confidence 0..255                                                                                              |
+| 15    | bar confidence 0..255                                                                                               |
+| 16-17 | next beat: ms after the sending time, u16                                                                           |
+| 18    | next beat's index in the bar 0..3                                                                                   |
+| 19    | loudness, (dBFS + 90) × 2.5                                                                                         |
+| 20-21 | beat counter u16 (the next beat's number, wraps)                                                                    |
+| 22-23 | reserved 0                                                                                                          |
+| 24-47 | the last 4 events, newest first, 6 bytes each (below)                                                               |
+| 48    | energy 0..255 (section loudness)                                                                                    |
+| 49    | build 0..255                                                                                                        |
+| 50-52 | slow band levels low, mid, high 0..255 (300 ms, for colour, not motion)                                             |
+| 53    | spectral centroid: 0 = 100 Hz .. 255 = 10 kHz (log)                                                                 |
+| 54    | key: bits 0-3 pitch class (0 = C), bit 4 minor, bits 5-7 tonal 0..7                                                 |
+| 55    | percussiveness 0..255                                                                                               |
+| 56-63 | band flux 8 × u8: max since the last datagram, bands 30-60, 60-120, 120-250, 250-500, 500-1k, 1-2k, 2-5k, 5-16k Hz  |
+| 64-71 | band levels 8 × u8, same bands: loudest frame since the last datagram, 0..255 over the 45 dB below the loudest band |
 
 Event (6 bytes): type u8 (0 none, 1 kick, 2 snare, 3 hat, 4 note, 5 drop, 6 beat,
 7 downbeat), strength u8, age u16 (ms before the sending time; events are
@@ -155,6 +155,12 @@ sent several times, so a lost datagram loses nothing), id u16 (counter per
 sender, wraps; dedupe on it). A `beat` event is the emitted grid beat at its
 predicted time (it may lie a few ms in the future: age is then 0 and the
 `next beat` field says when).
+
+Band levels (64-71) are for a spectrum or level display, not for beats. Each is the
+band's power in dB plus 3 dB per octave (so pink noise reads flat), relative to a
+top that jumps to the loudest band at once and falls 3 dB/s, so the display uses its
+range at any volume; 0 when silent. Band flux (56-63) is the rise per band, normalised
+per band, for flashes.
 
 ## Lugn side
 
@@ -180,6 +186,9 @@ predicted time (it may lie a few ms in the future: age is then 0 and the
 | `trummor` (Trummor)    | kick: flash from the bar's ends inwards; snare: accent colour in the middle; hi-hat: faint sparkles                          |
 | `snurr` (Snurr)        | the artwork gradient turns along the bar in time (one turn per two bars), a step on every beat, next colours on the downbeat |
 | `fest` (Fest)          | colour on every beat, chases, sparkles, a burst on a drop; scaled by section energy                                          |
+| `hihat` (Hi-hat)       | the hi-hats and other short high sounds as sparkles on the sixteenths, with a faint lift each                                |
+| `spektrum` (Spektrum)  | a spectrum display: band levels mirrored from the middle (bass) to the ends (highs), in the palette's colours                |
+| `niva` (Nivå)          | a level meter from the middle outwards with the loudness, a falling peak marker                                              |
 
 A one-zone lamp (LB100) uses the same programs reduced to one colour (spatial
 effects become level and colour). Every program respects the lamp's caps
@@ -210,6 +219,17 @@ modes as data in `modes.ts`; the decoder and an encoder are in
 - **Relock.** A phase error over half a beat fades the grid out in 0.25 s and
   then jumps; a new bar position waits until the bar-locked layers have faded
   out.
+- **Meter.** `spektrum` and `niva` are displays, not rhythm: each lamp reads
+  the band levels and loudness of the newest datagram due at its time and
+  smooths them (rise 30 ms, fall 250 ms time constants), so they move
+  smoothly and never flash. The loudness is shown over the 30 dB below its
+  recent top (which falls 2 dB/s); the peak marker falls 0.6 of the bar per
+  second. A one-zone lamp shows the bass level (spectrum) or the loudness
+  (level), coloured by where the sound sits.
+- **Layers are open.** A configuration may change a layer's triggers (`hat`
+  instead of `kick`, say), colour, curve, direction and effect, and add a layer
+  of its own with an `effect`; `loudness` (0..1) scales any layer with the
+  loudness, as `energy` does with the section energy.
 - **Stale.** Once no datagram arrived for 300 ms (or silent), nothing new is
   scheduled; everything already scheduled fades with `liveness` (1 s), so the
   calm look returns exactly.

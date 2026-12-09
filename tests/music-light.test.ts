@@ -63,6 +63,7 @@ function handBuilt(gap = true): Uint8Array {
   b[54] = 9 | 0x10 | (7 << 5); // A minor, fully tonal
   b[55] = 77;
   b.set([10, 20, 30, 40, 50, 60, 70, 255], 56);
+  b.set([255, 204, 153, 102, 51, 0, 17, 34], 64);
   return b;
 }
 
@@ -94,6 +95,9 @@ describe('LGAU v2 datagram', () => {
     expect(d.percussiveness).toBeCloseTo(77 / 255, 6);
     expect(d.flux.at(-1)).toBe(1);
     expect(d.flux[0]).toBeCloseTo(10 / 255, 6);
+    expect(d.levels).toEqual(
+      [255, 204, 153, 102, 51, 0, 17, 34].map((v) => v / 255),
+    );
   });
 
   it('round-trips through the encoder byte for byte', () => {
@@ -900,5 +904,155 @@ describe('half time', () => {
     const n = peaks(half.frames, 3_000, 8_000);
     expect(n).toBeGreaterThanOrEqual(Math.floor(beats / 2) - 1);
     expect(n).toBeLessThanOrEqual(Math.ceil(beats / 2) + 1);
+  });
+});
+
+describe('display modes and flexible layers', () => {
+  /** The simulated groove with its band levels and loudness replaced. */
+  const metered = (
+    durationMs: number,
+    meter: (t: number) => { levels: number[]; loudDb: number },
+  ) =>
+    simulate({ durationMs }).datagrams.map((g) => {
+      const d = decodeLgau(g.bytes)!;
+      return { at: g.at, bytes: encodeLgau({ ...d, ...meter(g.at) }) };
+    });
+  /** LED `i` of a frame over the calm look (1 = as it is). */
+  const ratio = (f: Frame, i: number) =>
+    Math.max(f.leds[i * 3]!, f.leds[i * 3 + 1]!, f.leds[i * 3 + 2]!) /
+    Math.max(calm[i * 3]!, calm[i * 3 + 1]!, calm[i * 3 + 2]!);
+  const frameAt = (frames: readonly Frame[], t: number) =>
+    frames.find((f) => f.at >= t)!;
+  const BASS = [1, 1, 0.8, 0.4, 0.2, 0.1, 0, 0];
+  const HIGHS = [0, 0, 0.1, 0.2, 0.4, 0.8, 1, 1];
+
+  it('spektrum puts the bass in the middle and the highs at the ends, smoothly', () => {
+    const switchAt = 4_000;
+    const datagrams = metered(7_000, (t) => ({
+      levels: t < switchAt ? BASS : HIGHS,
+      loudDb: -20,
+    }));
+    const { frames } = run(datagrams, {
+      mode: 'spektrum',
+      tuning: { delayMs: DELAY },
+      from: 5,
+      to: 7_000,
+    });
+    const before = frameAt(frames, switchAt + DELAY - 20);
+    expect(ratio(before, 20)).toBeGreaterThan(0.9);
+    expect(ratio(before, 0)).toBeLessThan(0.55);
+    const after = frameAt(frames, switchAt + DELAY + 1_500);
+    expect(ratio(after, 0)).toBeGreaterThan(0.9);
+    expect(ratio(after, 20)).toBeLessThan(0.55);
+    // Up within about 100 ms, down over about half a second: no flicker.
+    expect(ratio(frameAt(frames, switchAt + DELAY + 120), 0)).toBeGreaterThan(
+      0.85,
+    );
+    expect(ratio(frameAt(frames, switchAt + DELAY + 120), 20)).toBeGreaterThan(
+      0.7,
+    );
+    for (let i = 1; i < frames.length; i++)
+      for (const led of [0, 10, 20])
+        expect(
+          Math.abs(ratio(frames[i]!, led) - ratio(frames[i - 1]!, led)),
+        ).toBeLessThan(0.2);
+  });
+
+  it('niva fills from the middle outwards with the loudness', () => {
+    const quietFrom = 4_000;
+    const datagrams = metered(7_000, (t) => ({
+      levels: BASS,
+      loudDb: t < quietFrom ? -10 : -25,
+    }));
+    const { frames, lamp } = run(datagrams, {
+      mode: 'niva',
+      tuning: { delayMs: DELAY },
+      from: 5,
+      to: 7_000,
+    });
+    const loud = frameAt(frames, quietFrom + DELAY - 20);
+    expect(ratio(loud, 20)).toBeGreaterThan(0.9);
+    expect(ratio(loud, 0)).toBeGreaterThan(0.9);
+    // 15 dB under the top: lit half way out, the ends at rest.
+    const quiet = frameAt(frames, quietFrom + DELAY + 1_000);
+    expect(ratio(quiet, 20)).toBeGreaterThan(0.9);
+    expect(ratio(quiet, 10)).toBeGreaterThan(0.8);
+    expect(ratio(quiet, 2)).toBeLessThan(0.55);
+    expect(lamp.loudness).toBeGreaterThan(0.45);
+    expect(lamp.loudness).toBeLessThan(0.7);
+    expect(lamp.peak).toBeGreaterThanOrEqual(lamp.loudness);
+  });
+
+  it('hihat sparkles only with the hi-hats', () => {
+    const sim = simulate({ durationMs: 6_000 });
+    const { frames } = run(sim.datagrams, {
+      mode: 'hihat',
+      tuning: { delayMs: DELAY },
+      from: 5,
+      to: 6_000,
+    });
+    const hats = sim.events.filter((e) => e.type === 'hat').map((e) => e.at);
+    /** How far an LED went towards white from its calm colour. */
+    const whiteness = (f: Frame, i: number) => {
+      const o = i * 3;
+      const min = (a: ArrayLike<number>) =>
+        Math.min(a[o]!, a[o + 1]!, a[o + 2]!) /
+        Math.max(a[o]!, a[o + 1]!, a[o + 2]!);
+      return min(f.leds) - min(calm);
+    };
+    let sparkling = 0;
+    for (const f of frames.filter((f) => f.at > 2_000)) {
+      if (![...Array(LEDS).keys()].some((i) => whiteness(f, i) > 0.05))
+        continue;
+      sparkling += 1;
+      const t = f.at - DELAY;
+      expect(hats.some((h) => t >= h - 10 && t <= h + 130)).toBe(true);
+    }
+    expect(sparkling).toBeGreaterThan(50);
+  });
+
+  it('a layer takes other triggers, a new layer joins, loudness scales one', () => {
+    const mode = resolveMode('puls', {
+      puls: {
+        layers: {
+          swell: { triggers: ['hat'], loudness: 1 },
+          meter: { effect: 'level', amount: 0.3, from: 'ends' },
+          nothing: { amount: 0.3 },
+        },
+      },
+    });
+    expect(mode.layers['swell']).toMatchObject({
+      effect: 'swell',
+      triggers: ['hat'],
+      loudness: 1,
+    });
+    expect(mode.layers['meter']).toEqual({
+      effect: 'level',
+      amount: 0.3,
+      from: 'ends',
+    });
+    expect(mode.layers['nothing']).toBeUndefined();
+    // With `loudness`, the same swell is smaller in a quiet passage.
+    const quietFrom = 4_000;
+    const datagrams = metered(8_000, (t) => ({
+      levels: BASS,
+      loudDb: t < quietFrom ? -10 : -28,
+    }));
+    const overrides = { puls: { layers: { swell: { loudness: 1 } } } };
+    const { frames } = run(datagrams, {
+      mode: 'puls',
+      tuning: { delayMs: DELAY, modes: [overrides] },
+      from: 5,
+      to: 8_000,
+    });
+    const swing = (from: number, to: number) => {
+      const levels = frames
+        .filter((f) => f.at >= from && f.at < to)
+        .map((f) => f.level);
+      return Math.max(...levels) / Math.min(...levels);
+    };
+    expect(swing(5_500, 7_500) - 1).toBeLessThan(
+      0.7 * (swing(2_000, 4_000) - 1),
+    );
   });
 });
