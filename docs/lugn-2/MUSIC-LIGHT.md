@@ -116,6 +116,9 @@ grooves and cuts false flashes on sparse breakdowns, slow rubato ballads and
 beatless outros. Beat-synchronous drum gating and density-scaled snare ring
 detection lift kick/snare recall across the real corpus from 0.65/0.36 to
 0.72/0.62 events/s while increasing 8th-grid alignment from 75 % to 82 %.
+The price is trusted coverage (85 % → 75 % of the music): slow, sparse and
+rubato passages now leave the grid untrusted more often, and the lamps then
+take the drum events as they come instead of flashing beside the beat.
 Remaining weak spots are sparse rubato ballads where even offline reference
 trackers disagree, and occasional half-beat locks on syncopated or 12/8 intros.
 
