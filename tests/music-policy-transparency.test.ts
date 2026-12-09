@@ -183,7 +183,7 @@ it('defines next-entry eligibility separately from volume enable, room state and
 it.each([
   '2026-10-04T23:00:00+02:00',
   '2026-10-05T00:00:00+02:00',
-  '2026-10-05T05:59:00+02:00',
+  '2026-10-05T05:44:00+02:00',
 ])(
   'reports quiet hours at %s without depending on dashboard time',
   async (time) => {

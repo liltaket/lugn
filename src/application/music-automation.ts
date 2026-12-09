@@ -831,8 +831,9 @@ export class MusicAutomation {
   }
 
   private isQuietHours(): boolean {
+    // 23:00–05:45 Stockholm; ends early enough for a wake at quarter to six.
     const hour = this.localHour();
-    return hour < 6 || hour >= 23;
+    return hour < 5.75 || hour >= 23;
   }
 
   private requiresAvailableEntry(target: string): boolean {

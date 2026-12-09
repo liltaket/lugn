@@ -53,7 +53,7 @@ play capability; it never selects a source or changes Auto/Manual authority.
 With a saved volume, a routine-actor volume request is made first; if it cannot
 be set the music keeps its current volume. When music starts inside the sunrise
 the fade is split in two around it (assuming a dark room). Home/away, a
-confirmed empty room and quiet hours remain authoritative, including for a
+confirmed empty room and quiet hours (23:00–05:45) remain authoritative, including for a
 manually pressed morning button. A Pause made before the morning started (the
 night before) does not hold the wake music back: the wake's play replaces it.
 A Pause made while the morning runs still wins. A blocked or failed optional
