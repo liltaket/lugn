@@ -29,9 +29,6 @@
 .wake-page * {
   box-sizing: border-box;
 }
-.wake-page [hidden] {
-  display: none !important;
-}
 
 .wp-title {
   position: absolute;
@@ -80,8 +77,6 @@
 .wake-page button {
   min-height: 0;
   border: 0;
-  color: var(--ink);
-  font: inherit;
   -webkit-tap-highlight-color: transparent;
 }
 .wake-page button:disabled {

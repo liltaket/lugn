@@ -12,17 +12,12 @@
   --W: 1024px;
   --nb-rgb: 226, 184, 126;
   position: absolute;
-  left: 0;
-  top: 0;
   width: var(--W);
   height: 600px;
   z-index: 20;
   pointer-events: none;
   color: #eef1e8;
   font-family: system-ui, sans-serif;
-}
-.hub-nav[data-page='music'] {
-  --nb-rgb: 231, 188, 120;
 }
 .hub-nav[data-page='clock'] {
   --nb-rgb: 214, 178, 132;
@@ -100,9 +95,6 @@
   visibility: visible;
   transition: none;
 }
-.hub-nav button[hidden] {
-  display: none;
-}
 
 /* The glass every button shares. */
 .nb-round,
@@ -111,7 +103,6 @@
   border-radius: 37px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(10, 12, 12, 0.32);
-  color: #eef1e8;
 }
 .nb-round {
   flex: none;
@@ -236,7 +227,6 @@
 }
 .scene-dock button svg {
   flex: none;
-  width: 36px;
   height: 36px;
   stroke-width: 1.5;
 }

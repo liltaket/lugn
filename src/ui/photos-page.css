@@ -12,7 +12,6 @@
 .ph-slide {
   position: absolute;
   inset: 0;
-  opacity: 0;
   contain: strict;
 }
 .ph-slide.in {
@@ -36,7 +35,6 @@
 .ph-slide .ph-cap {
   position: absolute;
   z-index: 2;
-  left: 40px;
   bottom: 30px;
   max-width: 60%;
   color: #f7f4ee;
@@ -47,18 +45,10 @@
 }
 .ph-cap b {
   display: block;
-  font:
-    300 34px/1.1 system-ui,
-    sans-serif;
-  letter-spacing: -0.01em;
 }
 .ph-cap span {
   display: block;
   margin-top: 5px;
-  font:
-    400 19px system-ui,
-    sans-serif;
-  opacity: 0.75;
 }
 
 /* single, landscape: the picture fills the screen. */
@@ -114,9 +104,6 @@
   bottom: 0;
   width: calc((100% - 12px) / 3);
 }
-.ph-col:nth-child(1) {
-  left: 0;
-}
 .ph-col:nth-child(2) {
   left: calc((100% - 12px) / 3 + 6px);
 }
@@ -128,7 +115,6 @@
 .ph-mixed .ph-cell:nth-child(1) {
   top: 0;
   bottom: 0;
-  left: 0;
   right: 612px;
 }
 .ph-mixed .ph-cell:nth-child(2) {
@@ -146,11 +132,9 @@
 
 /* stack3: two small landscapes over each other and one large. */
 .ph-stack3 .ph-cell {
-  left: 0;
   width: 400px;
 }
 .ph-stack3 .ph-cell:nth-child(2) {
-  top: 0;
   height: 297px;
 }
 .ph-stack3 .ph-cell:nth-child(3) {
@@ -210,9 +194,6 @@
      so the caption on the right keeps its room. */
   max-width: calc(var(--W) * 0.36);
   transition: transform 360ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.ph-now[hidden] {
-  display: none;
 }
 .photos-page.menu-open .ph-now {
   transform: translateY(-80px);

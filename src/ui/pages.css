@@ -161,8 +161,6 @@
   border-radius: 22px;
   border: 1px solid rgba(238, 241, 232, 0.14);
   background: rgba(238, 241, 232, 0.055);
-  color: inherit;
-  font-size: 16px;
 }
 .info-scenes button[aria-pressed='true'] {
   background: rgba(231, 188, 120, 0.22);
@@ -176,9 +174,7 @@
   padding-right: 120px;
 }
 .info-head h2 {
-  margin: 0;
   font-size: 26px;
-  font-weight: 500;
 }
 .info-head button {
   min-height: 44px;
@@ -186,8 +182,6 @@
   border-radius: 22px;
   border: 1px solid rgba(238, 241, 232, 0.14);
   background: rgba(238, 241, 232, 0.055);
-  color: inherit;
-  font-size: 16px;
 }
 .info-head button[aria-pressed='true'] {
   background: rgba(231, 188, 120, 0.22);
@@ -531,7 +525,6 @@
   border-radius: 30px;
   border: 1px solid rgba(238, 241, 232, 0.16);
   background: rgba(238, 241, 232, 0.1);
-  color: inherit;
   font-size: 18px;
   font-weight: 600;
 }
