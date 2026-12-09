@@ -15,6 +15,7 @@ defaults:
     working-directory: agents/linux/photo-brain
 jobs:
   validate:
+    name: photo-brain
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

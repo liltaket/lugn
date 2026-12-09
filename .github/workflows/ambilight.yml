@@ -15,6 +15,7 @@ defaults:
     working-directory: agents/linux/ambilight
 jobs:
   validate:
+    name: ambilight
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
