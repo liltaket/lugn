@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SemanticButtonIdSchema } from '../core/schemas.js';
+import { HomeAssistantBaseUrlSchema } from './home-assistant-common.js';
 
 const HomeAssistantButtonEntityIdSchema = z
   .string()
@@ -20,28 +21,7 @@ export const HomeAssistantButtonMappingsSchema = z
 
 const ConfigSchema = z
   .object({
-    baseUrl: z.string().superRefine((value, context) => {
-      try {
-        const url = new URL(value);
-        if (
-          !['http:', 'https:'].includes(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash
-        )
-          context.addIssue({
-            code: 'custom',
-            message:
-              'baseUrl must use HTTP or HTTPS without credentials, query or fragment',
-          });
-      } catch {
-        context.addIssue({
-          code: 'custom',
-          message: 'baseUrl must be a valid URL',
-        });
-      }
-    }),
+    baseUrl: HomeAssistantBaseUrlSchema,
     token: z.string().min(1),
     entities: HomeAssistantButtonMappingsSchema,
   })
