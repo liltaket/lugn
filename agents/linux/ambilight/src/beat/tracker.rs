@@ -310,13 +310,14 @@ impl Hmm {
         b / (a + b + 1e-12)
     }
 
-    /// Takes probability from the tempi around the period `tau` and its
-    /// double and half (all but the share `keep`): the caller has evidence
-    /// the model does not see that this pulse is not the music's.
+    /// Takes probability from the tempi around the period `tau` and around
+    /// half that tempo (all but the share `keep`): the caller has evidence
+    /// the model does not see that this pulse is not the music's. The
+    /// double of the tempo is left alone: a subdivision is on the beat.
     pub fn damp(&mut self, tau: f32, keep: f32) {
         for (i, &t) in self.taus.iter().enumerate() {
             let r = t / tau;
-            if [0.5, 1.0, 2.0].iter().any(|m| (r / m - 1.0).abs() < 0.06) {
+            if [1.0, 2.0].iter().any(|m| (r / m - 1.0).abs() < 0.06) {
                 let f = self.first[i];
                 self.alpha[f..f + self.lens[i]]
                     .iter_mut()
@@ -375,23 +376,35 @@ const OFFBEAT_MAX: f32 = 1.25;
 /// this much before the grid is not trusted at all.
 const TRIPLE_OK: f32 = 1.25;
 const TRIPLE_MAX: f32 = 1.5;
-/// Every other beat is a subdivision when its accents are below this share
-/// of the others' at 120 BPM; the share grows with the tempo (a fast grid is
-/// the likelier to be the double of the pulse) by `SUBDIV_SLOPE` per octave.
-const SUBDIV_SHARE: f32 = 0.3;
-const SUBDIV_SLOPE: f32 = 0.25;
-/// Above the share by this much, both beats are beats again.
-const SUBDIV_RELEASE: f32 = 0.2;
-/// Grid beats in a row the evidence must last before the level changes.
-const SUBDIV_BEATS: u32 = 16;
+/// The tempo prior of the pulse: log-normal around a period of 0.55 s with
+/// a deviation of 0.28 in the natural logarithm, i.e. 0.4 octaves (Klapuri,
+/// Eronen & Astola 2006, after Parncutt 1994).
+const PRIOR_BPM: f32 = 109.0;
+const PRIOR_OCTAVES: f32 = 0.4;
+/// Grid beats the drum pattern is read over.
+const PATTERN: usize = 24;
+/// Log-odds per unit of the pattern evidence (kick and snare taking turns
+/// on consecutive grid beats, against once every four).
+const W_PATTERN: f32 = 3.0;
+/// Log-odds per e-fold by which the weaker beats' accents fall short of
+/// this share of the stronger beats'.
+const W_PARITY: f32 = 3.5;
+const PARITY_SHARE: f32 = 0.45;
+/// The pulse parity changes when the accents and snares favour the other
+/// one by this much.
+const SIDE_CLEAR: f32 = 0.25;
+/// The slowest pulse every other grid beat may be taken for.
+const LEVEL_MIN_BPM: f32 = 30.0;
+/// Held beats at an unrelated model tempo that take all trust from a line.
+const RIVAL_BEATS: f32 = 3.0;
+/// The log-odds must pass this, for `LEVEL_BEATS` grid beats in a row,
+/// before the level changes.
+const LEVEL_MARGIN: f32 = 1.0;
+const LEVEL_BEATS: u32 = 8;
 
 /// A tempo reading this far from the median of the last five is of another
 /// tempo, not a wobble of this one.
 const STRAY_TEMPO: f32 = 0.1;
-/// Held beats over which the drums are counted on and between the line's
-/// beats.
-const DRUM_BEATS: usize = 16;
-
 /// A beat the tracker gives out: its frame (fractional, 100 fps).
 #[derive(Clone, Copy, Debug)]
 pub struct Beat {
@@ -420,7 +433,7 @@ const ANCHOR_PULL: f64 = 0.3;
 /// the model and the grid agreed on. Music keeps its pulse through a thin
 /// passage far more often than the pulse really moves by half a beat or
 /// doubles, so while the model disagrees with an established line the line
-/// is given out, for a time that grows with how long it had been right.
+/// is given out, for as long as it had been trusted at the most.
 #[derive(Default)]
 struct Anchor {
     /// `(index, frame)` of the beats on the line, oldest first.
@@ -440,6 +453,8 @@ struct Anchor {
     rival: u32,
     /// Confidence when the model last agreed: a held line has no more.
     trust: f32,
+    /// Beats given out with trust while the model agreed.
+    proven: u32,
 }
 
 impl Anchor {
@@ -449,6 +464,7 @@ impl Anchor {
         self.held = 0;
         self.bare = 0;
         self.rival = 0;
+        self.proven = 0;
     }
 
     fn at(&self, k: f64) -> f64 {
@@ -553,9 +569,15 @@ pub struct Tracker {
     pulse_run: u32,
     /// The weaker parity's accents as a share of the stronger's.
     parity_ratio: f32,
-    /// Frame and strength of the drum hits (kicks, snares) of the last
-    /// seconds, as the caller found them.
-    drums: Vec<(f64, f32)>,
+    /// The body and attack streams of the last seconds (as `op`, unscaled).
+    body: Vec<f32>,
+    attack: Vec<f32>,
+    /// How much more attack than body each of the last grid beats had.
+    contrast: Vec<f32>,
+    /// Log-odds that the pulse is half the grid.
+    level_odds: f32,
+    /// The drum pattern evidence of the last level decision.
+    pattern_diag: f32,
     /// Scratch for the accent correlation.
     acc: Vec<f32>,
     /// Whether the model agrees with the beat that is next.
@@ -575,7 +597,7 @@ pub struct Tracker {
     /// The confidence without the doubt about the phase.
     agreed: f32,
     /// The terms of the last confidence update (for `beatbench --dump`).
-    pub diag: [f32; 12],
+    pub diag: [f32; 14],
     /// The factors of the last confidence update (for `beatbench --dump`).
     pub factors: [f32; 12],
 }
@@ -618,7 +640,11 @@ impl Tracker {
             pulse_pending: None,
             pulse_run: 0,
             parity_ratio: 1.0,
-            drums: Vec::new(),
+            body: vec![0.0; BUF],
+            attack: vec![0.0; BUF],
+            contrast: Vec::new(),
+            level_odds: 0.0,
+            pattern_diag: 0.0,
             acc: Vec::new(),
             next_agrees: true,
             drifting: false,
@@ -629,43 +655,13 @@ impl Tracker {
             phase_doubt: false,
             duple: 1.0,
             agreed: 0.0,
-            diag: [0.0; 12],
+            diag: [0.0; 14],
             factors: [0.0; 12],
         }
     }
 
     pub fn period(&self) -> f32 {
         60.0 * FPS / self.bpm
-    }
-
-    /// A kick or a snare at `frame` (100 fps, fractional): where the drums
-    /// are tells the phase when a held line and the model disagree.
-    pub fn drum(&mut self, frame: f64, strength: f32) {
-        self.drums.push((frame, strength));
-        let from = frame - BUF as f64;
-        self.drums.retain(|d| d.0 >= from);
-    }
-
-    /// Drum hits on the last `n` beats given out and on the half-beats
-    /// between them: the summed strength of each, and the number of
-    /// half-beats with a hit.
-    fn drums_on_grid(&self, n: usize, tau: f64) -> (f32, f32, usize) {
-        let beats = &self.beats[self.beats.len().saturating_sub(n)..];
-        let (mut on, mut half, mut count) = (0.0, 0.0, 0);
-        for &b in beats {
-            let mut hit = false;
-            for &(f, v) in &self.drums {
-                let x = (f - b) / tau;
-                if x.abs() <= 0.15 {
-                    on += v;
-                } else if (x - 0.5).abs() <= 0.15 {
-                    half += v;
-                    hit = true;
-                }
-            }
-            count += usize::from(hit);
-        }
-        (on, half, count)
     }
 
     /// The next beat that will be given out (fractional frame), if known.
@@ -716,6 +712,8 @@ impl Tracker {
         let odf = obs.sum;
         self.mean += (odf - self.mean) * (1.0 / 16.0);
         self.op[self.pos] = (odf - self.mean).max(0.0);
+        self.body[self.pos] = obs.body;
+        self.attack[self.pos] = obs.attack;
         self.pos = (self.pos + 1) % BUF;
         self.frames += 1;
         self.hmm.step_obs(obs);
@@ -725,6 +723,7 @@ impl Tracker {
             self.anchor.clear();
             self.on_hist.clear();
             self.half_hist.clear();
+            self.contrast.clear();
             self.pulse_parity = None;
             self.pulse_pending = None;
         }
@@ -876,17 +875,71 @@ impl Tracker {
         })
     }
 
-    /// Keeps the onset heights on the last grid beats and half-beats, and
-    /// decides from them whether every other grid beat is a subdivision:
-    /// a pulse has an accent on each beat (a kick or a snare, say), a grid
-    /// at double the pulse has them on every other beat and only the fill
-    /// (hi-hats) on the beats between.
+    /// Largest value of a stream within 2 frames of `centre`.
+    fn stream_height(&self, stream: &[f32], centre: f64) -> f32 {
+        let c = centre.round() as i64;
+        (c - 2..=c + 2)
+            .filter(|f| *f >= 0 && (*f as usize) < self.frames && self.frames - *f as usize <= BUF)
+            .map(|f| stream[(self.pos + BUF - (self.frames - f as usize)) % BUF])
+            .fold(0.0f32, f32::max)
+    }
+
+    /// Log-odds from the tempo prior alone that the pulse is half a grid at
+    /// `grid_bpm` rather than the grid itself.
+    fn prior_odds(grid_bpm: f32) -> f32 {
+        let x = (grid_bpm / PRIOR_BPM).log2();
+        (x * x - (x - 1.0) * (x - 1.0)) / (2.0 * PRIOR_OCTAVES * PRIOR_OCTAVES)
+    }
+
+    /// How the drums sit on the last grid beats: +1 when attack-heavy beats
+    /// (snares, claps) and body-heavy ones (kicks) take turns on consecutive
+    /// beats, as on a pulse; -1 when the attack-heavy beat comes once every
+    /// four, as on a grid at double the pulse (kick, hat, snare, hat).
+    ///
+    /// Also which parity of the grid beats has the attack-heavy ones (+1:
+    /// that of the newest beat measured, -1: the other, 0: neither).
+    fn pattern(&self) -> (f32, f32) {
+        let n = self.contrast.len();
+        if n < PATTERN / 2 {
+            return (0.0, 0.0);
+        }
+        let mut sorted = self.contrast.clone();
+        sorted.sort_by(f32::total_cmp);
+        let median = sorted[n / 2];
+        // The components of period 2 and of period 4 of the beats that
+        // stand out.
+        let (mut total, mut two, mut re, mut im) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for (k, &c) in self.contrast.iter().enumerate() {
+            let w = (c - median).max(0.0);
+            total += w;
+            two += if k % 2 == 0 { w } else { -w };
+            match k % 4 {
+                0 => re += w,
+                1 => im += w,
+                2 => re -= w,
+                _ => im -= w,
+            }
+        }
+        let fill = n as f32 / PATTERN as f32;
+        let newest = if (n - 1).is_multiple_of(2) { 1.0 } else { -1.0 };
+        (
+            // In powers, which chance alone gives equally to both.
+            fill * (two * two - re * re - im * im) / (total * total + 1e-6),
+            newest * two / (total + 1e-4),
+        )
+    }
+
+    /// Keeps the accents on the last grid beats and half-beats, and decides
+    /// from them and the tempo prior whether the pulse is the grid or half
+    /// of it (every other grid beat a subdivision).
     fn accents(&mut self, ibi: Option<f64>, tau: f64) {
         let n = self.beats.len();
+        let slow_ok = self.grid_bpm * 0.5 >= LEVEL_MIN_BPM;
         // The grid jumped: what was measured belongs to another grid.
         if ibi.is_none_or(|i| (i / tau - 1.0).abs() > 0.2) || n < 2 {
             self.on_hist.clear();
             self.half_hist.clear();
+            self.contrast.clear();
             return;
         }
         let (prev, due) = (self.beats[n - 2], self.beats[n - 1]);
@@ -896,6 +949,12 @@ impl Tracker {
             self.on_hist.remove(0);
             self.half_hist.remove(0);
         }
+        self.contrast
+            .push(self.stream_height(&self.attack, prev) - self.stream_height(&self.body, prev));
+        if self.contrast.len() > PATTERN {
+            self.contrast.remove(0);
+        }
+        let prior = Self::prior_odds(self.grid_bpm);
         if self.on_hist.len() < SLOTS / 2 {
             return;
         }
@@ -923,29 +982,34 @@ impl Tracker {
             (1 - newest, a / (b + 1e-4))
         };
         self.parity_ratio = ratio;
-        let share = (SUBDIV_SHARE + SUBDIV_SLOPE * (self.grid_bpm / 120.0).log2()).clamp(0.2, 0.45);
+        let (pattern, snare_side) = self.pattern();
+        let odds =
+            prior - W_PATTERN * pattern + W_PARITY * (PARITY_SHARE / ratio.max(0.02)).ln().max(0.0);
+        // The pulse is the parity with the stronger accents and with the
+        // snares (a kick or a snare on each of its beats, hi-hats between).
+        let side = (1.0 - ratio) * if strong == newest { 1.0 } else { -1.0 } + snare_side;
+        let pulse = if side >= 0.0 { newest } else { 1 - newest };
+        let clear = side.abs() > SIDE_CLEAR;
+        self.pattern_diag = pattern;
+        self.level_odds = odds;
         // The level changes only on evidence that lasts: a bar without its
         // snare must not halve the grid, nor a fill double it.
-        let slow_ok = self.grid_bpm * 0.5 >= MIN_BPM;
-        // Evidence twice as clear counts double, so a plain case (drums on
-        // every other beat, faint hi-hats between) is settled in half the time.
-        let weight = if ratio < share * 0.5 { 2 } else { 1 };
         let change = match self.pulse_parity {
-            None => (ratio < share && slow_ok).then_some(Some(strong)),
-            Some(_) if ratio > share + SUBDIV_RELEASE || !slow_ok => Some(None),
-            Some(p) => (p != strong && ratio < share).then_some(Some(strong)),
+            None => (odds > LEVEL_MARGIN && slow_ok).then_some(Some(pulse)),
+            Some(_) if odds < -LEVEL_MARGIN || !slow_ok => Some(None),
+            Some(p) => (p != pulse && clear).then_some(Some(pulse)),
         };
         match change {
             Some(to) if self.pulse_pending == Some(to) => {
-                self.pulse_run += weight;
-                if self.pulse_run >= SUBDIV_BEATS {
+                self.pulse_run += 1;
+                if self.pulse_run >= LEVEL_BEATS {
                     self.pulse_parity = to;
                     self.pulse_pending = None;
                 }
             }
             Some(to) => {
                 self.pulse_pending = Some(to);
-                self.pulse_run = weight;
+                self.pulse_run = 1;
             }
             None => self.pulse_pending = None,
         }
@@ -989,7 +1053,10 @@ impl Tracker {
                 })
                 .fold(0.0f32, f32::max)
         };
-        let threes = comb(1.5 * tau) + comb(3.0 * tau);
+        // Both lags must carry accents: a compound metre (6/8) counted in
+        // its eighths recurs every 3 beats but not every 1.5, and its grid
+        // is on the beat.
+        let threes = 2.0 * comb(1.5 * tau).min(comb(3.0 * tau));
         let twos = comb(2.0 * tau) + comb(4.0 * tau);
         Some(threes / (twos + 1e-9))
     }
@@ -1057,7 +1124,8 @@ impl Tracker {
     /// as its history supports, or the model is sure of itself and its own
     /// beats carry clearly more of the onsets than the line's.
     fn gives_way(&self, now: f64) -> bool {
-        let n = self.anchor.pts.len() as u32;
+        // A line is held for as long as it had been trusted, at the most.
+        let n = (self.anchor.pts.len() as u32).min(self.anchor.proven / 2);
         let a = &self.anchor;
         if (self.drifting && a.held >= 2) || a.held > (2 * n).min(128) || a.rival > (n / 4).min(8) {
             return true;
@@ -1065,14 +1133,6 @@ impl Tracker {
         // A line that groups a triple feel in twos has nothing to hold.
         if self.duple <= 0.0 && a.rival > 0 {
             return true;
-        }
-        // The drums moved between the line's beats: its phase is not the
-        // music's any more (a stab or a bass line there would not say so).
-        if a.held as usize >= DRUM_BEATS {
-            let (on, half, count) = self.drums_on_grid(DRUM_BEATS, a.tau);
-            if count >= DRUM_BEATS / 3 && half >= 2.0 * on {
-                return true;
-            }
         }
         if a.held < 6 || !self.model_sure() {
             return false;
@@ -1135,7 +1195,9 @@ impl Tracker {
         let steady = (1.0 - (span - 0.025) / 0.07).clamp(0.0, 1.0);
         // A held line is trusted while onsets keep landing on it.
         let n = self.anchor.pts.len() as f32;
-        let fresh = (1.5 - self.anchor.bare as f32 / (n / 4.0).clamp(2.0, 8.0)).clamp(0.0, 1.0);
+        let fresh = (1.5 - self.anchor.bare as f32 / (n / 4.0).clamp(2.0, 8.0)).clamp(0.0, 1.0)
+            // The model at another tempo altogether says the music changed.
+            * (1.0 - self.anchor.rival as f32 / RIVAL_BEATS).clamp(0.0, 1.0);
         let age = ((n - 16.0) / 32.0).clamp(0.0, 1.0);
         // How much denser the onset energy is on the beats than elsewhere.
         let share = inside / (mean + 1e-4);
@@ -1169,7 +1231,7 @@ impl Tracker {
             self.hmm.damp(tau as f32, 0.1 + 0.9 * duple);
         }
         // (A held line is there to outlast a passage carried by the
-        // off-beats; what ends its hold is drums between its beats.)
+        // off-beats, so the doubt about the phase does not count in a hold.)
         let agreed = duple
             * if self.anchor.active {
                 focus * raw * peaks * stable * phase * consistent * steady
@@ -1208,11 +1270,16 @@ impl Tracker {
                 0.0
             },
             self.parity_ratio,
+            self.level_odds,
+            self.pattern_diag,
         ];
         // Drop quickly when the beat disappears; rise steadily once confirmed.
         let rate = |target: f32, now: f32| if target < now { 0.60 } else { 0.35 };
         self.confidence += (target - self.confidence) * rate(target, self.confidence);
         if !holding {
+            if self.anchor.active && self.confidence >= 0.35 {
+                self.anchor.proven = (self.anchor.proven + 1).min(ANCHOR_LEN as u32);
+            }
             // What the line takes into a hold leaves the phase doubt out:
             // the half-beats growing louder is how the passages begin that
             // a line is there to outlast.

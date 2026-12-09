@@ -378,10 +378,6 @@ impl Analyser {
             t_ms,
             id,
         };
-        if matches!(kind, EventType::Kick | EventType::Snare) {
-            // Event time back to the tracker's 100 fps frame (see `frame`).
-            self.tracker.drum(t_ms / 10.0, e.strength);
-        }
         self.events.insert(0, e);
         self.events.truncate(4);
         self.history.push(e);
@@ -837,7 +833,7 @@ impl Analyser {
     }
 
     /// The terms of the tracker's last confidence update.
-    pub fn beat_diag(&self) -> [f32; 12] {
+    pub fn beat_diag(&self) -> [f32; 14] {
         self.tracker.diag
     }
 

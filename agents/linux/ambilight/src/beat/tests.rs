@@ -696,54 +696,91 @@ fn a_triple_feel_is_not_trusted_in_twos() {
     }
 }
 
+/// Runs the tracker on kicks (body) and snares (attack) on alternate
+/// beats `period` frames apart, with a hat of the same height (neither body
+/// nor attack to speak of) on each of the `hats` even parts between two
+/// beats; returns the beats given out, and the tracker.
+fn kick_snare_and_hats(period: usize, hats: usize, frames: usize) -> (Vec<f64>, tracker::Tracker) {
+    let mut t = tracker::Tracker::new();
+    let mut beats = Vec::new();
+    for f in 0..frames {
+        let (k, x) = (f / period, f % period);
+        let drum = |first: bool| {
+            let v = if first { 1.0 } else { 0.4 };
+            if k % 2 == 0 {
+                (v, v, 0.1 * v)
+            } else {
+                (v, 0.1 * v, v)
+            }
+        };
+        let part = (1..hats).find(|h| x == h * period / hats || x == h * period / hats + 1);
+        let (sum, body, attack) = match (x, part) {
+            (0, _) => drum(true),
+            (1, _) => drum(false),
+            (_, Some(h)) if x == h * period / hats => (1.0, 0.1, 0.25),
+            (_, Some(_)) => (0.4, 0.04, 0.1),
+            _ => (0.02, 0.0, 0.0),
+        };
+        if let Some(b) = t.push_obs(tracker::BeatObs { sum, body, attack }) {
+            beats.push(b.frame);
+        }
+    }
+    (beats, t)
+}
+
 #[test]
-fn drums_between_the_beats_end_a_hold() {
-    // 120 BPM; at 24 s kick and snare move half a beat while a loud chord
-    // stays on the old beats. The line holds at first (a stab between the
-    // beats would look the same), then gives way to where the drums are.
-    let beat = 0.5;
-    let mut hits = Vec::new();
-    let mut t = 0.5;
-    let mut i = 0;
-    while t < 59.5 {
-        let moved = t >= 24.0;
-        let at = if moved { t + beat / 2.0 } else { t };
-        hits.push((at, if i % 2 == 0 { Hit::Kick } else { Hit::Snare }));
-        hits.push((t, Hit::Hat));
-        hits.push((t + beat / 2.0, Hit::Hat));
-        if moved {
-            for k in 0..4 {
-                hits.push((t, Hit::Chord(k)));
+fn hats_as_loud_as_the_drums_do_not_double_the_pulse() {
+    // 87 BPM: kick, hat, snare, hat, all as loud. The onsets alone say 174;
+    // that the snare comes on every fourth of them, and the tempo, say 87.
+    let (beats, t) = kick_snare_and_hats(69, 2, 6_000);
+    assert!((t.bpm - 87.0).abs() < 2.0, "{} BPM", t.bpm);
+    let late: Vec<f64> = beats.iter().copied().filter(|b| *b >= 3_000.0).collect();
+    assert!(
+        (41..=45).contains(&late.len()),
+        "{} beats in 30 s at 87 BPM",
+        late.len()
+    );
+    let on = on_grid(&beats, 3_000.0, 6_000.0, 0.0, 69.0);
+    assert!(on > 0.95, "on the drums {on:.2}");
+    assert!(t.confidence > 0.5, "confidence {}", t.confidence);
+}
+
+#[test]
+fn kick_and_snare_in_turn_keep_a_fast_pulse() {
+    // 176 BPM with a kick or a snare on every beat: fast, but the pulse.
+    let (beats, t) = kick_snare_and_hats(34, 1, 6_000);
+    assert!((t.bpm - 176.5).abs() < 3.0, "{} BPM", t.bpm);
+    let late = beats.iter().filter(|b| **b >= 3_000.0).count();
+    assert!((85..=91).contains(&late), "{late} beats in 30 s at 176 BPM");
+    assert!(t.confidence > 0.5, "confidence {}", t.confidence);
+}
+
+#[test]
+fn a_compound_metre_is_trusted_on_its_own_grid() {
+    // 6/8 with the eighths at 160 a minute: an accent on every third. Every
+    // grid the tracker may give out with trust has its beats on eighths.
+    let mut t = tracker::Tracker::new();
+    let (mut trusted, mut on) = (0, 0);
+    for f in 0..6_000usize {
+        let (k, x) = (f / 37, f % 37);
+        let v = if k % 3 == 0 { 1.4 } else { 0.5 };
+        let sum = match x {
+            0 => v,
+            1 => 0.4 * v,
+            _ => 0.02,
+        };
+        if let Some(b) = t.push_obs(tracker::BeatObs::scalar(sum)) {
+            if f >= 2_000 && t.confidence >= 0.35 {
+                trusted += 1;
+                let d = b.frame.rem_euclid(37.0);
+                on += usize::from(d.min(37.0 - d) <= 4.0);
             }
         }
-        i += 1;
-        t += beat;
     }
-    let run = analyse(&render(&hits, 60.0, true));
-    let share = |from: f64, to: f64, phase: f64| {
-        let det: Vec<f64> = run
-            .beats
-            .iter()
-            .map(|b| b.0)
-            .filter(|t| *t >= from && *t < to)
-            .collect();
-        let on = det
-            .iter()
-            .filter(|d| {
-                let x = (*d - phase).rem_euclid(500.0);
-                x.min(500.0 - x) <= 50.0
-            })
-            .count();
-        on as f64 / det.len().max(1) as f64
-    };
-    assert!(share(12_000.0, 24_000.0, 0.0) > 0.95, "before the move");
-    let after = share(46_000.0, 59_000.0, 250.0);
-    assert!(after > 0.95, "on the drums after the move {after:.2}");
-    let end = run.states.last().unwrap();
+    assert!(trusted >= 40, "{trusted} trusted beats in 40 s");
     assert!(
-        end.beat_confidence > 0.5,
-        "confidence {}",
-        end.beat_confidence
+        on as f64 >= 0.95 * trusted as f64,
+        "{on} of {trusted} trusted beats on an eighth"
     );
 }
 
