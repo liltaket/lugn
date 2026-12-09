@@ -275,34 +275,46 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     read_http_reply(stream).await
 }
 
+fn protocol(message: &'static str) -> ExchangeError {
+    ExchangeError::Protocol(anyhow::anyhow!(message))
+}
+
+fn transport(message: &'static str) -> ExchangeError {
+    ExchangeError::Transport(anyhow::anyhow!(message))
+}
+
+/// Appends at most `limit` further bytes to `buffer`; 0 is the end of stream.
+async fn fill<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    limit: usize,
+    what: &'static str,
+) -> std::result::Result<usize, ExchangeError> {
+    let mut chunk = [0_u8; 4096];
+    let want = limit.min(chunk.len());
+    let read = reader
+        .read(&mut chunk[..want])
+        .await
+        .context(what)
+        .map_err(ExchangeError::Transport)?;
+    buffer.extend_from_slice(&chunk[..read]);
+    Ok(read)
+}
+
 async fn read_http_reply<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> std::result::Result<HttpReply, ExchangeError> {
     let mut buf = Vec::with_capacity(512);
-    let mut chunk = [0_u8; 1024];
     let split = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
         if buf.len() >= MAX_HEADER_BYTES {
-            return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                "WiiM HTTP header is too large"
-            )));
+            return Err(protocol("WiiM HTTP header is too large"));
         }
-        let read = match reader.read(&mut chunk).await {
-            Ok(0) => {
-                return Err(ExchangeError::Transport(anyhow::anyhow!(
-                    "WiiM closed connection before HTTP header"
-                )));
-            }
-            Ok(n) => n,
-            Err(error) => {
-                return Err(ExchangeError::Transport(
-                    anyhow::Error::new(error).context("read WiiM HTTP header"),
-                ));
-            }
-        };
-        buf.extend_from_slice(&chunk[..read]);
+        if fill(reader, &mut buf, 1024, "read WiiM HTTP header").await? == 0 {
+            return Err(transport("WiiM closed connection before HTTP header"));
+        }
     };
 
     let head = std::str::from_utf8(&buf[..split])
@@ -313,9 +325,7 @@ async fn read_http_reply<R: AsyncRead + Unpin>(
     let mut parts = status_line.split_whitespace();
     let version = parts.next().unwrap_or_default();
     if parts.next() != Some("200") {
-        return Err(ExchangeError::Protocol(anyhow::anyhow!(
-            "WiiM answered an HTTP error"
-        )));
+        return Err(protocol("WiiM answered an HTTP error"));
     }
 
     let mut content_length: Option<usize> = None;
@@ -327,33 +337,21 @@ async fn read_http_reply<R: AsyncRead + Unpin>(
             continue;
         };
         let value = value.trim();
+        let tokens = || value.split(',').map(str::trim);
         if name.eq_ignore_ascii_case("content-length") {
             let parsed = value
                 .parse::<usize>()
                 .context("invalid WiiM Content-Length")
                 .map_err(ExchangeError::Protocol)?;
             if parsed > MAX_RESPONSE_BYTES {
-                return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                    "WiiM response exceeds size limit"
-                )));
+                return Err(protocol("WiiM response exceeds size limit"));
             }
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if value
-                .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
-            {
-                chunked = true;
-            }
+            chunked |= tokens().any(|token| token.eq_ignore_ascii_case("chunked"));
         } else if name.eq_ignore_ascii_case("connection") {
-            for token in value.split(',') {
-                let token = token.trim();
-                if token.eq_ignore_ascii_case("close") {
-                    connection_close = true;
-                } else if token.eq_ignore_ascii_case("keep-alive") {
-                    connection_keep_alive = true;
-                }
-            }
+            connection_close |= tokens().any(|token| token.eq_ignore_ascii_case("close"));
+            connection_keep_alive |= tokens().any(|token| token.eq_ignore_ascii_case("keep-alive"));
         }
     }
 
@@ -384,20 +382,12 @@ async fn read_exact_body<R: AsyncRead + Unpin>(
         return Ok(body);
     }
     body.reserve(len.saturating_sub(body.len()));
-    let mut chunk = [0_u8; 4096];
+    // Never read past this reply: the connection may carry the next one.
     while body.len() < len {
-        let want = (len - body.len()).min(chunk.len());
-        let read = reader
-            .read(&mut chunk[..want])
-            .await
-            .context("read WiiM body")
-            .map_err(ExchangeError::Transport)?;
-        if read == 0 {
-            return Err(ExchangeError::Transport(anyhow::anyhow!(
-                "WiiM closed connection mid-body"
-            )));
+        let remaining = len - body.len();
+        if fill(reader, &mut body, remaining, "read WiiM body").await? == 0 {
+            return Err(transport("WiiM closed connection mid-body"));
         }
-        body.extend_from_slice(&chunk[..read]);
     }
     Ok(body)
 }
@@ -407,28 +397,17 @@ async fn read_chunked_body<R: AsyncRead + Unpin>(
     buf: &mut Vec<u8>,
 ) -> std::result::Result<Vec<u8>, ExchangeError> {
     let mut out = Vec::new();
-    let mut scratch = [0_u8; 1024];
     loop {
         let line_end = loop {
             if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
                 break pos;
             }
             if buf.len() > MAX_HEADER_BYTES {
-                return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                    "WiiM chunk header is too large"
-                )));
+                return Err(protocol("WiiM chunk header is too large"));
             }
-            let read = reader
-                .read(&mut scratch)
-                .await
-                .context("read WiiM chunk size")
-                .map_err(ExchangeError::Transport)?;
-            if read == 0 {
-                return Err(ExchangeError::Transport(anyhow::anyhow!(
-                    "WiiM closed connection in chunked body"
-                )));
+            if fill(reader, buf, 1024, "read WiiM chunk size").await? == 0 {
+                return Err(transport("WiiM closed connection in chunked body"));
             }
-            buf.extend_from_slice(&scratch[..read]);
         };
         let size_line = std::str::from_utf8(&buf[..line_end])
             .context("WiiM chunk size is not text")
@@ -444,45 +423,25 @@ async fn read_chunked_body<R: AsyncRead + Unpin>(
                 && buf.windows(4).position(|w| w == b"\r\n\r\n").is_none()
             {
                 if buf.len() > MAX_HEADER_BYTES {
-                    return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                        "WiiM chunk trailer is too large"
-                    )));
+                    return Err(protocol("WiiM chunk trailer is too large"));
                 }
-                let read = reader
-                    .read(&mut scratch)
-                    .await
-                    .context("read WiiM chunk trailer")
-                    .map_err(ExchangeError::Transport)?;
-                if read == 0 {
+                if fill(reader, buf, 1024, "read WiiM chunk trailer").await? == 0 {
                     break;
                 }
-                buf.extend_from_slice(&scratch[..read]);
             }
             return Ok(out);
         }
         if out.len().saturating_add(size) > MAX_RESPONSE_BYTES {
-            return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                "WiiM chunked response exceeds size limit"
-            )));
+            return Err(protocol("WiiM chunked response exceeds size limit"));
         }
         while buf.len() < size + 2 {
-            let read = reader
-                .read(&mut scratch)
-                .await
-                .context("read WiiM chunk data")
-                .map_err(ExchangeError::Transport)?;
-            if read == 0 {
-                return Err(ExchangeError::Transport(anyhow::anyhow!(
-                    "WiiM closed connection inside chunk"
-                )));
+            if fill(reader, buf, 1024, "read WiiM chunk data").await? == 0 {
+                return Err(transport("WiiM closed connection inside chunk"));
             }
-            buf.extend_from_slice(&scratch[..read]);
         }
         out.extend_from_slice(&buf[..size]);
         if &buf[size..size + 2] != b"\r\n" {
-            return Err(ExchangeError::Protocol(anyhow::anyhow!(
-                "invalid WiiM chunk delimiter"
-            )));
+            return Err(protocol("invalid WiiM chunk delimiter"));
         }
         buf.drain(..size + 2);
     }
@@ -493,9 +452,7 @@ async fn read_eof_body<R: AsyncRead + Unpin>(
     mut body: Vec<u8>,
 ) -> std::result::Result<Vec<u8>, ExchangeError> {
     if body.len() > MAX_RESPONSE_BYTES {
-        return Err(ExchangeError::Protocol(anyhow::anyhow!(
-            "WiiM response exceeds size limit"
-        )));
+        return Err(protocol("WiiM response exceeds size limit"));
     }
     let remaining = MAX_RESPONSE_BYTES.saturating_sub(body.len());
     // Devices often close without a TLS close_notify; the bytes read so far
