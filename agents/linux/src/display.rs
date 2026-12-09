@@ -10,7 +10,7 @@
 //! the reading is `unknown` and `applied` falls back to "the command exited 0".
 use crate::{
     blockers::Blocker,
-    control::{Context, now_ms, uuid_valid},
+    control::{self, Context, now_ms, uuid_valid},
     idle::InputIdle,
 };
 use futures_util::future::BoxFuture;
@@ -282,29 +282,10 @@ pub struct State {
     pub last_command: Option<LastCommand>,
 }
 
-pub struct Delivery {
-    pub command: Command,
-    pub retained: bool,
-    pub received_at: Instant,
-    pub received_at_ms: u64,
-}
-impl Delivery {
-    pub fn new(command: Command, retained: bool) -> Self {
-        Self {
-            command,
-            retained,
-            received_at: Instant::now(),
-            received_at_ms: now_ms(),
-        }
-    }
-    fn deadline(&self) -> Instant {
-        self.received_at
-            + Duration::from_millis(
-                self.command
-                    .expires_at_ms
-                    .saturating_sub(self.received_at_ms)
-                    .min(15_000),
-            )
+pub type Delivery = control::Delivery<Command>;
+impl control::Expiring for Command {
+    fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
     }
 }
 
