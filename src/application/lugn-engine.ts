@@ -143,6 +143,7 @@ export type EngineOptions = {
    * 0 sends them `immediate`. Default 100.
    */
   dialTurnFadeMs?: number;
+  /**
    * Lamp reports publish at once when nothing has been published for this
    * long (ms); reports within it are published together when it ends. 0
    * publishes every report at once. Default 0.
