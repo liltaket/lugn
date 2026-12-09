@@ -12,12 +12,17 @@
   --W: 1024px;
   --nb-rgb: 226, 184, 126;
   position: absolute;
+  left: 0;
+  top: 0;
   width: var(--W);
   height: 600px;
   z-index: 20;
   pointer-events: none;
   color: #eef1e8;
   font-family: system-ui, sans-serif;
+}
+.hub-nav[data-page='music'] {
+  --nb-rgb: 231, 188, 120;
 }
 .hub-nav[data-page='clock'] {
   --nb-rgb: 214, 178, 132;
@@ -229,6 +234,7 @@
   flex: none;
   height: 36px;
   stroke-width: 1.5;
+  width: 36px;
 }
 .scene-dock button span {
   /* Only a scene without a picture has its name here. */

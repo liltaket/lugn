@@ -229,6 +229,9 @@ h2 {
   border-radius: 50%;
   font-weight: 300;
 }
+.music-artwork {
+  border-radius: 10px;
+}
 .music-now-playing {
   display: flex;
   flex-direction: column;
@@ -341,6 +344,7 @@ h2 {
 .music-facts dd {
   margin: 0;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 .music-details p {
   margin: 12px 0;
@@ -953,6 +957,7 @@ h2 {
 .screen button {
   min-width: 44px;
   min-height: 44px;
+  filter: none;
 }
 .screen button:active:not(:disabled) {
   background-color: var(--surface-raised);
@@ -1069,6 +1074,7 @@ h2 {
 .screen .scene-button .scene-current-mark {
   top: 10px;
   right: 10px;
+  animation: none;
 }
 .screen .scene-button .scene-status {
   position: absolute;
@@ -1117,6 +1123,7 @@ h2 {
 .hub-sill button {
   position: absolute;
   line-height: 21px;
+  margin: 0;
 }
 #camera-menu {
   left: 42.58%;
@@ -1148,6 +1155,10 @@ h2 {
 }
 .screen .music-section .music-artwork {
   min-height: 0;
+  border-radius: 0;
+}
+.screen .music-artwork img {
+  filter: none;
 }
 .screen[data-role='bed'] .music-artwork img {
   filter: none;
@@ -1396,6 +1407,10 @@ h2 {
   line-height: 21px;
 }
 /* Feedback owns its own band, without resizing or covering any action. */
+.music-details-scroll p,
+.music-details-scroll dd {
+  font-size: 15px;
+}
 .screen .feedback-slot {
   position: absolute;
   min-height: 44px;
@@ -1475,6 +1490,7 @@ h2 {
 }
 .screen .camera-frame img {
   max-width: 100%;
+  max-height: calc(88vh - 168px);
 }
 .screen[data-camera-visible='true'] .music-section .music-feature,
 .screen[data-camera-visible='true'] .music-section .music-volume-policy,
@@ -1654,6 +1670,9 @@ h2 {
 /* Nothing plays and no camera shows: music narrows, the room gets the space. */
 #app-root[data-lighting-expanded='true'] {
   --rw: 248px;
+}
+#app-root button {
+  -webkit-tap-highlight-color: transparent;
 }
 #app-root button:active:not(:disabled) {
   background-color: inherit;
@@ -2540,6 +2559,7 @@ h2 {
 #app-root .camera-frame img {
   image-rendering: auto;
   filter: contrast(1.04) saturate(1.06);
+  max-height: none;
 }
 #app-root .camera-caption {
   flex: none;
@@ -3301,6 +3321,7 @@ body {
 }
 #app-root .camera-frame img {
   animation: redesign-fade-in 0.45s ease;
+  max-height: none;
 }
 #app-root #camera-placeholder {
   position: absolute;
@@ -3415,6 +3436,7 @@ body {
 #app-root .camera-caption > div {
   flex-direction: row;
   max-width: calc(100% - 64px);
+  width: auto;
 }
 #app-root .camera-caption strong {
   overflow: hidden;
