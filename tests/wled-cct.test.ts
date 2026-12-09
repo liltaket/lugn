@@ -266,11 +266,19 @@ describe('dedicated WLED CCT control', () => {
       target,
       values: { power: true, brightness: 62 },
     });
+    // A command's own fade, in WLED's 100 ms steps.
+    await s.adapter.dispatch({
+      id: 'turn',
+      target,
+      values: { power: true, brightness: 63 },
+      transitionMs: 260,
+    });
     const writes = s.requests
       .filter((request) => request.init?.body !== undefined)
       .map((request) => JSON.parse(String(request.init!.body)));
     expect(writes[0]).toMatchObject({ tt: 0 });
     expect(writes[1]).not.toHaveProperty('tt');
+    expect(writes[2]).toMatchObject({ tt: 3 });
   });
 
   it('restores white and segment levels while setting global brightness and CCT atomically', async () => {

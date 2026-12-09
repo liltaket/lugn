@@ -16,6 +16,8 @@ const actions = [];
 const probeReports = [];
 let offline = false;
 const clients = new Set();
+const dialClients = new Set();
+let dialRepeat;
 const port = Number(process.argv[2] ?? 4178);
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('Invalid preview port');
@@ -390,6 +392,27 @@ const server = createServer(async (request, response) => {
             },
       );
     }
+    // `POST /__fixture/dial` with a dial view: pushed to the open pages as
+    // Lugn pushes it (an `event: dial` on the stream), every 400 ms while
+    // `repeat` is set so a screenshot finds it on screen.
+    if (path === '/__fixture/dial' && request.method === 'POST') {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const view = JSON.parse(raw || '{}');
+      clearInterval(dialRepeat);
+      const push = () => {
+        const targets = dialClients.size > 0 ? dialClients : clients;
+        for (const client of targets)
+          client.write(
+            `event: dial\ndata: ${JSON.stringify({ ...view, at: Date.now() })}\n\n`,
+          );
+      };
+      push();
+      if (view.repeat) dialRepeat = setInterval(push, 400);
+      return sendJson(response, 200, {
+        pushed: dialClients.size > 0 ? dialClients.size : clients.size,
+      });
+    }
     if (path === '/__fixture/actions') return sendJson(response, 200, actions);
     if (path === '/__fixture/probe')
       return sendJson(response, 200, probeReports);
@@ -521,6 +544,16 @@ const server = createServer(async (request, response) => {
           clearInterval(timer);
           clients.delete(response);
         });
+        return;
+      }
+      if (route === 'display-api/dial-events') {
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+        });
+        response.write(': ready\n\n');
+        dialClients.add(response);
+        response.on('close', () => dialClients.delete(response));
         return;
       }
       if (route === 'display-api/state')
@@ -695,6 +728,8 @@ const server = createServer(async (request, response) => {
               'photos-page.js',
               'hub-history.js',
               'hub-probe.js',
+              'dial-overlay.css',
+              'dial-overlay.js',
             ].includes(route)
           ? `src/ui/${route}`
           : null;

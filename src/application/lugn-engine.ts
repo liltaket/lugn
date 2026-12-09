@@ -1,3 +1,4 @@
+import { dialTurnReason } from '../core/command-reasons.js';
 import { randomUUID } from 'node:crypto';
 import { type MusicVolumeSettings } from '../core/music-volume-settings.js';
 import {
@@ -137,6 +138,11 @@ export type EngineOptions = {
   /** Policy volume changes on a playing player fade by default; false sends them at once. */
   musicAutomaticFades?: boolean;
   convergenceTimeoutMs?: number;
+  /**
+   * Fade of the wireless dial's brightness turns (`dialTurnReason`), in ms;
+   * 0 sends them `immediate`. Default 100.
+   */
+  dialTurnFadeMs?: number;
   /**
    * Lamp reports publish at once when nothing has been published for this
    * long (ms); reports within it are published together when it ends. 0
@@ -861,6 +867,7 @@ export class LugnEngine {
   private musicVolumeEnableIntentRevision = 0;
   private readonly lastMusicDecisionContexts = new Map<string, string>();
   private readonly convergenceTimeoutMs: number;
+  private readonly dialTurnFadeMs: number;
   private readonly retryDelayMs: number;
   private readonly continuityMs: number;
   private readonly switchFeedbackTimeoutMs: number;
@@ -983,6 +990,7 @@ export class LugnEngine {
     options: EngineOptions = {},
   ) {
     this.convergenceTimeoutMs = options.convergenceTimeoutMs ?? 60_000;
+    this.dialTurnFadeMs = options.dialTurnFadeMs ?? 100;
     this.reportPublicationIntervalMs = options.reportPublicationIntervalMs ?? 0;
     this.retryDelayMs = options.retryDelayMs ?? 2_000;
     this.holds = new AutomationHolds(clock);
@@ -2891,6 +2899,8 @@ export class LugnEngine {
     },
     isCurrent?: ExecutionGuard,
     temperatureScope: 'target' | 'scene' = 'scene',
+    /** Called once the change is committed and its dispatches have started. */
+    committed?: () => void,
   ): Promise<void> {
     this.assertExecution(isCurrent);
     values = this.clampLightingTemperature(
@@ -3160,7 +3170,7 @@ export class LugnEngine {
       }
     }
     this.publish(['lighting', 'commands', 'diagnostics']);
-    await Promise.all(
+    const dispatches = Promise.all(
       [...updates].map(([lightingTarget, targetValues]) =>
         !this.shouldRemainPhysicallyEmpty() ||
         targetValues.power === false ||
@@ -3187,6 +3197,70 @@ export class LugnEngine {
           : Promise.resolve(),
       ),
     );
+    committed?.();
+    await dispatches;
+  }
+
+  /**
+   * Several `setLighting` changes with one publication for all their commits
+   * and dispatch starts, instead of a few per light: a publication clones and
+   * validates the state and runs every subscriber, so on the Pi a change to
+   * seven lights one by one held the event loop for most of a second. The
+   * batch ends as soon as every change has committed (or failed); lamp
+   * feedback publishes as usual. During prelight the changes run one by one,
+   * since finishing prelight may wait for lamps.
+   */
+  async setLightingMany(
+    changes: ReadonlyArray<{ target: string; values: LightingValues }>,
+    provenance: {
+      actor: Actor;
+      source?: string;
+      reason?: string;
+      requestId?: string;
+    },
+    isCurrent?: ExecutionGuard,
+  ): Promise<void> {
+    for (const { target } of changes) this.requireDevice(target);
+    if (this.prelightActive || this.prelightFinishPromise) {
+      await Promise.all(
+        changes.map(({ target, values }) =>
+          this.setLighting(target, values, provenance, isCurrent),
+        ),
+      );
+      return;
+    }
+    this.publicationBatchDepth += 1;
+    let waiting = changes.length;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.publicationBatchDepth -= 1;
+      this.flushPublicationBatch();
+    };
+    if (waiting === 0) release();
+    const results = changes.map(({ target, values }) => {
+      let counted = false;
+      const settle = () => {
+        if (counted) return;
+        counted = true;
+        if (--waiting === 0) release();
+      };
+      return this.setLighting(
+        target,
+        values,
+        provenance,
+        isCurrent,
+        'scene',
+        settle,
+      ).finally(settle);
+    });
+    const outcomes = await Promise.allSettled(results);
+    const failure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult =>
+        outcome.status === 'rejected',
+    );
+    if (failure) throw failure.reason;
   }
 
   async adjustBrightness(
@@ -4712,8 +4786,15 @@ export class LugnEngine {
           id: command.id,
           target,
           values,
-          // A preview is only useful if it is there before the person is.
-          ...(reason === prelightCommandReason ? { immediate: true } : {}),
+          // A preview is only useful if it is there before the person is. A
+          // dial turn fades about one change interval, so its steps blend
+          // while the lamp keeps up with the knob (0: no fade).
+          ...(reason === prelightCommandReason ||
+          (reason === dialTurnReason && this.dialTurnFadeMs === 0)
+            ? { immediate: true }
+            : reason === dialTurnReason
+              ? { transitionMs: this.dialTurnFadeMs }
+              : {}),
           // Existing adapters retain their command shape; only the Govee composite consumes guards.
           ...(this.adapter.goveeCapabilities ? { isCurrent } : {}),
           ...(staticControlId && staticColor

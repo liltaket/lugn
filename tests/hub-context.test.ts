@@ -160,6 +160,8 @@ function dashboard(hash = '', themed = false) {
     constructor(readonly url: string) {
       streams.push(this);
     }
+    // Named events (the dial's); the tests here send none.
+    addEventListener() {}
     close() {
       this.closed = true;
     }

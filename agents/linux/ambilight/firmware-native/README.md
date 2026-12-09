@@ -9,6 +9,10 @@ Custom ESP8266_RTOS_SDK firmware for the Yeelight LED Screen Light Bar Pro
 - **Front:** the cold/warm white light, calibrated for colour temperature and for the dim
   end of the range.
 - **Control:** a small HTTP API and a binary UDP protocol.
+- **Wireless dial:** since 1.2.0 the dial's events go to the client (Lugn) as UDP
+  datagrams, so it can control the whole room; the lamp does nothing with them itself.
+- **Operating information:** reset reason, Wi-Fi, heap and the dial's counters in the
+  status reply and on `GET /ops`.
 
 [PROTOCOL.md](PROTOCOL.md) documents the protocols, parameters and diagnostics.
 
@@ -72,6 +76,15 @@ It also turns off Wi-Fi NVS and `phy_init` writes. Keep those settings.
 
 It then appends the 4-byte trailer that the vendor OTA path expects.
 
+### Debug build
+
+`idf.py -DLAMP15_PROBE=1 build` (use a separate build directory, `-B build-probe`, so the
+two images do not mix) adds the hardware probe: it looks for what else is on the board
+(a sensor on the ADC pin, signals on the free
+pins) and reports it on `GET /hw`. Its version reads `1.2.3-probe`. It is passive unless
+asked: only `POST /probe?do=pulse` and `do=i2c` drive a pin, under the limits in
+[PROTOCOL.md](PROTOCOL.md) "Hardware probe". The normal image does not contain it.
+
 ## Delivery over the vendor OTA path
 
 The stock firmware accepts an OTA image from an HTTP URL. Triggering this needs the
@@ -85,8 +98,6 @@ Updating this firmware later goes the same way from stock, after a `POST /revert
 
 ## What does not work
 
-- **Wireless dial and remote.** They talk to the stock firmware over a UART that this
-  firmware does not read.
 - **Vendor app, cloud and Yeelight LAN protocol.** None of them are available while this
   firmware runs. Use `POST /revert` to get them back.
 - **Saved settings.** Nothing persists across a reboot, so the client must push its

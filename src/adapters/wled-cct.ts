@@ -163,8 +163,12 @@ export class WledCctController {
     const body: Record<string, unknown> = {
       on: !off,
       v: true,
-      // `tt` replaces the strip's crossfade for this request only.
-      ...(command.immediate ? { tt: 0 } : {}),
+      // `tt` (in 100 ms) replaces the strip's crossfade for this request only.
+      ...(command.immediate
+        ? { tt: 0 }
+        : command.transitionMs !== undefined
+          ? { tt: Math.round(command.transitionMs / 100) }
+          : {}),
     };
     let requestedTemperature: { kelvin: number; cct: number } | undefined;
     if (!off) {

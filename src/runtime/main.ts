@@ -48,6 +48,12 @@ import {
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
 import { AmbilightRequest } from '../application/lamp15-ambilight.js';
 import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import {
+  RoomDialService,
+  dialExcludedTargets,
+  type DialView,
+  type RoomDialEvent,
+} from '../application/room-dial.js';
 import { ArtworkLightService } from './artwork-light-service.js';
 import { createLamp15Transport } from './lamp15-transport.js';
 import { createLb100Transport } from './lb100-transport.js';
@@ -444,6 +450,7 @@ export async function startRuntime(
       ? {}
       : { musicVolumeSettingsGeneration: volumeSettingsStore.generation }),
     prelight: config.prelight,
+    ...(config.lamp15 ? { dialTurnFadeMs: config.lamp15.dial.turnFadeMs } : {}),
     // A burst of lamp reports (a dial turn, a scene) publishes about once per
     // interval instead of once per report: on the Pi each publication costs
     // more CPU than a lamp's round trip (docs/LIGHTING.md#fast-path).
@@ -845,6 +852,48 @@ export async function startRuntime(
           onDecision: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
+  // The bar's wireless dial drives the whole room (firmware 1.2.0).
+  // The Hubs show it (the display server is made further down).
+  const dialDisplay: {
+    show?: (view: DialView, cause?: RoomDialEvent, shown?: () => void) => void;
+  } = {};
+  const dialWindowTarget = config.windowLighting?.target;
+  const dialRearTarget = config.lamp15?.rear.target;
+  const roomDial =
+    config.lamp15?.dial.enabled && lamp15
+      ? new RoomDialService({
+          clock: systemClock,
+          config: config.lamp15.dial,
+          capabilities,
+          lighting: () => engine.state.lighting,
+          scenes: () => Array.from(engine.scenes.values()),
+          music: () => engine.state.music,
+          excludedTargets: () =>
+            dialExcludedTargets({
+              windowTarget: dialWindowTarget,
+              rearTarget: dialRearTarget,
+              ambilight: ambilight.request?.preset ?? 'off',
+              rearLook: rearLight?.look,
+            }),
+          show: (view, cause, shown) =>
+            dialDisplay.show ? dialDisplay.show(view, cause, shown) : shown?.(),
+          log: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  const stopDialEvents =
+    roomDial && lamp15
+      ? lamp15.onDial((event) => roomDial.handle(event))
+      : undefined;
+  // The lamps' own reports time each turn's changes (one log line a turn).
+  const stopDialFeedback = roomDial
+    ? (goveeLighting ?? homeAssistantLighting).subscribe((observation) =>
+        roomDial.noteObservation(observation),
+      )
+    : undefined;
+  const stopRoomDial = (): void => {
+    stopDialEvents?.();
+    stopDialFeedback?.();
+  };
   // The screen ambilight asks the display server whether to run; Dynamisk
   // decides, and the rear's own look steps aside meanwhile.
   const ambilightRequest = config.lamp15?.ambilight
@@ -1612,6 +1661,28 @@ export async function startRuntime(
     if (mqttSubscriber) mqttSubscriber.start();
     wiimMusic?.start();
     await http.start();
+    // Each dial event logs how long it took from its datagram to the Hubs'
+    // sockets (decided: handed to the display server).
+    if (displayServer)
+      dialDisplay.show = (view, cause, shown) => {
+        const arrivedAt = cause?.arrivedAt;
+        const ms = () =>
+          arrivedAt === undefined
+            ? ''
+            : (systemClock.monotonicNow() - arrivedAt).toFixed(1);
+        const decided = ms();
+        displayServer.showDial(view, ({ streams, held }) => {
+          const written = ms();
+          shown?.();
+          if (!cause || arrivedAt === undefined) return;
+          const step = cause.step
+            ? ` ${cause.step > 0 ? '+' : ''}${cause.step}`
+            : '';
+          console.info(
+            `[lugn] lamp15 dial: ${cause.gesture}${step} ${view.kind} on ${streams} Hub stream${streams === 1 ? '' : 's'}${held ? ` (${held} held)` : ''}: decided ${decided} ms, written ${written} ms after the datagram`,
+          );
+        });
+      };
     await displayServer?.start();
     await photoLibrary?.start();
     castManager?.start();
@@ -1630,6 +1701,8 @@ export async function startRuntime(
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
     rearLight?.dispose();
+    stopRoomDial?.();
+    roomDial?.dispose();
     ambilightRequest?.dispose();
     rearArtwork?.dispose();
     artworkPalette?.dispose();
@@ -1689,6 +1762,8 @@ export async function startRuntime(
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
       rearLight?.dispose();
+      stopRoomDial?.();
+      roomDial?.dispose();
       ambilightRequest?.dispose();
       rearArtwork?.dispose();
       artworkPalette?.dispose();

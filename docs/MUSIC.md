@@ -30,6 +30,10 @@ The custom room dashboard provides:
 - Play/pause.
 - Volume down/up in 5 percentage-point steps.
 
+The monitor light bar's wireless dial is a volume knob by default: turn for
+the volume, press for play/pause, double press for the next track (see
+[LIGHTING § The wireless dial](LIGHTING.md#the-wireless-dial-a-whole-room-control)).
+
 The capability API includes `music.getState`, `music.getPolicy`, `music.play`, `music.pause`,
 `music.setVolume` (0..1), `music.setVolumeAuthority`, `music.fadeVolume`, `music.cancelFade`, and
 `music.selectSource`. Fade requests use `{ target, volume, durationMs }`, with a
