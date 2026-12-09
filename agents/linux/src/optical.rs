@@ -142,9 +142,10 @@ pub enum HostSource {
     Discovered,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsSource {
+    #[default]
     Config,
     Lugn,
 }
@@ -191,9 +192,10 @@ fn effective(base: &Settings, remote: Option<&Remote>) -> Effective {
 // Status (published as OPTICAL v1 `optical/state`)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
+    #[default]
     Disabled,
     /// No address yet; looking for a WiiM.
     Searching,
@@ -202,9 +204,10 @@ pub enum Phase {
     Sound,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capture {
+    #[default]
     Off,
     Ok,
     Unavailable,
@@ -232,7 +235,7 @@ pub struct LastSwitch {
     pub latency_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Status {
     pub phase: Phase,
     pub capture: Capture,
@@ -244,22 +247,6 @@ pub struct Status {
     pub last_switch: Option<LastSwitch>,
     pub settings_source: SettingsSource,
     pub settings_generation: Option<String>,
-}
-
-impl Default for Status {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Disabled,
-            capture: Capture::Off,
-            host: None,
-            host_source: None,
-            wiim: None,
-            discovered: Vec::new(),
-            last_switch: None,
-            settings_source: SettingsSource::Config,
-            settings_generation: None,
-        }
-    }
 }
 
 fn set(status: &watch::Sender<Status>, change: impl FnOnce(&mut Status)) {
