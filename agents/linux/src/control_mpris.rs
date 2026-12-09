@@ -101,15 +101,9 @@ fn fingerprint(value: &OwnedValue) -> Option<Vec<u8>> {
     let mut encoded = Limited(Vec::new());
     serde_json::to_writer(&mut encoded, value).ok()?;
     let map: Properties = value.try_clone().ok()?.try_into().ok()?;
-    // Several real players (including Spotify) export trackid as a string
-    // rather than the specified object-path variant. A declared stable id or
-    // absolute media URL is required; titles/artists alone cannot authorize.
-    let track = map.get("mpris:trackid").and_then(|value| {
-        <&ObjectPath<'_>>::try_from(value)
-            .ok()
-            .map(|path| path.as_str())
-            .or_else(|| <&str>::try_from(value).ok())
-    });
+    // A declared stable id or absolute media URL is required; titles/artists
+    // alone cannot authorize.
+    let track = track_id(&map);
     let url = map
         .get("xesam:url")
         .and_then(|value| <&str>::try_from(value).ok());
@@ -121,15 +115,19 @@ fn fingerprint(value: &OwnedValue) -> Option<Vec<u8>> {
     (result.len() <= MAX_METADATA).then_some(result)
 }
 
-/// `mpris:trackid` as an object path. Several players (Spotify among them)
-/// send it as a string.
-fn track_path(metadata: &OwnedValue) -> Option<String> {
-    let map: Properties = metadata.try_clone().ok()?.try_into().ok()?;
+/// `mpris:trackid`. Several real players (including Spotify) export it as a
+/// string rather than the specified object-path variant.
+fn track_id(map: &Properties) -> Option<&str> {
     let value = map.get("mpris:trackid")?;
-    let path = <&ObjectPath<'_>>::try_from(value)
+    <&ObjectPath<'_>>::try_from(value)
         .ok()
         .map(|path| path.as_str())
-        .or_else(|| <&str>::try_from(value).ok())?;
+        .or_else(|| <&str>::try_from(value).ok())
+}
+/// `mpris:trackid` as an object path, which SetPosition needs.
+fn track_path(metadata: &OwnedValue) -> Option<String> {
+    let map: Properties = metadata.try_clone().ok()?.try_into().ok()?;
+    let path = track_id(&map)?;
     (usable_track(path) && ObjectPath::try_from(path).is_ok()).then(|| path.to_owned())
 }
 fn position_us(command: &Command) -> i64 {
@@ -140,6 +138,12 @@ struct OwnedLease {
     wire: Lease,
     deadline: Instant,
 }
+impl OwnedLease {
+    fn expired(&self) -> bool {
+        Instant::now() >= self.deadline || control::now_ms() >= self.wire.expires_at_ms
+    }
+}
+#[derive(Default)]
 struct Record {
     owner: String,
     wire: Player,
@@ -162,25 +166,9 @@ impl Record {
             wire: Player {
                 player: name,
                 player_instance_id: id(),
-                content_id: None,
-                playback_status: None,
-                can_pause: false,
-                can_play: false,
-                can_go_next: false,
-                can_go_previous: false,
-                can_seek: false,
-                pause_lease: None,
+                ..Default::default()
             },
-            metadata: None,
-            can_control: None,
-            can_pause: None,
-            can_play: None,
-            can_go_next: None,
-            can_go_previous: None,
-            can_seek: None,
-            track: None,
-            generation: 0,
-            lease: None,
+            ..Default::default()
         }
     }
     fn revoke(&mut self) {
@@ -205,24 +193,23 @@ impl Record {
             Action::Resume => self.wire.can_play,
         }
     }
+    /// Forgets everything observed about the player except its identity, and
+    /// revokes ownership.
     fn unknown(&mut self) {
         self.revoke();
-        self.metadata = None;
-        self.wire.content_id = None;
-        self.wire.playback_status = None;
-        self.can_control = None;
-        self.can_pause = None;
-        self.can_play = None;
-        self.can_go_next = None;
-        self.can_go_previous = None;
-        self.can_seek = None;
-        self.track = None;
-        self.capabilities();
+        *self = Self {
+            owner: std::mem::take(&mut self.owner),
+            wire: Player {
+                player: std::mem::take(&mut self.wire.player),
+                player_instance_id: std::mem::take(&mut self.wire.player_instance_id),
+                ..Default::default()
+            },
+            generation: self.generation,
+            ..Default::default()
+        };
     }
     fn expire(&mut self) {
-        if self.lease.as_ref().is_some_and(|lease| {
-            Instant::now() >= lease.deadline || control::now_ms() >= lease.wire.expires_at_ms
-        }) {
+        if self.lease.as_ref().is_some_and(OwnedLease::expired) {
             self.revoke();
         }
     }
@@ -244,6 +231,21 @@ struct DispatchGuard {
     command_expiry: u64,
     lease_deadline: Option<Instant>,
     lease_wall_expiry: Option<u64>,
+}
+impl DispatchGuard {
+    fn new(command: &Command, owner: &str, generation: u64, lease: Option<&OwnedLease>) -> Self {
+        Self {
+            name: command.player.clone(),
+            instance: command.player_instance_id.clone(),
+            content: command.content_id.clone(),
+            owner: owner.to_owned(),
+            generation,
+            action: command.action,
+            command_expiry: command.expires_at_ms,
+            lease_deadline: lease.map(|lease| lease.deadline),
+            lease_wall_expiry: lease.map(|lease| lease.wire.expires_at_ms),
+        }
+    }
 }
 struct Actor {
     connection: Connection,
@@ -436,24 +438,38 @@ impl Actor {
         future: impl Future<Output = Result<T, zbus::Error>>,
         deadline: Instant,
     ) -> Result<T, Reason> {
-        tokio::pin!(future);
-        let deadline = deadline.min(Instant::now() + CALL_LIMIT);
-        loop {
-            if Instant::now() >= deadline {
-                self.failed = true;
-                return Err(Reason::Timeout);
-            }
-            tokio::select! { biased;
-                message = self.signals.next() => {
-                    match message {
-                        Some(Ok(message)) => if let Err(reason) = self.signal(message) { self.failed = true; return Err(reason); },
-                        _ => { self.failed = true; return Err(Reason::Unavailable); }
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline.into()) => { self.failed = true; return Err(Reason::Timeout); }
-                result = &mut future => return result.map_err(|_| { self.failed = true; Reason::Unavailable }),
-            }
-        }
+        self.wait_guarded(future, deadline, None).await
+    }
+    /// One method call on `destination`, consuming signals while it waits.
+    async fn call<B>(
+        &mut self,
+        destination: &str,
+        path: &'static str,
+        interface: &'static str,
+        method: &'static str,
+        body: B,
+        deadline: Instant,
+    ) -> Result<Message, Reason>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        let connection = self.connection.clone();
+        let destination = destination.to_owned();
+        self.wait(
+            async move {
+                connection
+                    .call_method(
+                        Some(destination.as_str()),
+                        path,
+                        Some(interface),
+                        method,
+                        &body,
+                    )
+                    .await
+            },
+            deadline,
+        )
+        .await
     }
     fn dispatch_valid(&self, guard: &DispatchGuard, polled: bool) -> Result<(), Reason> {
         if control::now_ms() >= guard.command_expiry {
@@ -517,6 +533,16 @@ impl Actor {
         deadline: Instant,
         guard: DispatchGuard,
     ) -> Result<T, Reason> {
+        self.wait_guarded(future, deadline, Some(guard)).await
+    }
+    /// Waits for `future` while consuming signals. With a guard it is a
+    /// control method, which must not be dispatched once the guard fails.
+    async fn wait_guarded<T>(
+        &mut self,
+        future: impl Future<Output = Result<T, zbus::Error>>,
+        deadline: Instant,
+        guard: Option<DispatchGuard>,
+    ) -> Result<T, Reason> {
         tokio::pin!(future);
         let polled = AtomicBool::new(false);
         let mut dispatch = std::future::poll_fn(|cx| {
@@ -531,7 +557,9 @@ impl Actor {
             }
             // call_method is lazy. In particular a ready revocation signal must
             // prevent its FIRST poll, rather than dispatching after revocation.
-            self.dispatch_valid(&guard, polled.load(Ordering::Relaxed))?;
+            if let Some(guard) = &guard {
+                self.dispatch_valid(guard, polled.load(Ordering::Relaxed))?;
+            }
             tokio::select! { biased;
                 message = self.signals.next() => match message {
                     Some(Ok(message)) => if let Err(reason) = self.signal(message) { self.failed = true; return Err(reason); },
@@ -543,17 +571,9 @@ impl Actor {
         }
     }
     async fn owner(&mut self, name: &str, deadline: Instant) -> Result<String, Reason> {
-        let connection = self.connection.clone();
         let name = name.to_owned();
         let reply = self
-            .wait(
-                async move {
-                    connection
-                        .call_method(Some(BUS), BUS_PATH, Some(BUS), "GetNameOwner", &(name,))
-                        .await
-                },
-                deadline,
-            )
+            .call(BUS, BUS_PATH, BUS, "GetNameOwner", (name,), deadline)
             .await?;
         reply.body().deserialize().map_err(|_| Reason::Unavailable)
     }
@@ -616,23 +636,8 @@ impl Actor {
         }
     }
     async fn snapshot(&mut self, name: &str, owner: &str, deadline: Instant) -> Result<(), Reason> {
-        let connection = self.connection.clone();
-        let unique = owner.to_owned();
         let reply = self
-            .wait(
-                async move {
-                    connection
-                        .call_method(
-                            Some(unique.as_str()),
-                            PATH,
-                            Some(PROPS),
-                            "GetAll",
-                            &(IFACE,),
-                        )
-                        .await
-                },
-                deadline,
-            )
+            .call(owner, PATH, PROPS, "GetAll", (IFACE,), deadline)
             .await?;
         if reply.data().len() > 256 * 1024 {
             if let Some(record) = self.players.get_mut(name) {
@@ -724,23 +729,8 @@ impl Actor {
         let track = record.track.clone();
         // Without a track path, a seek is made relative to where the player is.
         let offset_us = if command.action == Action::Seek && track.is_none() {
-            let connection = self.connection.clone();
-            let unique = owner.clone();
             let reply = self
-                .wait(
-                    async move {
-                        connection
-                            .call_method(
-                                Some(unique.as_str()),
-                                PATH,
-                                Some(PROPS),
-                                "Get",
-                                &(IFACE, "Position"),
-                            )
-                            .await
-                    },
-                    deadline,
-                )
+                .call(&owner, PATH, PROPS, "Get", (IFACE, "Position"), deadline)
                 .await
                 .map_err(reject)?;
             let position: OwnedValue = reply
@@ -755,17 +745,7 @@ impl Actor {
         if Instant::now() >= deadline || clock.now() >= command.expires_at_ms {
             return Err(reject(Reason::Expired));
         }
-        let guard = DispatchGuard {
-            name: command.player.clone(),
-            instance: command.player_instance_id.clone(),
-            content: command.content_id.clone(),
-            owner: owner.clone(),
-            generation,
-            action: command.action,
-            command_expiry: command.expires_at_ms,
-            lease_deadline: None,
-            lease_wall_expiry: None,
-        };
+        let guard = DispatchGuard::new(command, &owner, generation, None);
         let connection = self.connection.clone();
         let action = command.action;
         let position = position_us(command);
@@ -846,7 +826,7 @@ impl Actor {
             {
                 return Err(reject(Reason::NotOwner));
             }
-            if Instant::now() >= lease.deadline || control::now_ms() >= lease.wire.expires_at_ms {
+            if lease.expired() {
                 return Err(reject(Reason::LeaseExpired));
             }
         }
@@ -893,8 +873,7 @@ impl Actor {
                     .lease
                     .as_ref()
                     .ok_or_else(|| reject(Reason::NotOwner))?;
-                if Instant::now() >= lease.deadline || control::now_ms() >= lease.wire.expires_at_ms
-                {
+                if lease.expired() {
                     return Err(reject(Reason::LeaseExpired));
                 }
             }
@@ -913,25 +892,11 @@ impl Actor {
             return Err(reject(Reason::Expired));
         }
         let record = self.target(command).map_err(reject)?;
-        let guard = DispatchGuard {
-            name: command.player.clone(),
-            instance: command.player_instance_id.clone(),
-            content: command.content_id.clone(),
-            owner: owner.clone(),
-            generation,
-            action: command.action,
-            command_expiry: command.expires_at_ms,
-            lease_deadline: if command.action == Action::Resume {
-                record.lease.as_ref().map(|lease| lease.deadline)
-            } else {
-                None
-            },
-            lease_wall_expiry: if command.action == Action::Resume {
-                record.lease.as_ref().map(|lease| lease.wire.expires_at_ms)
-            } else {
-                None
-            },
-        };
+        let lease = record
+            .lease
+            .as_ref()
+            .filter(|_| command.action == Action::Resume);
+        let guard = DispatchGuard::new(command, &owner, generation, lease);
         // Consume ownership before issuing Play. Cancellation cannot make a
         // second resume attempt legal, even when the method's outcome is lost.
         if let Some(record) = self.players.get_mut(&command.player) {
@@ -1176,14 +1141,13 @@ async fn connected(states: watch::Sender<Vec<Player>>) -> Result<Actor, zbus::Er
         stage: "idle",
         states,
     };
-    let connection = actor.connection.clone();
     let reply = actor
-        .wait(
-            async move {
-                connection
-                    .call_method(Some(BUS), BUS_PATH, Some(BUS), "ListNames", &())
-                    .await
-            },
+        .call(
+            BUS,
+            BUS_PATH,
+            BUS,
+            "ListNames",
+            (),
             Instant::now() + CALL_LIMIT,
         )
         .await
