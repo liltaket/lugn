@@ -349,10 +349,8 @@ async fn connected(
     }
     // Settings from Lugn need an authenticated broker; without the subscription
     // (or credentials) the agent keeps its own file's settings.
-    let optical_credentials = c.mqtt_username.as_deref().is_some_and(|v| !v.is_empty())
-        && c.mqtt_password.as_deref().is_some_and(|v| !v.is_empty());
     if let Some(handle) = &wiring.optical {
-        if c.optical_remote_settings && optical_credentials {
+        if c.optical_remote_settings && c.has_credentials() {
             if b.subscribe_control(c.topic("optical/settings")).await? {
                 b.optical_remote = Some(handle.clone());
             } else {
