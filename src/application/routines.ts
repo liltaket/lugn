@@ -48,6 +48,8 @@ type Work = {
   cancelWaits: Set<(error: Error) => void>;
   fades: Map<string, string>;
   skippedTargets: Set<string>;
+  /** Scene revision at start; a later scene choice keeps the room as chosen. */
+  sceneRevision: number;
   releaseMorningLighting?: () => void;
 };
 export type RoutineServiceOptions = {
@@ -58,6 +60,8 @@ export type RoutineServiceOptions = {
   fadeIntervalMs?: number;
   bedtime?: BedtimeOptions;
   onChange?: (snapshot: RoutineSnapshot) => void;
+  /** Receives one line when an owned morning ends, with its warnings. */
+  log?: (message: string) => void;
 };
 
 /** Optional orchestration. Construction never restores runs or replays overdue occurrences. */
@@ -586,6 +590,8 @@ export class RoutineService {
       if (step.type === 'light')
         for (const target of step.targets) resources.add(target);
       else if (step.type === 'scene') {
+        // An owned morning's closing scene is optional and checked when it is due.
+        if (definition.bedtime) continue;
         const scene = this.options.engine.scenes.get(step.sceneId);
         if (!scene) throw new RoutineError(400, 'routine_scene_unknown');
         scenes.set(step.sceneId, structuredClone(scene));
@@ -682,6 +688,7 @@ export class RoutineService {
       cancelWaits: new Set(),
       fades: new Map(),
       skippedTargets: new Set(),
+      sceneRevision: this.options.engine.state.lighting.sceneRevision,
     };
     this.active.set(run.id, work);
     if (confirmedMorning) {
@@ -694,6 +701,9 @@ export class RoutineService {
               step.type === 'light' ? step.targets : [],
             ),
           ),
+          definition.steps.flatMap((step) =>
+            step.type === 'scene' ? [step.sceneId] : [],
+          )[0],
           () => {
             try {
               this.assert(work);
@@ -809,6 +819,10 @@ export class RoutineService {
         this.options.engine.cancelMusicFade(target);
     }
     work.fades.clear();
+    if (work.definition.bedtime?.role === 'morning')
+      this.options.log?.(
+        `wake ${status}${reason ? ` (${reason})` : ''}${work.run.warnings?.length ? `: ${work.run.warnings.join('; ')}` : ''}`,
+      );
     this.publish();
   }
   private assert(work: Work): void {
@@ -901,12 +915,13 @@ export class RoutineService {
         work.definition.bedtime &&
         name === 'music.play' &&
         target &&
-        !this.options.engine.automaticMusicPlaybackAllowed(target)
+        !this.options.engine.wakeMusicAllowed(target, work.run.startedAt)
       )
         return false;
       if (work.scheduled) {
         if (this.contextUnavailable(work.definition)) return false;
         if (
+          !work.definition.bedtime &&
           target &&
           ['music.play', 'music.selectSource', 'music.playPreset'].includes(
             name,
@@ -980,6 +995,25 @@ export class RoutineService {
         )
     );
   }
+  /** A morning's closing scene: skipped with a warning, never a failed morning. */
+  private async returnScene(work: Work, sceneId: string): Promise<void> {
+    const engine = this.options.engine;
+    const skip = (warning: string): void => {
+      (work.run.warnings ??= []).push(warning);
+    };
+    if (engine.state.lighting.sceneRevision !== work.sceneRevision)
+      return skip(
+        'Room left as chosen: a scene was selected during the morning',
+      );
+    if (!engine.scenes.has(sceneId))
+      return skip(`Return scene unavailable: ${sceneId}`);
+    try {
+      await this.invoke(work, 'lighting.activateScene', { sceneId });
+    } catch {
+      this.assert(work);
+      skip(`Return to ${sceneId} failed`);
+    }
+  }
   private async execute(work: Work): Promise<void> {
     try {
       for (let index = 0; index < work.definition.steps.length; index++) {
@@ -1028,6 +1062,10 @@ export class RoutineService {
           );
         return;
       case 'scene':
+        if (work.definition.bedtime) {
+          await this.returnScene(work, step.sceneId);
+          return;
+        }
         await this.invoke(work, 'lighting.activateScene', {
           sceneId: step.sceneId,
         });
@@ -1039,7 +1077,10 @@ export class RoutineService {
         if (
           work.definition.bedtime &&
           step.state === 'playing' &&
-          (!this.options.engine.automaticMusicPlaybackAllowed(step.target) ||
+          (!this.options.engine.wakeMusicAllowed(
+            step.target,
+            work.run.startedAt,
+          ) ||
             this.options.engine.state.music.devices[step.target]
               ?.availability === 'unavailable')
         ) {
@@ -1048,6 +1089,12 @@ export class RoutineService {
           );
           return;
         }
+        // The wake was asked for with music: a pause from before it started does not hold it back.
+        if (work.definition.bedtime && step.state === 'playing')
+          this.options.engine.releaseWakeMusicPause(
+            step.target,
+            work.run.startedAt,
+          );
         try {
           await this.invoke(
             work,
@@ -1062,6 +1109,8 @@ export class RoutineService {
             'Optional morning music failed; lighting continues',
           );
         }
+        // Once the music has started, using the player no longer cancels the morning.
+        if (work.definition.bedtime) work.resources.delete(step.target);
         return;
       }
       case 'source':
@@ -1080,7 +1129,10 @@ export class RoutineService {
         if (work.definition.bedtime) {
           // Optional morning music: a volume that cannot be set never stops the light.
           if (
-            !this.options.engine.automaticMusicPlaybackAllowed(step.target) ||
+            !this.options.engine.wakeMusicAllowed(
+              step.target,
+              work.run.startedAt,
+            ) ||
             this.options.engine.state.music.devices[step.target]
               ?.availability === 'unavailable'
           ) {

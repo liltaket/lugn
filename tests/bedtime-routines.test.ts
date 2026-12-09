@@ -18,7 +18,11 @@ import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js'
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import { FakeClock } from '../src/core/clock.js';
 import { defaultMusicVolumeSettings } from '../src/core/music-volume-settings.js';
-import { defaultWakeSettings, type WakeSettings } from '../src/core/wake.js';
+import {
+  defaultWakeSettings,
+  WakeSettingsSchema,
+  type WakeSettings,
+} from '../src/core/wake.js';
 import {
   createRoutineTemplates,
   tomorrowStockholm,
@@ -1809,3 +1813,210 @@ describe('recurring wake settings', () => {
     expect(f.service.snapshot().runs).toEqual([]);
   });
 });
+
+describe(
+  'after the wake: music despite an earlier Pause and the way back to Dynamisk',
+  { timeout: 30_000 },
+  () => {
+    const scenes = [
+      {
+        id: 'scene.soft_light',
+        name: 'Soft',
+        lighting: {
+          'lighting.accent': { power: true, brightness: 20 },
+          'lighting.second': { power: true, brightness: 20 },
+          'lighting.strip1': { power: true, brightness: 20 },
+          'lighting.ceiling': { power: false },
+        },
+      },
+      {
+        id: 'scene.all_off',
+        name: 'Off',
+        lighting: {
+          'lighting.accent': { power: false },
+          'lighting.second': { power: false },
+        },
+      },
+      {
+        id: 'scene.dynamic',
+        name: 'Dynamisk',
+        dynamic: 'adaptive' as const,
+        lighting: {
+          'lighting.accent': { power: true, brightness: 50 },
+          'lighting.second': { power: true, brightness: 50 },
+          'lighting.ceiling': { power: true, brightness: 30 },
+        },
+      },
+    ];
+    const base = { ...defaultWakeSettings } as Partial<WakeSettings>;
+    delete base.skipDates;
+    // 2026-10-20 is a Tuesday: the light starts 06:40 and is full at 07:00.
+    const settings = (patch: Partial<typeof base> = {}) => ({
+      ...base,
+      schedule: {
+        enabled: true,
+        days: [null, '07:00', null, null, null, null, null],
+      },
+      ...patch,
+    });
+    const withMusic = {
+      music: {
+        enabled: true,
+        at: 'wake' as const,
+        offsetMinutes: 0,
+        volume: null,
+      },
+    };
+    const at = (iso: string) => Date.parse(iso);
+    const until = (f: Awaited<ReturnType<typeof fixture>>, iso: string) =>
+      f.advance(at(iso) - f.clock.now(), 5_000);
+    const played = (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.music.dispatched.filter((c) => JSON.stringify(c).includes('"playing"'));
+    const pauseHolds = (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.engine.state.intent.holds.filter((h) => h.scope === 'music.playback');
+
+    it('plays the wake music although the music was paused the night before', async () => {
+      const f = await fixture(
+        '2026-10-19T23:30:00+02:00',
+        { scenes },
+        defaultWakeSettings,
+      );
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: false, minutes: 30 },
+        }),
+      });
+      await f.capabilities.invoke(
+        'music.pause',
+        { target: 'music.room' },
+        human,
+      );
+      expect(pauseHolds(f)).toHaveLength(1);
+      f.music.dispatched.length = 0;
+      await until(f, '2026-10-20T07:00:30+02:00');
+      expect(played(f)).toHaveLength(1);
+      expect(pauseHolds(f)).toEqual([]);
+      expect(
+        f.service.snapshot().runs.at(-1)!.warnings ?? [],
+      ).not.toContainEqual(expect.stringContaining('blocked'));
+    });
+
+    it('a Pause made while the morning runs still keeps the music off', async () => {
+      const f = await fixture(
+        '2026-10-20T06:30:00+02:00',
+        { scenes },
+        defaultWakeSettings,
+      );
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: false, minutes: 30 },
+        }),
+      });
+      await until(f, '2026-10-20T06:50:00+02:00');
+      expect(f.service.snapshot().runs.at(-1)!.status).toBe('running');
+      await f.capabilities.invoke(
+        'music.pause',
+        { target: 'music.room' },
+        human,
+      );
+      f.music.dispatched.length = 0;
+      await until(f, '2026-10-20T07:01:00+02:00');
+      expect(played(f)).toEqual([]);
+      expect(pauseHolds(f)).toHaveLength(1);
+    });
+
+    it("returns to Dynamisk the chosen minutes after the wake time, past the night's Släck", async () => {
+      const f = await fixture(
+        '2026-10-19T23:30:00+02:00',
+        { scenes },
+        defaultWakeSettings,
+      );
+      const saved = await f.request({
+        action: 'settings',
+        settings: settings({ after: { enabled: true, minutes: 30 } }),
+      });
+      expect(
+        saved.definitions
+          .find((d) => d.id === BEDTIME_MORNING_ID)!
+          .steps.slice(-2),
+      ).toEqual([
+        { type: 'delay', durationMs: 30 * 60_000 },
+        { type: 'scene', sceneId: 'scene.dynamic' },
+      ]);
+      await f.capabilities.invoke(
+        'lighting.activateScene',
+        { sceneId: 'scene.all_off' },
+        human,
+      );
+      await until(f, '2026-10-20T07:29:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.all_off');
+      expect(f.service.snapshot().runs.at(-1)!.status).toBe('running');
+      await until(f, '2026-10-20T07:31:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.dynamic');
+      expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+        status: 'completed',
+      });
+      expect(
+        f.engine.state.intent.holds.filter(
+          (h) => h.scope === 'lighting.activation',
+        ),
+      ).toEqual([]);
+    });
+
+    it('using the music after it started does not cancel the return', async () => {
+      const f = await fixture(
+        '2026-10-20T06:30:00+02:00',
+        { scenes },
+        defaultWakeSettings,
+      );
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: true, minutes: 20 },
+        }),
+      });
+      await until(f, '2026-10-20T07:05:00+02:00');
+      await f.capabilities.invoke(
+        'music.setVolume',
+        { target: 'music.room', volume: 0.2 },
+        human,
+      );
+      await until(f, '2026-10-20T07:21:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.dynamic');
+    });
+
+    it('a scene chosen during the morning wins over the return', async () => {
+      const f = await fixture(
+        '2026-10-20T06:30:00+02:00',
+        { scenes },
+        defaultWakeSettings,
+      );
+      await f.request({
+        action: 'settings',
+        settings: settings({ after: { enabled: true, minutes: 30 } }),
+      });
+      await until(f, '2026-10-20T07:10:00+02:00');
+      await f.capabilities.invoke(
+        'lighting.activateScene',
+        { sceneId: 'scene.soft_light' },
+        human,
+      );
+      await until(f, '2026-10-20T07:31:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.soft_light');
+    });
+
+    it('older saved settings get the return switched on at 30 minutes', () => {
+      const legacy = { ...defaultWakeSettings } as Partial<WakeSettings>;
+      delete legacy.after;
+      expect(WakeSettingsSchema.parse(legacy).after).toEqual({
+        enabled: true,
+        minutes: 30,
+      });
+    });
+  },
+);

@@ -54,12 +54,24 @@ export const WakeSettingsSchema = z
         graceMinutes: z.number().int().min(0).max(30),
       })
       .strict(),
+    /** After the wake time the room goes back to Dynamisk; older saves default to on. */
+    after: z
+      .object({
+        enabled: z.boolean(),
+        /** Minutes after the wake time (or the end of the light and music, if later). */
+        minutes: z.number().int().min(0).max(120),
+      })
+      .strict()
+      .default({ enabled: true, minutes: 30 }),
     night: z.object({ fadeMinutes: z.number().int().min(0).max(60) }).strict(),
     /** Stockholm dates whose scheduled alarm is skipped or replaced by a one-off. */
     skipDates: z.array(CivilDate).max(14),
   })
   .strict();
 export type WakeSettings = z.infer<typeof WakeSettingsSchema>;
+
+/** The scene a morning hands the room back to. */
+export const WAKE_RETURN_SCENE_ID = 'scene.dynamic';
 
 /** Recommended defaults: no schedule until chosen, light full at the wake time. */
 export const defaultWakeSettings: WakeSettings = {
@@ -77,6 +89,7 @@ export const defaultWakeSettings: WakeSettings = {
   },
   music: { enabled: false, at: 'wake', offsetMinutes: 0, volume: null },
   rules: { requireOccupied: true, graceMinutes: 10 },
+  after: { enabled: true, minutes: 30 },
   night: { fadeMinutes: 15 },
   skipDates: [],
 };

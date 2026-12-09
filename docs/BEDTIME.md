@@ -36,6 +36,7 @@ and no schedule runs.
 | `light.colorTemperature` | 3000           | 2000–6500 K.                                                                          |
 | `light.targets`          | evening lights | Explicit lights, or null for the accent lights of Mysljus (see below).                |
 | `music`                  | off            | Starts when the light begins, or at the wake time plus 0–30 minutes; optional volume. |
+| `after`                  | on, 30 min     | Back to Dynamisk this many minutes (0–120) after the wake time; off keeps the light.  |
 | `rules.requireOccupied`  | on             | The run starts only with someone in the room; home/away always applies.               |
 | `rules.graceMinutes`     | 10             | A start missed by a restart, stall or clock step still runs up to this late (0–30).   |
 | `night.fadeMinutes`      | 15             | Length of the Godnatt fade.                                                           |
@@ -51,10 +52,22 @@ Morning music resumes the player's already selected source through the existing
 play capability; it never selects a source or changes Auto/Manual authority.
 With a saved volume, a routine-actor volume request is made first; if it cannot
 be set the music keeps its current volume. When music starts inside the sunrise
-the fade is split in two around it (assuming a dark room). Presence, home/away,
-quiet hours and explicit Pause remain authoritative, including for a manually
-pressed morning button. A blocked or failed optional music action adds a run
-warning and the light continues.
+the fade is split in two around it (assuming a dark room). Home/away, a
+confirmed empty room and quiet hours (23:00–05:45) remain authoritative, including for a
+manually pressed morning button. A Pause made before the morning started (the
+night before) does not hold the wake music back: the wake's play replaces it.
+A Pause made while the morning runs still wins. A blocked or failed optional
+music action adds a run warning and the light continues.
+
+**After the wake** the morning hands the room back to Dynamisk (`scene.dynamic`)
+`after.minutes` after the wake time, or when the light and music are done if
+that is later; a button morning counts from the press. Old saves without
+`after` get it switched on at 30 minutes. It ends the night's Släck holds the way
+selecting the scene by hand would. A scene chosen during the morning, or a
+manual change to the morning's lights, keeps the room as chosen; using the
+music once it has started does not cancel the return. Without a Dynamisk scene
+the step is left out. Each finished morning is logged once as
+`[lugn] wake completed: <warnings>`.
 
 While a scheduled morning runs, only away or a confirmed empty room stops it; an
 uncertain presence reading does not. A delayed fade step (a slow light command
@@ -98,7 +111,8 @@ backward clock correction cannot repeat them. A morning whose start passed while
 Lugn was down, or across a forward clock step, still runs if it is at most
 `rules.graceMinutes` late; later ones are skipped and the next wake is armed.
 The consumption write retries when an unrelated edit lands at the same moment.
-Active fades and snoozes do not resume after restart. Button windows are
+Active fades, snoozes and a pending return to Dynamisk do not resume after
+restart. Button windows are
 transient and never replay on restart. Owned definitions are edited through the
 Hub and Väckning flows; the generic routine editor rejects their replacement.
 

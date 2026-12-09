@@ -655,7 +655,7 @@ describe('music policies', () => {
     target: 'music.room',
     state: 'playing',
   };
-  it.each(['23:00', '02:00', '05:58'])(
+  it.each(['23:00', '02:00', '05:43'])(
     'scheduled playback stays blocked at %s',
     async (time) => {
       const s = await setup(

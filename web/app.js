@@ -4804,6 +4804,8 @@ function fillWakeForm(data) {
     settings.music.volume === null
       ? ''
       : String(Math.round(settings.music.volume * 100));
+  l2('wake-after').checked = settings.after?.enabled !== false;
+  l2('wake-after-minutes').value = String(settings.after?.minutes ?? 30);
   l2('wake-occupied').checked = settings.rules.requireOccupied;
   l2('wake-grace').value = String(settings.rules.graceMinutes);
   l2('wake-night').value = String(settings.night.fadeMinutes);
@@ -4844,6 +4846,10 @@ function readWakeForm() {
       offsetMinutes: number('wake-music-offset'),
       volume: volume === '' ? null : Number(volume) / 100,
     },
+    after: {
+      enabled: l2('wake-after').checked,
+      minutes: number('wake-after-minutes'),
+    },
     rules: {
       requireOccupied: l2('wake-occupied').checked,
       graceMinutes: number('wake-grace'),
@@ -4872,6 +4878,8 @@ function wakeProblem(settings) {
     !(settings.music.volume >= 0.02 && settings.music.volume <= 1)
   )
     return 'Volymen ska vara 2–100 % eller tom.';
+  if (!whole(settings.after.minutes, 0, 120))
+    return 'Dynamisk kan komma tillbaka 0–120 minuter efter väcktiden.';
   if (!whole(settings.rules.graceMinutes, 0, 30))
     return 'Sen start kan vara 0–30 minuter.';
   if (!whole(settings.night.fadeMinutes, 0, 60))
@@ -4900,7 +4908,11 @@ function wakeSummary(settings) {
     : settings.music.at === 'sunrise'
       ? 'Musiken startar när ljuset börjar.'
       : `Musiken startar ${settings.music.offsetMinutes ? `${settings.music.offsetMinutes} min efter` : 'vid'} väcktiden${settings.music.volume === null ? '' : ` på ${Math.round(settings.music.volume * 100)} %`}.`;
-  return `${schedule} ${light} ${music}`;
+  const after =
+    settings.after?.enabled === false
+      ? 'Ljuset stannar tills du väljer en scen.'
+      : `Rummet går tillbaka till Dynamisk ${settings.after?.minutes ? `${settings.after.minutes} min efter` : 'vid'} väcktiden.`;
+  return `${schedule} ${light} ${music} ${after}`;
 }
 function renderWake() {
   const data = wakeData();
