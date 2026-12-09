@@ -24,8 +24,12 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 fn decode(path: &str) -> Result<(Vec<f32>, u32)> {
-    let file = std::fs::File::open(path).with_context(|| format!("open {path}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut bytes = std::fs::read(path).with_context(|| format!("open {path}"))?;
+    // Symphonia 0.5 errors with "out of bounds" on empty (0-byte) ID3v2 tags.
+    if bytes.len() >= 10 && &bytes[..3] == b"ID3" && bytes[6..10] == [0, 0, 0, 0] {
+        bytes.drain(..10);
+    }
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = std::path::Path::new(path)
         .extension()
