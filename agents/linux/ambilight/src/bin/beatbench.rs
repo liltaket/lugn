@@ -9,7 +9,8 @@
 //! (position 1 = downbeat). Scores: beat F-measure within 70 ms at the same
 //! metrical level and at the best of half, double and off-beat levels,
 //! downbeat F, the median beat error, and onset F of all drum and note events
-//! within 50 ms. `--dump` writes every event and the state every 50 ms.
+//! within 50 ms. `--dump` writes every event and the state every 50 ms;
+//! `--lgau` every datagram as sent (sender ms and hex, one per line).
 
 use anyhow::{Context, Result, bail};
 use lugn_ambilight::beat::{Analyser, EventType};
@@ -123,6 +124,8 @@ fn main() -> Result<()> {
     let mut reference = None;
     let mut dump = None;
     let mut odf_path: Option<String> = None;
+    let mut lgau_path: Option<String> = None;
+    let mut lgau_out = String::new();
     let mut odf_out: Vec<f32> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -130,6 +133,7 @@ fn main() -> Result<()> {
             "--ref" => reference = it.next().cloned(),
             "--dump" => dump = it.next().cloned(),
             "--odf" => odf_path = it.next().cloned(),
+            "--lgau" => lgau_path = it.next().cloned(),
             s if !s.starts_with("--") => file = Some(s.to_string()),
             other => bail!("unknown argument {other}"),
         }
@@ -168,7 +172,11 @@ fn main() -> Result<()> {
             }
             if frame.is_multiple_of(2) {
                 seq = seq.wrapping_add(1);
-                let _ = a.packet(seq);
+                let p = a.packet(seq);
+                if lgau_path.is_some() {
+                    let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
+                    lgau_out.push_str(&format!("{:.1} {hex}\n", a.now_ms()));
+                }
             }
             if frame.is_multiple_of(10) {
                 let s = a.state();
@@ -180,6 +188,10 @@ fn main() -> Result<()> {
         });
     }
     let cpu = started.elapsed().as_secs_f64();
+    if let Some(p) = &lgau_path {
+        // One line per datagram (every 10 ms): sender ms, then the bytes in hex.
+        std::fs::write(p, &lgau_out)?;
+    }
     if let Some(p) = &odf_path {
         // Little-endian f32 rows: kick snare hat note beat band8[8] lin[4] rise[bands].
         let bytes: Vec<u8> = odf_out.iter().flat_map(|v| v.to_le_bytes()).collect();

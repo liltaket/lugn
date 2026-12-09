@@ -77,7 +77,8 @@ it against reference beats: the share of beats within 70 ms of a reference beat
 (all, and only those sent as trusted), beat F-measure at the same, half, double and
 off-beat level, downbeat F, onset F and the median timing error. `--dump` writes
 the events and states; `--odf` writes every onset function per frame for offline
-analysis. Synthetic patterns with exact beats come from
+analysis; `--lgau` every datagram as sent, which the engine tests' simulator
+(`tests/support/music-light-sim.ts`) can play into a lamp. Synthetic patterns with exact beats come from
 `SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
 
 Results (December 2026), skipping the first 10 s:
@@ -90,6 +91,13 @@ Results (December 2026), skipping the first 10 s:
 
 The weak track loses the phase in a breakdown and the outro, where kicks and
 snares are sparse.
+
+Played into the engine (default tuning, 2-140 s of two of the tracks), `puls`
+peaks 1.1-1.3 times a second (half time), 90-92 % of the peaks within 70 ms of
+a reference beat; `fest` 0.8-0.9 times a second, 98 % on a beat. Kick and snare
+events are sparse in dense mixes (0.4-1 kick a second where about 1.5 sound):
+a lower picking floor finds more, but counts bass notes as kicks, so `trummor`
+stays quiet rather than wrong.
 
 ## LGAU v2 datagram
 
