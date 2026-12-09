@@ -2,12 +2,17 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lighting.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { LightingScene } from '../src/core/schemas.js';
 import { ScenePresetStore } from '../src/runtime/scene-preset-store.js';
+import { flush } from './support/async.js';
+import {
+  haLightState,
+  haLightingAdapter,
+  presenceChanged,
+} from './support/lighting.js';
 
 const bar = 'lighting.cleverio_bar';
 const strip = 'lighting.wled_cct';
@@ -46,9 +51,6 @@ async function storeFixture() {
     deviceIds: [bar, strip],
   });
   return { path, store };
-}
-async function flush() {
-  for (let index = 0; index < 12; index++) await Promise.resolve();
 }
 
 describe('preset white-light control', () => {
@@ -99,25 +101,18 @@ describe('preset white-light control', () => {
 
   it('keeps Kelvin in same-temperature scene transitions and brightness retries with stale Tuya colour cache', async () => {
     const clock = new FakeClock(1000);
-    const requests: Array<Record<string, unknown>> = [];
     // The integration's cached work_mode remains colour even after a white
     // command succeeds physically. A later brightness-only command selects
     // that cached colour again, as in HA Tuya 2026.6.3.
     let physicalMode = 'colour';
-    const adapter = new HomeAssistantLightingAdapter(
-      {
-        baseUrl: 'http://home-assistant.test',
-        token: 'test',
-        entities: { [bar]: 'light.cleverio_lb100' },
-      },
-      async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        requests.push(body);
+    const { adapter, calls } = haLightingAdapter(
+      clock,
+      { [bar]: 'light.cleverio_lb100' },
+      ({ body }) => {
         physicalMode =
           body['color_temp_kelvin'] === undefined ? 'colour' : 'white';
         return new Response('[]', { status: 200 });
       },
-      clock,
     );
     const engine = new LugnEngine(clock, {
       adapter,
@@ -135,23 +130,18 @@ describe('preset white-light control', () => {
     engines.push(engine);
     await engine.activateScene(everyday.id, { type: 'user' });
     const feedback = () =>
-      adapter.acceptStateChangedEvent({
-        entity_id: 'light.cleverio_lb100',
-        new_state: {
-          entity_id: 'light.cleverio_lb100',
-          state: 'on',
-          attributes: {
-            brightness: 140,
-            color_mode: 'color_temp',
-            color_temp_kelvin: 2700,
-          },
-        },
-      });
+      adapter.acceptStateChangedEvent(
+        haLightState('light.cleverio_lb100', 'on', {
+          brightness: 140,
+          color_mode: 'color_temp',
+          color_temp_kelvin: 2700,
+        }),
+      );
     feedback();
-    await flush();
+    await flush(12);
     expect(physicalMode).toBe('white');
     await engine.activateScene(movie.id, { type: 'user' });
-    expect(requests.at(-1)).toEqual({
+    expect(calls.at(-1)?.body).toEqual({
       entity_id: 'light.cleverio_lb100',
       brightness_pct: 3,
       color_temp_kelvin: 2700,
@@ -159,8 +149,8 @@ describe('preset white-light control', () => {
     expect(physicalMode).toBe('white');
     feedback(); // Kelvin matches while brightness feedback remains stale.
     clock.advanceBy(2000);
-    await flush();
-    expect(requests.at(-1)).toEqual({
+    await flush(12);
+    expect(calls.at(-1)?.body).toEqual({
       entity_id: 'light.cleverio_lb100',
       brightness_pct: 3,
       color_temp_kelvin: 2700,
@@ -204,10 +194,7 @@ describe('preset white-light control', () => {
       brightness: 3,
       colorTemperature: 2700,
     });
-    await restored.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await restored.handlePresence(presenceChanged('occupied'));
     expect(
       adapter.dispatched.find((command) => command.target === bar)?.values,
     ).toEqual({ power: true, brightness: 3, colorTemperature: 2700 });

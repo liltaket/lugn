@@ -1,53 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
-
-class Element {
-  value = '';
-  checked = false;
-  disabled = false;
-  hidden = false;
-  className = '';
-  textContent = '';
-  dataset: Record<string, string> = {};
-  children: Element[] = [];
-  attributes = new Map<string, string>();
-  listeners = new Map<
-    string,
-    ((event: { preventDefault(): void }) => void)[]
-  >();
-  append(...children: Element[]) {
-    this.children.push(...children);
-  }
-  replaceChildren(...children: Element[]) {
-    this.children = [...children];
-  }
-  get options() {
-    return this.children;
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes.set(name, value);
-  }
-  removeAttribute(name: string) {
-    this.attributes.delete(name);
-  }
-  addEventListener(
-    type: string,
-    listener: (event: { preventDefault(): void }) => void,
-  ) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  fire(type: string) {
-    for (const listener of this.listeners.get(type) ?? [])
-      listener({ preventDefault() {} });
-  }
-  /** All text below this element, for readable assertions. */
-  text(): string {
-    return [this.textContent, ...this.children.map((c) => c.text())]
-      .filter(Boolean)
-      .join(' | ');
-  }
-}
+import { describe, expect, it } from 'vitest';
+import { flush } from './support/async.js';
+import { loadSettingsPanel, respond } from './support/panel-dom.js';
 
 const settings = {
   enabled: true,
@@ -104,69 +57,8 @@ function overviewWith(
   };
 }
 
-function setup(initial: Overview | null) {
-  const elements = new Map<string, Element>();
-  const get = (id: string) => {
-    if (!elements.has(id)) elements.set(id, new Element());
-    return elements.get(id)!;
-  };
-  let overview: Overview | null = initial;
-  const refresh = vi.fn(async () => undefined);
-  const fetch = vi.fn<typeof globalThis.fetch>();
-  const renderHandlers: Array<() => void> = [];
-  const confirm = vi.fn(() => true);
-  const context = createContext({
-    window: {
-      lugnPanel: {
-        overview: () => overview,
-        csrfToken: () => 'csrf-token',
-        refresh,
-      },
-      addEventListener: vi.fn(),
-      setTimeout,
-      clearTimeout,
-      confirm,
-    },
-    document: {
-      getElementById: get,
-      createElement: () => new Element(),
-      addEventListener: (type: string, handler: () => void) => {
-        if (type === 'lugn:render') renderHandlers.push(handler);
-      },
-    },
-    fetch,
-    AbortController,
-    JSON,
-    Date,
-    Math,
-    Number,
-    Object,
-    Set,
-    RegExp,
-  });
-  runInContext(
-    readFileSync(new URL('../web/optical-switch.js', import.meta.url), 'utf8'),
-    context,
-  );
-  return {
-    get,
-    fetch,
-    refresh,
-    confirm,
-    setOverview(next: Overview | null) {
-      overview = next;
-      for (const handler of renderHandlers) handler();
-    },
-  };
-}
-const respond = (status: number, body: unknown) =>
-  vi.fn<typeof globalThis.fetch>(
-    async () =>
-      ({ ok: status < 400, status, json: async () => body }) as Response,
-  );
-const flush = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
-};
+const setup = (initial: Overview | null) =>
+  loadSettingsPanel('web/optical-switch.js', initial);
 
 describe('optical switch panel', () => {
   it('stays hidden when the server has no optical switch settings', () => {
@@ -310,17 +202,25 @@ describe('optical switch panel', () => {
     expect(ui.get('optical-message').textContent).toContain('Sparat');
   });
 
-  it('sends empty address and output as null', async () => {
-    const ui = setup(overviewWith({ stored: { wiimHost: '192.168.10.194' } }));
-    ui.fetch.mockImplementation(respond(200, { generation: GENERATION }));
-    ui.get('optical-host').value = '';
-    ui.get('optical-form').fire('input');
-    ui.get('optical-form').fire('submit');
-    await flush();
-    const body = JSON.parse(String(ui.fetch.mock.calls[0]![1]?.body));
-    expect(body.settings.wiimHost).toBeNull();
-    expect(body.settings.audioSink).toBeNull();
-  });
+  it.each([
+    ['', null],
+    ['wiim.local', 'wiim.local'],
+  ])(
+    'sends the address %j as %j and an empty output as null',
+    async (host, sent) => {
+      const ui = setup(
+        overviewWith({ stored: { wiimHost: '192.168.10.194' } }),
+      );
+      ui.fetch.mockImplementation(respond(200, { generation: GENERATION }));
+      ui.get('optical-host').value = host;
+      ui.get('optical-form').fire('input');
+      ui.get('optical-form').fire('submit');
+      await flush();
+      const body = JSON.parse(String(ui.fetch.mock.calls[0]![1]?.body));
+      expect(body.settings.wiimHost).toBe(sent);
+      expect(body.settings.audioSink).toBeNull();
+    },
+  );
 
   it('refuses invalid values without asking the server', () => {
     const ui = setup(overviewWith());
@@ -350,18 +250,6 @@ describe('optical switch panel', () => {
       );
     }
     expect(ui.fetch).not.toHaveBeenCalled();
-  });
-
-  it('accepts a .local name', async () => {
-    const ui = setup(overviewWith());
-    ui.fetch.mockImplementation(respond(200, { generation: GENERATION }));
-    ui.get('optical-host').value = 'wiim.local';
-    ui.get('optical-form').fire('input');
-    ui.get('optical-form').fire('submit');
-    await flush();
-    expect(
-      JSON.parse(String(ui.fetch.mock.calls[0]![1]?.body)).settings.wiimHost,
-    ).toBe('wiim.local');
   });
 
   it('keeps the draft and says so when the settings changed elsewhere', async () => {

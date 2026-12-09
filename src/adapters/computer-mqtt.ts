@@ -9,6 +9,7 @@ import {
   type ComputerReadings,
 } from '../core/computer.js';
 import type { PresenceMqttSubscriber } from '../runtime/mqttjs-subscriber.js';
+import { computerTopic, decodeJsonPayload } from './computer-session-mqtt.js';
 
 const MAX_PAYLOAD_BYTES = 262_144;
 const MAX_FUTURE_SKEW_MS = 5_000;
@@ -22,6 +23,94 @@ const Envelope = z.object({
 const SequencedEnvelope = Envelope.extend({
   sequence: Counter.min(1),
   timestamp_ms: Counter,
+});
+const Ms = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .nullable();
+const Category = z.enum([
+  'video',
+  'music',
+  'assistant',
+  'mail',
+  'learning',
+  'docs',
+  'code',
+  'social',
+  'search',
+  'news',
+  'shopping',
+  'other',
+]);
+const Site = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,23}$/)
+  .nullable();
+const MediaState = z.enum([
+  'loading',
+  'playing',
+  'paused',
+  'buffering',
+  'ended',
+]);
+const BrowserWireSchema = z.object({
+  name: z.string().regex(/^[a-z0-9_-]{1,24}$/),
+  updated_ms: Counter,
+  focused: z.boolean(),
+  windows: z
+    .array(
+      z.object({
+        focused: z.boolean(),
+        focused_ms: Ms,
+        state: z.enum(['normal', 'maximized', 'fullscreen', 'minimized']),
+        tab: z
+          .object({
+            category: Category,
+            site: Site,
+            page: z
+              .enum([
+                'watch',
+                'shorts',
+                'home',
+                'results',
+                'channel',
+                'playlist',
+                'live',
+                'other',
+              ])
+              .nullable(),
+            page_ms: Ms,
+            activated_ms: Ms,
+            audible: z.boolean(),
+            visible: z.boolean(),
+            media: z
+              .object({
+                state: MediaState,
+                state_ms: Ms,
+                changed_ms: Ms,
+                fullscreen: z.boolean(),
+                ad: z.boolean(),
+                live: z.boolean(),
+                interaction_ms: Ms,
+              })
+              .nullable(),
+          })
+          .nullable(),
+      }),
+    )
+    .max(8),
+  background: z
+    .array(
+      z.object({
+        category: Category,
+        site: Site,
+        state: MediaState.nullable(),
+        audible: z.boolean(),
+      }),
+    )
+    .max(6),
 });
 const StateMessageSchema = SequencedEnvelope.extend({
   reason: z.enum(['startup', 'change', 'heartbeat', 'reconnect']),
@@ -74,6 +163,22 @@ const StateMessageSchema = SequencedEnvelope.extend({
       )
       .max(64)
       .nullable(),
+    // Optional additive blocks: a malformed one is unknown, never a bad state.
+    browser: BrowserWireSchema.nullable().optional().catch(undefined),
+    visible_applications: z
+      .array(
+        z.object({
+          app_id: Text,
+          resource_class: Text,
+          fullscreen: z.boolean(),
+          active: z.boolean(),
+          share_pct: z.number().int().min(0).max(100),
+        }),
+      )
+      .max(16)
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
   inference: z.object({
     activity: ComputerActivitySchema.shape.classification,
@@ -136,10 +241,11 @@ export class ComputerMqttAdapter {
     options: ComputerMqttOptions,
   ) {
     this.deviceId = ComputerDeviceIdSchema.parse(options.deviceId);
-    const prefix = (options.baseTopic ?? 'lugn/computers').replace(/\/+$/, '');
-    if (!prefix || /[+#\0]/.test(prefix))
-      throw new Error('Computer MQTT prefix must be a concrete topic');
-    this.topic = `${prefix}/${this.deviceId}`;
+    this.topic = computerTopic(
+      options.baseTopic,
+      this.deviceId,
+      'Computer MQTT',
+    );
     this.maxAgeMs = options.maxAgeMs ?? 90_000;
     if (
       !Number.isSafeInteger(this.maxAgeMs) ||
@@ -208,7 +314,9 @@ export class ComputerMqttAdapter {
   ): void {
     if (suffix === 'events') {
       if (retained) return;
-      const parsed = EventMessageSchema.safeParse(decode(payload));
+      const parsed = EventMessageSchema.safeParse(
+        decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+      );
       if (!parsed.success) return;
       const event = parsed.data;
       if (
@@ -231,7 +339,9 @@ export class ComputerMqttAdapter {
       return;
     }
     if (suffix === 'availability') {
-      const parsed = AvailabilityMessageSchema.safeParse(decode(payload));
+      const parsed = AvailabilityMessageSchema.safeParse(
+        decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+      );
       if (!parsed.success || parsed.data.device_id !== this.deviceId) {
         this.availability = undefined;
         this.invalidate('malformed');
@@ -286,7 +396,9 @@ export class ComputerMqttAdapter {
       return;
     }
 
-    const parsed = StateMessageSchema.safeParse(decode(payload));
+    const parsed = StateMessageSchema.safeParse(
+      decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+    );
     if (!parsed.success || parsed.data.device_id !== this.deviceId) {
       this.invalidate('malformed');
       this.emit();
@@ -294,8 +406,8 @@ export class ComputerMqttAdapter {
     }
     const message = parsed.data;
     if (this.retiredSessions.has(message.session_id)) return;
-    if (retained) {
-      // Cached state is never evidence that the desktop is still alive.
+    if (retained && !this.retainedSeed(message)) {
+      // Otherwise cached state is not evidence that the desktop is still alive.
       if (!this.candidate && this.reason !== 'offline')
         this.reason = 'retained';
       this.emit();
@@ -327,6 +439,27 @@ export class ComputerMqttAdapter {
     this.reason = 'live';
     this.expiryTimer = this.clock.setTimeout(() => this.expire(), lifetime);
     this.emit();
+  }
+
+  /**
+   * Whether a retained snapshot, delivered when Lugn subscribes, may stand in
+   * for a live one. A running agent republishes its state at least once per
+   * heartbeat interval, so a retained snapshot younger than that interval is
+   * its latest publication. It seeds freshness only while nothing is held,
+   * never against offline availability of its own session, and still needs
+   * matching online availability and the usual sequence and age checks; it
+   * expires as if it had been received live.
+   */
+  private retainedSeed(message: StateMessage): boolean {
+    const age = this.clock.now() - message.timestamp_ms;
+    return (
+      this.candidate === undefined &&
+      !(
+        this.availability?.status === 'offline' &&
+        this.availability.session_id === message.session_id
+      ) &&
+      age <= message.heartbeat_interval_ms + MAX_FUTURE_SKEW_MS
+    );
   }
 
   private isCurrentSession(session: string): boolean {
@@ -463,28 +596,53 @@ function normalize(message: StateMessage): ComputerReadings {
             }
           : {}),
       })) ?? null,
+    ...(observed.browser
+      ? { browser: normalizeBrowser(observed.browser) }
+      : {}),
+    ...(observed.visible_applications
+      ? {
+          visibleApplications: observed.visible_applications.map((app) => ({
+            id: app.app_id || null,
+            resourceClass: app.resource_class || null,
+            fullscreen: app.fullscreen,
+            active: app.active,
+            sharePercent: app.share_pct,
+          })),
+        }
+      : {}),
   };
 }
 
-function decode(payload: unknown): unknown {
-  let text: string;
-  if (typeof payload === 'string') {
-    if (Buffer.byteLength(payload, 'utf8') > MAX_PAYLOAD_BYTES)
-      return undefined;
-    text = payload;
-  } else if (
-    payload instanceof Uint8Array &&
-    payload.byteLength <= MAX_PAYLOAD_BYTES
-  ) {
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(payload);
-    } catch {
-      return undefined;
-    }
-  } else return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+function normalizeBrowser(
+  browser: NonNullable<StateMessage['observations']['browser']>,
+): NonNullable<ComputerReadings['browser']> {
+  return {
+    name: browser.name,
+    updatedAt: browser.updated_ms,
+    focused: browser.focused,
+    windows: browser.windows.map((window) => ({
+      focused: window.focused,
+      focusedAt: window.focused_ms,
+      state: window.state,
+      tab: window.tab && {
+        category: window.tab.category,
+        site: window.tab.site,
+        page: window.tab.page,
+        pageAt: window.tab.page_ms,
+        activatedAt: window.tab.activated_ms,
+        audible: window.tab.audible,
+        visible: window.tab.visible,
+        media: window.tab.media && {
+          state: window.tab.media.state,
+          stateAt: window.tab.media.state_ms,
+          changedAt: window.tab.media.changed_ms,
+          fullscreen: window.tab.media.fullscreen,
+          ad: window.tab.media.ad,
+          live: window.tab.media.live,
+          interactionAt: window.tab.media.interaction_ms,
+        },
+      },
+    })),
+    background: browser.background,
+  };
 }

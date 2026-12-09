@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::cluster::LatLon;
+
 pub const TOKEN_ENV: &str = "LUGN_PHOTO_BRAIN_TOKEN";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,7 +35,7 @@ pub struct Config {
     pub min_free_gb: f64,
     /// Overrides the home the pictures suggest.
     #[serde(default)]
-    pub home: Option<HomeOverride>,
+    pub home: Option<LatLon>,
     /// Only the newest this many pictures of the album are kept and analysed.
     #[serde(default)]
     pub max_pictures: Option<usize>,
@@ -49,13 +51,6 @@ pub struct Config {
     pub events: EventConfig,
     #[serde(default)]
     pub faces: FaceConfig,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct HomeOverride {
-    pub lat: f64,
-    pub lon: f64,
 }
 
 /// Per vocabulary kind (see `cluster::scenes`): a label whose raw cosine is
@@ -170,17 +165,7 @@ impl Config {
         let mut config = Self::parse(&text)?;
         // Relative paths are relative to the config file.
         let base = path.parent().unwrap_or(Path::new("."));
-        for p in [
-            &mut config.store_dir,
-            &mut config.db_dir,
-            &mut config.scenes_file,
-            &mut config.models_dir,
-        ] {
-            if p.is_relative() {
-                *p = base.join(&*p);
-            }
-        }
-        if let Some(p) = config.places_file.as_mut().filter(|p| p.is_relative()) {
+        for p in config.paths_mut().filter(|p| p.is_relative()) {
             *p = base.join(&*p);
         }
         Ok(config)
@@ -191,19 +176,23 @@ impl Config {
             // toml's message names the field; it never contains the token (it is not in the file).
             anyhow::anyhow!("invalid configuration: {}", e.message())
         })?;
-        for p in [
-            &mut config.store_dir,
-            &mut config.db_dir,
-            &mut config.scenes_file,
-            &mut config.models_dir,
-        ] {
-            *p = expand(p);
-        }
-        if let Some(p) = config.places_file.as_mut() {
+        for p in config.paths_mut() {
             *p = expand(p);
         }
         config.validate()?;
         Ok(config)
+    }
+
+    /// Every path the file names.
+    fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        [
+            &mut self.store_dir,
+            &mut self.db_dir,
+            &mut self.scenes_file,
+            &mut self.models_dir,
+        ]
+        .into_iter()
+        .chain(self.places_file.as_mut())
     }
 
     fn validate(&self) -> Result<()> {

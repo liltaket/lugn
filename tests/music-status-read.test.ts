@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
 import { FakeClock } from '../src/core/clock.js';
+import { haMusicAdapter } from './support/music.js';
 
 const now = Date.parse('2026-10-04T12:00:00+02:00');
 function setup() {
@@ -15,17 +15,11 @@ function setup() {
   const fetcher = vi
     .fn<typeof fetch>()
     .mockImplementation(async () => Response.json(state));
-  const adapter = new HomeAssistantMusicAdapter(
-    {
-      baseUrl: 'http://ha.test',
-      token: 'test-token',
-      entities: {
-        'music.room': { entityId: state.entity_id, sources: ['Optical'] },
-      },
-    },
-    fetcher,
-    clock,
-  );
+  const adapter = haMusicAdapter(clock, {
+    baseUrl: 'http://ha.test',
+    transport: fetcher,
+    entity: { entityId: state.entity_id, sources: ['Optical'] },
+  });
   const listener = vi.fn();
   adapter.subscribe(listener);
   return { clock, state, fetcher, adapter, listener };

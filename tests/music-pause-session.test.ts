@@ -7,12 +7,14 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock, type Clock } from '../src/core/clock.js';
 import { applyStateUpdate } from '../src/core/event-stream.js';
 import type {
+  MusicCommandRecord,
   MusicIntentSnapshot,
   Presence,
   StateUpdate,
 } from '../src/core/schemas.js';
 
 import type { MusicVolumePolicySnapshot } from '../src/application/music-automation.js';
+import { flush as microtasks } from './support/async.js';
 
 function volumeOwnership(policy: MusicVolumePolicySnapshot) {
   return {
@@ -42,9 +44,7 @@ const engines: LugnEngine[] = [];
 afterEach(() => {
   for (const engine of engines.splice(0)) engine.dispose();
 });
-async function flush() {
-  for (let i = 0; i < 16; i++) await Promise.resolve();
-}
+const flush = () => microtasks(16);
 
 function setup(
   options: {
@@ -517,6 +517,29 @@ async function unconfirmedPausedVisit(s: ReturnType<typeof setup>) {
   await flush();
 }
 
+/** The Pause was sent once more, and its feedback confirms it without a hold. */
+function expectRetriedOnce(
+  s: ReturnType<typeof setup>,
+  command: MusicCommandRecord,
+  before: number,
+) {
+  expect(s.adapter.dispatched.slice(before)).toEqual([
+    {
+      id: command.id,
+      target,
+      requested: { property: 'playback', value: 'paused' },
+    },
+  ]);
+  expect(command.recovery).toMatchObject({
+    stage: 'awaiting_feedback',
+    attemptCount: 2,
+    stopReason: null,
+  });
+  s.observe('paused', start, command.id);
+  expect(command.status).toBe('confirmed');
+  expect(s.playback().manualPause).toBeNull();
+}
+
 it('retains fresh away Pause recovery when the default room session ends', async () => {
   const s = setup();
   await unconfirmedPausedVisit(s);
@@ -543,21 +566,7 @@ it('retains fresh away Pause recovery when the default room session ends', async
   expect(command.recovery?.stage).toBe('waiting_retry');
   s.time.advanceBy(2_000);
   await flush();
-  expect(s.adapter.dispatched.slice(before)).toEqual([
-    {
-      id: command.id,
-      target,
-      requested: { property: 'playback', value: 'paused' },
-    },
-  ]);
-  expect(command.recovery).toMatchObject({
-    stage: 'awaiting_feedback',
-    attemptCount: 2,
-    stopReason: null,
-  });
-  s.observe('paused', start, command.id);
-  expect(command.status).toBe('confirmed');
-  expect(s.playback().manualPause).toBeNull();
+  expectRetriedOnce(s, command, before);
 });
 
 it('retains a scheduled empty-room Pause retry across a five-second session end', async () => {
@@ -587,19 +596,5 @@ it('retains a scheduled empty-room Pause retry across a five-second session end'
   expect(s.adapter.dispatched).toHaveLength(before);
   s.time.advanceBy(1_000);
   await flush();
-  expect(s.adapter.dispatched.slice(before)).toEqual([
-    {
-      id: command.id,
-      target,
-      requested: { property: 'playback', value: 'paused' },
-    },
-  ]);
-  expect(command.recovery).toMatchObject({
-    stage: 'awaiting_feedback',
-    attemptCount: 2,
-    stopReason: null,
-  });
-  s.observe('paused', start, command.id);
-  expect(command.status).toBe('confirmed');
-  expect(s.playback().manualPause).toBeNull();
+  expectRetriedOnce(s, command, before);
 });

@@ -195,36 +195,35 @@ export class DashCastManager {
               'Annan casting har företräde; Lugn inväntar att Hubben blir ledig.',
           };
         } else {
-          runtime.status = {
-            state:
-              failure === 'socket_error' || failure === 'timeout'
-                ? 'offline'
-                : 'error',
-            message:
-              failure === 'socket_error' || failure === 'timeout'
-                ? 'Cast-mottagaren svarar inte; Lugn försöker igen.'
-                : 'DashCast-styrningen misslyckades; Lugn försöker igen.',
-          };
+          runtime.status = failureStatus(
+            failure,
+            'DashCast-styrningen misslyckades; Lugn försöker igen.',
+          );
         }
       }
     } catch (error) {
-      if (!this.stopped) {
-        const failure = getFailureCode(error);
-        runtime.status = {
-          state:
-            failure === 'socket_error' || failure === 'timeout'
-              ? 'offline'
-              : 'error',
-          message:
-            failure === 'socket_error' || failure === 'timeout'
-              ? 'Cast-mottagaren svarar inte; Lugn försöker igen.'
-              : 'Cast-status kunde inte läsas; Lugn försöker igen.',
-        };
-      }
+      if (!this.stopped)
+        runtime.status = failureStatus(
+          getFailureCode(error),
+          'Cast-status kunde inte läsas; Lugn försöker igen.',
+        );
     } finally {
       runtime.inFlight = false;
     }
   }
+}
+
+/** An unreachable receiver is offline; any other failure is an error. */
+function failureStatus(
+  failure: string | undefined,
+  errorMessage: string,
+): ManagedDashCastStatus {
+  return failure === 'socket_error' || failure === 'timeout'
+    ? {
+        state: 'offline',
+        message: 'Cast-mottagaren svarar inte; Lugn försöker igen.',
+      }
+    : { state: 'error', message: errorMessage };
 }
 
 function getFailureCode(error: unknown): string | undefined {

@@ -250,23 +250,21 @@ describe('exit grace state in the engine', () => {
 
 describe('capabilities', () => {
   const invocation = { actor: { type: 'user' as const, id: 'ui' } };
+  const withChimeTest = (test: PresenceChime['test']) =>
+    new PresenceFeedback({
+      clock: new FakeClock(0),
+      forward: () => undefined,
+      save: async (next) => next,
+      chime: { play: () => undefined, test },
+    });
 
   it('reads, updates and auditions through typed capabilities', async () => {
     const engine = new LugnEngine(new FakeClock(0));
     const tests: Array<[ChimeKind, number | undefined, string]> = [];
-    const feedback = new PresenceFeedback({
-      clock: new FakeClock(0),
-      forward: () => undefined,
-      save: async (next) => next,
-      chime: {
-        play: () => undefined,
-        test: async (kind, volume, style) => {
-          tests.push([kind, volume, style]);
-        },
-      },
-    });
     const registry = new CapabilityRegistry(engine, {
-      presenceFeedback: feedback,
+      presenceFeedback: withChimeTest(async (kind, volume, style) => {
+        tests.push([kind, volume, style]);
+      }),
     });
     const read = await registry.invoke(
       'presence.getFeedbackSettings',
@@ -314,16 +312,8 @@ describe('capabilities', () => {
       ),
     ).rejects.toMatchObject({ code: 'presence_feedback_unavailable' });
     const broken = new CapabilityRegistry(engine, {
-      presenceFeedback: new PresenceFeedback({
-        clock: new FakeClock(0),
-        forward: () => undefined,
-        save: async (next) => next,
-        chime: {
-          play: () => undefined,
-          test: async () => {
-            throw new ChimeUnavailableError();
-          },
-        },
+      presenceFeedback: withChimeTest(async () => {
+        throw new ChimeUnavailableError();
       }),
     });
     const failure = broken.invoke(
@@ -418,12 +408,12 @@ describe('chime player', () => {
         kill: () => true,
       }) as unknown as ChildProcess;
     };
-    return { processes, spawnProcess };
+    return { clock: new FakeClock(0), processes, spawnProcess };
   }
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   it('starts the player after the caller yields and never blocks it', async () => {
-    const clock = new FakeClock(0);
-    const { processes, spawnProcess } = fakeProcess();
+    const { clock, processes, spawnProcess } = fakeProcess();
     const player = new ChimePlayer({
       clock,
       spawnProcess,
@@ -431,7 +421,7 @@ describe('chime player', () => {
     });
     player.play('entry', 0.3, 'glass');
     expect(processes).toHaveLength(0);
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     expect(processes).toHaveLength(1);
     expect(processes[0]!.args).toEqual([
       '-q',
@@ -447,27 +437,25 @@ describe('chime player', () => {
   });
 
   it('drops a chime while one is sounding or just ended instead of queueing', async () => {
-    const clock = new FakeClock(0);
-    const { processes, spawnProcess } = fakeProcess();
+    const { clock, processes, spawnProcess } = fakeProcess();
     const player = new ChimePlayer({ clock, spawnProcess });
     player.play('entry', 0.3, 'glass');
     player.play('exit', 0.3, 'glass');
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     expect(processes).toHaveLength(1);
     processes[0]!.emitter.emit('close', 0);
     clock.advanceBy(500);
     player.play('exit', 0.3, 'glass');
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     expect(processes).toHaveLength(1);
     clock.advanceBy(2_000);
     player.play('exit', 0.3, 'glass');
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     expect(processes).toHaveLength(2);
   });
 
   it('warns once per interval when the player fails and keeps working', async () => {
-    const clock = new FakeClock(0);
-    const { processes, spawnProcess } = fakeProcess();
+    const { clock, processes, spawnProcess } = fakeProcess();
     const warnings: string[] = [];
     const player = new ChimePlayer({
       clock,
@@ -475,21 +463,20 @@ describe('chime player', () => {
       onWarning: (message) => warnings.push(message),
     });
     player.play('entry', 0.3, 'glass');
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     processes[0]!.emitter.emit('error', new Error('spawn aplay ENOENT'));
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     clock.advanceBy(2_000);
     player.play('entry', 0.3, 'glass');
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     processes[1]!.emitter.emit('close', 1);
-    await new Promise((resolve) => setImmediate(resolve));
+    await settle();
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('ENOENT');
   });
 
   it('lets the settings page wait for the result', async () => {
-    const clock = new FakeClock(0);
-    const { processes, spawnProcess } = fakeProcess();
+    const { clock, processes, spawnProcess } = fakeProcess();
     const player = new ChimePlayer({ clock, spawnProcess });
     const ok = player.test('exit', 0.3, 'glass');
     processes[0]!.emitter.emit('close', 0);
@@ -546,8 +533,8 @@ describe('presence feedback settings store', () => {
 });
 
 describe('chime rendering', () => {
-  it('renders a voice quickly enough to never matter on the hot path', () => {
-    warmChimes();
+  it('renders a voice quickly enough to never matter on the hot path', async () => {
+    await warmChimes();
     const started = performance.now();
     for (const style of ['glass', 'soft', 'tick'] as const)
       for (const kind of ['entry', 'exit'] as const)

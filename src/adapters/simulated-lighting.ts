@@ -46,6 +46,12 @@ export type LightingCommand = {
   values: LightingValues;
   /** Switch with (near) no fade, where the lamp's transport offers a choice. */
   immediate?: true;
+  /**
+   * This command's fade in ms, where the lamp's transport offers one (the
+   * dial's turns); `immediate` wins. A lamp without fade control switches at
+   * once.
+   */
+  transitionMs?: number;
 };
 
 /** Delivery is unknown when a request may have reached a device without a usable reply. */

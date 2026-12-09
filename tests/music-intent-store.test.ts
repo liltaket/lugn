@@ -63,75 +63,58 @@ it('accepts legacy lighting-only version1 without manufacturing music intent', a
   expect(store.restoredMusicIntent).toBeUndefined();
 });
 
-it.each([
-  'bad version',
-  'extra state',
-  'nonhuman pause',
-  'invalid hold',
-  'wrong target',
-  'invalid pause boundary',
-  'invalid release watermark',
-] as const)('retains valid lighting when music has %s', async (scenario) => {
-  const f = await fixture();
-  const music = structuredClone(f.music);
-  const target = music.targets['music.room']!;
-  const invalid: unknown =
-    scenario === 'bad version'
-      ? { ...music, version: 99 }
-      : scenario === 'extra state'
-        ? { ...music, observed: { playback: 'playing' } }
-        : scenario === 'invalid pause boundary'
-          ? {
-              ...music,
-              targets: {
-                'music.room': {
-                  ...target,
-                  pause: {
-                    ...target.pause,
-                    sessionBoundary: { suspendedAt: 20_000, expiresAt: 10_000 },
-                  },
-                },
-              },
-            }
-          : scenario === 'invalid release watermark'
-            ? {
-                ...music,
-                targets: {
-                  'music.room': { ...target, playbackReleasedAt: -1 },
-                },
-              }
-            : scenario === 'wrong target'
-              ? { ...music, targets: { 'music.other': target } }
-              : scenario === 'nonhuman pause'
-                ? {
-                    ...music,
-                    targets: {
-                      'music.room': {
-                        ...target,
-                        pause: {
-                          createdAt: 10_000,
-                          provenance: { actor: { type: 'automation' } },
-                        },
-                      },
-                    },
-                  }
-                : {
-                    ...music,
-                    targets: {
-                      'music.room': {
-                        ...target,
-                        manualVolume: { ...target.manualVolume, expiresAt: -1 },
-                      },
-                    },
-                  };
-  await writeFile(
-    f.filePath,
-    JSON.stringify({ version: 2, snapshot: f.snapshot, music: invalid }),
-  );
-  const store = f.store();
-  await expect(store.load()).resolves.toEqual(f.snapshot);
-  expect(store.restoredMusicIntent).toBeUndefined();
+type Music = Awaited<ReturnType<typeof fixture>>['music'];
+/** The music intent with fields of its one player replaced. */
+const withTarget = (music: Music, fields: object) => ({
+  ...music,
+  targets: { 'music.room': { ...music.targets['music.room']!, ...fields } },
 });
+const invalidMusic: Record<string, (music: Music) => unknown> = {
+  'bad version': (music) => ({ ...music, version: 99 }),
+  'extra state': (music) => ({ ...music, observed: { playback: 'playing' } }),
+  'nonhuman pause': (music) =>
+    withTarget(music, {
+      pause: {
+        createdAt: 10_000,
+        provenance: { actor: { type: 'automation' } },
+      },
+    }),
+  'invalid hold': (music) =>
+    withTarget(music, {
+      manualVolume: {
+        ...music.targets['music.room']!.manualVolume,
+        expiresAt: -1,
+      },
+    }),
+  'wrong target': (music) => ({
+    ...music,
+    targets: { 'music.other': music.targets['music.room'] },
+  }),
+  'invalid pause boundary': (music) =>
+    withTarget(music, {
+      pause: {
+        ...music.targets['music.room']!.pause,
+        sessionBoundary: { suspendedAt: 20_000, expiresAt: 10_000 },
+      },
+    }),
+  'invalid release watermark': (music) =>
+    withTarget(music, { playbackReleasedAt: -1 }),
+};
+
+it.each(Object.keys(invalidMusic))(
+  'retains valid lighting when music has %s',
+  async (scenario) => {
+    const f = await fixture();
+    const invalid = invalidMusic[scenario]!(structuredClone(f.music));
+    await writeFile(
+      f.filePath,
+      JSON.stringify({ version: 2, snapshot: f.snapshot, music: invalid }),
+    );
+    const store = f.store();
+    await expect(store.load()).resolves.toEqual(f.snapshot);
+    expect(store.restoredMusicIntent).toBeUndefined();
+  },
+);
 
 it('validates music independently from mismatched lighting and returns defensive clones', async () => {
   const f = await fixture();

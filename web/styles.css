@@ -645,6 +645,7 @@ a.hero-chip:hover {
 .photo-people-section,
 .computer-section,
 .lights-section,
+.wake-section,
 .routines-section,
 .intelligence-section,
 .system-explanation {
@@ -2172,6 +2173,76 @@ details[open] > summary::before {
 #routine-schedule {
   display: grid;
   gap: 14px;
+}
+
+.wake-status {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+#wake-next {
+  font-family: var(--serif);
+  font-size: 1.375rem;
+}
+
+.wake-skips {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-muted);
+}
+
+.wake-days {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.wake-day {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 8rem);
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.wake-day input[type='checkbox'] {
+  justify-self: center;
+  width: 22px;
+  height: 22px;
+}
+
+.wake-day input[type='time']:disabled,
+.wake-day input[type='checkbox']:not(:checked) ~ input[type='time'] {
+  opacity: 0.5;
+}
+
+.wake-lights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.wake-lights legend {
+  width: 100%;
+  padding-bottom: 4px;
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+}
+
+.wake-summary {
+  margin: 16px 0 8px;
+  color: var(--ink-muted);
+}
+
+.wake-summary.wake-problem {
+  color: var(--warn);
 }
 
 .weekdays,

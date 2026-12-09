@@ -6,6 +6,7 @@ import {
   volumeReached,
 } from '../core/music-volume-settings.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
+import { stockholmParts } from '../core/stockholm-time.js';
 import { AutomationHolds, isHumanActor } from '../core/automation-holds.js';
 import type {
   DeviceMusicState,
@@ -187,13 +188,6 @@ export type MusicAutomationOptions = {
 
 /** Presence-driven playback and volume policy for configured room players. */
 export class MusicAutomation {
-  // Bolt optimization: Cache Intl object to avoid recreating it on frequent class method calls
-  private readonly timeFormat = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Stockholm',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
   private session: RoomSession | null = null;
   private readonly pauseSessions = new Map<
     string,
@@ -831,8 +825,9 @@ export class MusicAutomation {
   }
 
   private isQuietHours(): boolean {
+    // 23:00–05:45 Stockholm; ends early enough for a wake at quarter to six.
     const hour = this.localHour();
-    return hour < 6 || hour >= 23;
+    return hour < 5.75 || hour >= 23;
   }
 
   private requiresAvailableEntry(target: string): boolean {
@@ -1139,6 +1134,38 @@ export class MusicAutomation {
       !this.isQuietHours() &&
       !this.holds.blocks('music.playback', target)
     );
+  }
+
+  /**
+   * A wake the person set up with music: quiet hours, home/away and a
+   * confirmed empty room still apply, and so does a Pause made after `since`.
+   * An uncertain presence reading and an older Pause do not hold it back.
+   */
+  wakePlaybackAllowed(target: string, since: number): boolean {
+    const pause = this.holds
+      .snapshot()
+      .find(
+        (hold) => hold.scope === 'music.playback' && hold.target === target,
+      );
+    return (
+      !this.disposed &&
+      this.presence !== 'confirmed_empty' &&
+      this.homePresence !== 'away' &&
+      !this.isQuietHours() &&
+      (!pause || pause.createdAt < since)
+    );
+  }
+
+  /** The wake's play replaces a Pause made before the wake started. */
+  releasePauseBefore(target: string, since: number): void {
+    const pause = this.holds
+      .snapshot()
+      .find(
+        (hold) => hold.scope === 'music.playback' && hold.target === target,
+      );
+    if (this.disposed || !pause || pause.createdAt >= since) return;
+    this.clearManualPause(target);
+    this.options.onChange?.();
   }
 
   /** A disabled passive feature may restore once, then relinquishes correction. */
@@ -1752,13 +1779,7 @@ export class MusicAutomation {
   }
 
   private localHour(): number {
-    const parts = this.timeFormat.formatToParts(
-      new Date(this.options.clock.now()),
-    );
-    const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0);
-    const minute = Number(
-      parts.find((part) => part.type === 'minute')?.value ?? 0,
-    );
+    const { hour, minute } = stockholmParts(this.options.clock.now());
     return hour + minute / 60;
   }
 

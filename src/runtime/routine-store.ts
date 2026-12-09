@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   RoutineError,
@@ -9,6 +7,14 @@ import {
   type RoutineDefinition,
   type RoutineDocument,
 } from '../core/routines.js';
+import {
+  readPrivateFile,
+  SerialQueue,
+  syncDirectory,
+  writePrivateFile,
+} from './private-file.js';
+
+const MAX_BYTES = 1024 * 1024;
 
 export { RoutineError } from '../core/routines.js';
 
@@ -17,7 +23,7 @@ export class RoutineStore {
   private document: RoutineDocument;
   private writable = true;
   private loaded = false;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = new SerialQueue();
   private readonly listeners = new Set<() => void>();
   constructor(
     private readonly filePath: string,
@@ -35,8 +41,8 @@ export class RoutineStore {
     this.document = { ...this.document, generation: randomUUID() };
   }
   /** Wait for this owner's currently queued durable edits. */
-  async whenIdle(): Promise<void> {
-    await this.pending;
+  whenIdle(): Promise<void> {
+    return this.queue.idle();
   }
   snapshot(): RoutineDocument {
     return structuredClone(this.document);
@@ -48,32 +54,13 @@ export class RoutineStore {
   async load(): Promise<RoutineDocument> {
     if (this.loaded) return this.snapshot();
     this.loaded = true;
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      const stat = await lstat(this.filePath);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024)
-        throw new Error('Invalid routine file');
-      handle = await open(
-        this.filePath,
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-      );
-      const info = await handle.stat();
-      if (!info.isFile() || info.size > 1024 * 1024)
-        throw new Error('Invalid routine file');
-      this.document = RoutineDocumentSchema.parse(
-        JSON.parse(await handle.readFile('utf8')),
-      );
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 'ENOENT'
-      )) {
-        this.writable = false;
-        this.onWarning('Saved routines could not be read. Saving is disabled.');
-      }
-    } finally {
-      await handle?.close();
+      const text = await readPrivateFile(this.filePath, MAX_BYTES);
+      if (text !== undefined)
+        this.document = RoutineDocumentSchema.parse(JSON.parse(text));
+    } catch {
+      this.writable = false;
+      this.onWarning('Saved routines could not be read. Saving is disabled.');
     }
     return this.snapshot();
   }
@@ -105,7 +92,7 @@ export class RoutineStore {
     transform?: (document: RoutineDocument) => RoutineDocument,
     validate: () => void = () => undefined,
   ): Promise<RoutineDocument> {
-    const operation = this.pending.then(async () => {
+    return this.queue.run(async () => {
       if (!this.loaded || !this.writable)
         throw new RoutineError(503, 'routine_store_unavailable');
       if (expected !== this.document.generation)
@@ -119,62 +106,29 @@ export class RoutineStore {
         ...(transform ? {} : { definitions: change(base.definitions) }),
       });
       const serialized = JSON.stringify(document) + '\n';
-      if (Buffer.byteLength(serialized) > 1024 * 1024)
+      if (Buffer.byteLength(serialized) > MAX_BYTES)
         throw new RoutineError(400, 'routine_store_too_large');
-      const directory = dirname(this.filePath);
-      const temporary = `${this.filePath}.${randomUUID()}.tmp`;
-      let handle: Awaited<ReturnType<typeof open>> | undefined;
       try {
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        const info = await lstat(directory);
-        if (!info.isDirectory() || info.isSymbolicLink())
-          throw new Error('Invalid directory');
-        handle = await open(temporary, 'wx', 0o600);
-        await handle.writeFile(serialized);
-        await handle.sync();
-        await handle.close();
-        handle = undefined;
-        const current = await lstat(directory);
-        if (
-          current.isSymbolicLink() ||
-          info.dev !== current.dev ||
-          info.ino !== current.ino
-        )
-          throw new Error('Directory changed');
-        validate();
-        await rename(temporary, this.filePath);
-        this.document = document;
-        for (const listener of this.listeners) {
-          try {
-            listener();
-          } catch {
-            this.onWarning('Routine subscriber failed.');
-          }
-        }
+        await writePrivateFile(this.filePath, serialized, {
+          beforeRename: validate,
+          afterRename: () => {
+            this.document = document;
+            for (const listener of this.listeners) {
+              try {
+                listener();
+              } catch {
+                this.onWarning('Routine subscriber failed.');
+              }
+            }
+          },
+        });
       } catch (error) {
         if (error instanceof RoutineError) throw error;
         throw new RoutineError(503, 'routine_save_failed');
-      } finally {
-        await handle?.close().catch(() => undefined);
-        await unlink(temporary).catch(() => undefined);
       }
-      let directoryHandle: Awaited<ReturnType<typeof open>> | undefined;
-      try {
-        directoryHandle = await open(
-          directory,
-          constants.O_RDONLY |
-            (constants.O_DIRECTORY ?? 0) |
-            (constants.O_NOFOLLOW ?? 0),
-        );
-        await directoryHandle.sync();
-      } catch {
+      if (!(await syncDirectory(dirname(this.filePath))))
         this.onWarning('Routines saved, but directory sync failed.');
-      } finally {
-        await directoryHandle?.close().catch(() => undefined);
-      }
       return this.snapshot();
     });
-    this.pending = operation.catch(() => undefined);
-    return operation;
   }
 }

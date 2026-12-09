@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer, request, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CompositeMusicAdapter } from '../src/adapters/composite-music.js';
 import {
   SimulatedMusicAdapter,
@@ -10,6 +11,7 @@ import {
 } from '../src/adapters/simulated-music.js';
 import {
   WiimMusicAdapter,
+  createWiimUpnpSubscriber,
   decodeWiimHex,
   parseWiimEqBand,
   parseWiimPlayerStatus,
@@ -24,6 +26,8 @@ import { FakeClock } from '../src/core/clock.js';
 import { validateRuntimeFileConfig } from '../src/runtime/config.js';
 import { startRuntime } from '../src/runtime/main.js';
 import type { HomeAssistantSocket } from '../src/adapters/home-assistant-websocket.js';
+import { flush } from './support/async.js';
+import { freePort } from './support/net.js';
 
 function toHex(text: string): string {
   return Buffer.from(text, 'utf8').toString('hex').toUpperCase();
@@ -53,17 +57,27 @@ function makePlayerStatus(overrides: Record<string, string> = {}): string {
   });
 }
 
+const statusEx = {
+  DeviceName: 'Brunos rum',
+  firmware: 'Linkplay.5.2.833833',
+  project: 'WiiM_Amp_Ultra',
+  RSSI: '-28',
+  max_volume: '80',
+  BleRemoteBatterylevel: '65',
+};
+const statusExInfo = {
+  deviceName: 'Brunos rum',
+  firmware: 'Linkplay.5.2.833833',
+  project: 'WiiM_Amp_Ultra',
+  rssi: -28,
+  maxVolume: 80,
+  remoteBatteryPercent: 65,
+};
+
 class FakeWiimTransport implements WiimTransport {
   readonly commands: Array<{ host: string; command: string }> = [];
   statusBody = makePlayerStatus();
-  statusExBody = JSON.stringify({
-    DeviceName: 'Brunos rum',
-    firmware: 'Linkplay.5.2.833833',
-    project: 'WiiM_Amp_Ultra',
-    RSSI: '-28',
-    max_volume: '80',
-    BleRemoteBatterylevel: '65',
-  });
+  statusExBody = JSON.stringify(statusEx);
   presetInfoBody = JSON.stringify({
     preset_num: 2,
     preset_list: [
@@ -167,25 +181,7 @@ describe('WiiM protocol parsers', () => {
   });
 
   it('parses read-only diagnostics from getStatusEx, getPresetInfo and EQGetBand', () => {
-    expect(
-      parseWiimStatusEx(
-        JSON.stringify({
-          DeviceName: 'Brunos rum',
-          firmware: 'Linkplay.5.2.833833',
-          project: 'WiiM_Amp_Ultra',
-          RSSI: '-28',
-          max_volume: '80',
-          BleRemoteBatterylevel: '65',
-        }),
-      ),
-    ).toEqual({
-      deviceName: 'Brunos rum',
-      firmware: 'Linkplay.5.2.833833',
-      project: 'WiiM_Amp_Ultra',
-      rssi: -28,
-      maxVolume: 80,
-      remoteBatteryPercent: 65,
-    });
+    expect(parseWiimStatusEx(JSON.stringify(statusEx))).toEqual(statusExInfo);
 
     expect(
       parseWiimPresetInfo(
@@ -300,7 +296,7 @@ describe('WiimMusicAdapter', () => {
     const observations: MusicObservation[] = [];
     adapter.subscribe((obs) => observations.push(obs));
     adapter.start();
-    for (let i = 0; i < 6; i++) await Promise.resolve();
+    await flush(6);
 
     expect(observations).toHaveLength(1);
     expect(observations[0]!.available).toBe(true);
@@ -311,12 +307,7 @@ describe('WiimMusicAdapter', () => {
 
     const initialPlaybackChangedAt = observations[0]!.playbackChangedAt;
     expect(adapter.getDeviceInfo('music.room')).toEqual({
-      deviceName: 'Brunos rum',
-      firmware: 'Linkplay.5.2.833833',
-      project: 'WiiM_Amp_Ultra',
-      rssi: -28,
-      maxVolume: 80,
-      remoteBatteryPercent: 65,
+      ...statusExInfo,
       eqName: 'Bass Booster',
       presets: [
         { number: 1, name: 'DJ', source: 'SPOTIFY' },
@@ -376,46 +367,22 @@ describe('WiimMusicAdapter', () => {
       clock,
     );
 
-    await adapter.dispatch({
-      id: 'c1',
-      target: 'music.room',
-      requested: { property: 'playback', value: 'paused' },
-    });
-    await adapter.dispatch({
-      id: 'c2',
-      target: 'music.room',
-      requested: { property: 'playback', value: 'playing' },
-    });
-    await adapter.dispatch({
-      id: 'c3',
-      target: 'music.room',
-      requested: { property: 'volume', value: 0.37 },
-    });
-    await adapter.dispatch({
-      id: 'c4',
-      target: 'music.room',
-      requested: { property: 'source', value: 'Optical In' },
-    });
-    await adapter.dispatch({
-      id: 'c5',
-      target: 'music.room',
-      requested: { property: 'preset', value: 'spotify_dj' },
-    });
-    await adapter.dispatch({
-      id: 'c5n',
-      target: 'music.room',
-      requested: { property: 'track', value: 'next' },
-    });
-    await adapter.dispatch({
-      id: 'c5p',
-      target: 'music.room',
-      requested: { property: 'track', value: 'previous' },
-    });
-    await adapter.dispatch({
-      id: 'c5s',
-      target: 'music.room',
-      requested: { property: 'seek', value: 83.9 },
-    });
+    const requests = [
+      { property: 'playback', value: 'paused' },
+      { property: 'playback', value: 'playing' },
+      { property: 'volume', value: 0.37 },
+      { property: 'source', value: 'Optical In' },
+      { property: 'preset', value: 'spotify_dj' },
+      { property: 'track', value: 'next' },
+      { property: 'track', value: 'previous' },
+      { property: 'seek', value: 83.9 },
+    ] as const;
+    for (const [index, requested] of requests.entries())
+      await adapter.dispatch({
+        id: `c${index + 1}`,
+        target: 'music.room',
+        requested,
+      });
 
     const sent = transport.commands
       .map((c) => c.command)
@@ -493,6 +460,77 @@ describe('WiimMusicAdapter', () => {
   });
 });
 
+describe('WiiM UPnP GENA subscriber', () => {
+  const volumeXml =
+    '&lt;Event&gt;&lt;InstanceID val="0"&gt;&lt;Volume channel="Master" val="42"/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;';
+  const notify = (callback: string, headers: Record<string, string>) => {
+    const url = new URL(callback);
+    return new Promise<number>((resolve, reject) => {
+      const req = request(
+        {
+          hostname: url.hostname,
+          port: url.port,
+          path: url.pathname,
+          method: 'NOTIFY',
+          headers,
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end(
+        `<e:propertyset><LastChange>${volumeXml}</LastChange></e:propertyset>`,
+      );
+    });
+  };
+  const cleanup: Array<() => void> = [];
+  afterEach(() => {
+    for (const fn of cleanup.splice(0)) fn();
+  });
+
+  it('accepts notifications that carry the subscription id and ignores others', async () => {
+    const callbacks = new Map<string, string>();
+    const device: Server = createServer((req, res) => {
+      const match = /^<(.+)>$/.exec(String(req.headers['callback'] ?? ''));
+      if (req.method === 'SUBSCRIBE' && match?.[1]) {
+        callbacks.set(String(req.url), match[1]);
+        res.writeHead(200, { SID: `uuid:sid-for-${req.url}` });
+      } else {
+        res.writeHead(200);
+      }
+      res.end();
+    });
+    await new Promise<void>((resolve) =>
+      device.listen(0, '127.0.0.1', () => resolve()),
+    );
+    cleanup.push(() => device.close());
+    const events: WiimUpnpEvent[] = [];
+    const stop = createWiimUpnpSubscriber()(
+      '127.0.0.1',
+      (device.address() as AddressInfo).port,
+      (event) => events.push(event),
+    );
+    cleanup.push(stop);
+    await vi.waitFor(() => expect(callbacks.size).toBe(2), {
+      timeout: 2_000,
+      interval: 20,
+    });
+    const callback = callbacks.get('/upnp/event/rendercontrol1')!;
+
+    await notify(callback, { SID: 'uuid:someone-else' });
+    await notify(callback, {});
+    await notify(callback, {
+      SID: 'uuid:sid-for-/upnp/event/rendertransport1',
+    });
+    expect(events).toEqual([]);
+
+    await notify(callback, { SID: 'uuid:sid-for-/upnp/event/rendercontrol1' });
+    expect(events).toEqual([{ service: 'rendering_control', volume: 0.42 }]);
+  });
+});
+
 describe('CompositeMusicAdapter and runtime config integration', () => {
   it('routes commands, readStatus and subscriptions by target', async () => {
     const clock = new FakeClock(1_000);
@@ -562,14 +600,7 @@ describe('CompositeMusicAdapter and runtime config integration', () => {
   it('boots startRuntime with a direct wiim.music target without any HA media_player entity', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'lugn-wiim-rt-'));
     tempDirectories.push(dir);
-    const port = await new Promise<number>((resolve, reject) => {
-      const probe = createServer();
-      probe.once('error', reject);
-      probe.listen(0, '127.0.0.1', () => {
-        const assigned = (probe.address() as AddressInfo).port;
-        probe.close((err) => (err ? reject(err) : resolve(assigned)));
-      });
-    });
+    const port = await freePort();
     const configPath = join(dir, 'config.json');
     process.env['LUGN_TEST_HA_TOKEN'] = 'synthetic-token';
     await writeFile(
@@ -601,6 +632,7 @@ describe('CompositeMusicAdapter and runtime config integration', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
+      homeAssistantSubscribeWaitMs: 0,
       createHomeAssistantSocket: () => new InertSocket(),
       wiimTransport: transport,
     });

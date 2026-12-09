@@ -15,10 +15,12 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true });
 });
-async function setup() {
+/** A loaded store; `content` is written to its file before loading. */
+async function setup(content?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'camera-settings-'));
   directories.push(directory);
   const path = join(directory, 'cameras.json');
+  if (content !== undefined) await writeFile(path, content);
   const warnings: string[] = [];
   const store = new CameraSettingsStore(path, undefined, (warning) =>
     warnings.push(warning),
@@ -26,6 +28,11 @@ async function setup() {
   await store.load();
   return { directory, path, store, warnings };
 }
+/** Saving the store's own settings back is refused as unavailable. */
+const expectRefused = (store: CameraSettingsStore) =>
+  expect(
+    store.save(store.snapshot().settings, store.snapshot().generation),
+  ).rejects.toMatchObject({ status: 503 });
 it('atomically writes private versioned preferences and reloads without session state', async () => {
   const { path, store } = await setup();
   const initial = store.snapshot();
@@ -89,9 +96,7 @@ it('reads concurrently once and keeps a corrupt file disabled', async () => {
     store.snapshot(),
   ]);
   expect(warnings).toHaveLength(1);
-  await expect(
-    store.save(store.snapshot().settings, store.snapshot().generation),
-  ).rejects.toMatchObject({ status: 503 });
+  await expectRefused(store);
 });
 it('rejects symlink input and preserves its target', async () => {
   const { path, directory } = await setup();
@@ -100,9 +105,7 @@ it('rejects symlink input and preserves its target', async () => {
   await symlink(target, path);
   const store = new CameraSettingsStore(path);
   await store.load();
-  await expect(
-    store.save(store.snapshot().settings, store.snapshot().generation),
-  ).rejects.toMatchObject({ status: 503 });
+  await expectRefused(store);
   expect(await readFile(target, 'utf8')).toBe('{}');
 });
 it('refuses a destination replaced with a symlink after loading', async () => {
@@ -118,13 +121,8 @@ it('refuses a destination replaced with a symlink after loading', async () => {
   expect(await readFile(target, 'utf8')).toBe('private');
 });
 it('rejects an oversized persisted document and cannot save over it', async () => {
-  const { path } = await setup();
-  await writeFile(path, ' '.repeat(1024 * 1024 + 1));
-  const store = new CameraSettingsStore(path);
-  await store.load();
-  await expect(
-    store.save(store.snapshot().settings, store.snapshot().generation),
-  ).rejects.toMatchObject({ status: 503 });
+  const { path, store } = await setup(' '.repeat(1024 * 1024 + 1));
+  await expectRefused(store);
   expect((await stat(path)).size).toBe(1024 * 1024 + 1);
 });
 it('validates settings bounds before touching the saved document and publishes only committed state', async () => {

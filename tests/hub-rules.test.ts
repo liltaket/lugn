@@ -455,6 +455,7 @@ describe('HubPolicyEngine', () => {
       'music',
       'foto',
       'clock',
+      'vackning',
       'info',
       'installningar',
     ]);
@@ -673,6 +674,7 @@ describe('lights, music, scenes and greeting days', () => {
       'foto',
       'kameror',
       'clock',
+      'vackning',
       'dator',
       'info',
       'installningar',
@@ -932,6 +934,9 @@ describe('film, air and the switches', () => {
       airPpm,
       film: true,
       away: true,
+      musicLight: true,
+      rearBeat: 0,
+      underBeat: 0,
     }));
     const tags = (time: string, observedAt: string) =>
       engine.evaluate(bed, roomState({}), at(time), {
@@ -959,7 +964,14 @@ describe('film, air and the switches', () => {
         },
       ]),
       undefined,
-      () => ({ airPpm: 1000, film: on, away: true }),
+      () => ({
+        airPpm: 1000,
+        film: on,
+        away: true,
+        musicLight: true,
+        rearBeat: 0,
+        underBeat: 0,
+      }),
     );
     expect(engine.evaluate(bed, computer(film), at('20:00')).dim).toBe(0.55);
     on = false;

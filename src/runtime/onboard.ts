@@ -17,9 +17,11 @@ import {
   discoverHomeAssistantLightChoices,
   HaDiscoverError,
   isDirectExecution,
+  isPlainUrl,
   type HomeAssistantLightChoice,
 } from './ha-discover.js';
 import { validateRuntimeFileConfig } from './config.js';
+import { isMissingFile } from './private-file.js';
 
 const HOME_ASSISTANT_TOKEN_ENV = 'HOME_ASSISTANT_TOKEN_B64';
 const MQTT_USERNAME_ENV = 'MQTT_USERNAME_B64';
@@ -215,8 +217,7 @@ export async function runOnboardingCli(
   const selectedEntities = selectedIndices.map(
     (index) => discoveredLights[index - 1]!,
   );
-  for (let index = 0; index < selectedEntities.length; index += 1) {
-    const entityId = selectedEntities[index]!.entity_id;
+  for (const { entity_id: entityId } of selectedEntities) {
     const suggested = entityId
       .slice('light.'.length)
       .replace(/[^a-z0-9._-]+/g, '_');
@@ -233,9 +234,7 @@ export async function runOnboardingCli(
   const mappings = Object.entries(entities);
   io.writeLine('');
   io.writeLine('Lugn light mappings:');
-  mappings.forEach(([semanticId, entityId], index) =>
-    io.writeLine(`  ${index + 1}. ${semanticId} → ${entityId}`),
-  );
+  listMappings(io, mappings);
 
   const windowLighting = await configureWindowLighting(io, mappings);
   if (windowLighting === null) return 2;
@@ -275,9 +274,7 @@ export async function runOnboardingCli(
   const prelightTargets: CommissioningConfig['prelight']['targets'] = {};
   if (prelightEnabled) {
     io.writeLine('Lights available for entry lighting:');
-    prelightMappings.forEach(([semanticId, entityId], index) =>
-      io.writeLine(`  ${index + 1}. ${semanticId} → ${entityId}`),
-    );
+    listMappings(io, prelightMappings);
     const prelightIndices = await promptIndices(
       io,
       'Choose one or more mapped lights for brief entry lighting',
@@ -413,9 +410,7 @@ async function configureWindowLighting(
     return undefined;
 
   io.writeLine('Choose the mapped light that faces out through a window:');
-  mappings.forEach(([semanticId, entityId], index) =>
-    io.writeLine(`  ${index + 1}. ${semanticId} → ${entityId}`),
-  );
+  listMappings(io, mappings);
   const selected = await promptSingleIndex(
     io,
     'Window-facing light',
@@ -447,42 +442,41 @@ async function configureWindowLighting(
   return { target, presenceMode, brightness, maxSunElevation };
 }
 
-async function promptWindowPresenceMode(
+const WINDOW_PRESENCE_MODES = ['room', 'home', 'always'] as const;
+
+function promptWindowPresenceMode(
   io: OnboardingIO,
 ): Promise<'room' | 'home' | 'always' | undefined> {
-  const choices = [
+  io.writeLine('Window light presence rule:');
+  [
     'room (only while someone is in the room)',
     'home (while someone is home; unknown home status counts as home)',
     'always (independent of room and home presence)',
-  ];
-  io.writeLine('Window light presence rule:');
-  choices.forEach((choice, index) => io.writeLine(`  ${index + 1}. ${choice}`));
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (await io.prompt('Choose a presence rule [1]')).trim();
-    const choice = answer || '1';
-    if (choice === '1') return 'room';
-    if (choice === '2') return 'home';
-    if (choice === '3') return 'always';
-    io.writeLine('Choose 1, 2, or 3.');
-  }
-  io.writeLine('Too many invalid selections. No files were changed.');
-  return undefined;
+  ].forEach((choice, index) => io.writeLine(`  ${index + 1}. ${choice}`));
+  return promptWithRetries(
+    io,
+    'Choose a presence rule [1]',
+    (answer) => WINDOW_PRESENCE_MODES[['1', '2', '3'].indexOf(answer || '1')],
+    'Choose 1, 2, or 3.',
+    'Too many invalid selections.',
+  );
 }
 
-async function promptSingleIndex(
+function promptSingleIndex(
   io: OnboardingIO,
   question: string,
   maximum: number,
 ): Promise<number | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (await io.prompt(`${question} (1-${maximum})`)).trim();
-    const index = Number(answer);
-    if (answer && Number.isInteger(index) && index >= 1 && index <= maximum)
-      return index;
-    io.writeLine('Choose one valid number from the displayed list.');
-  }
-  io.writeLine('Too many invalid selections. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question} (1-${maximum})`,
+    (answer) =>
+      answer && inRange(Number(answer), 1, maximum)
+        ? Number(answer)
+        : undefined,
+    'Choose one valid number from the displayed list.',
+    'Too many invalid selections.',
+  );
 }
 
 /** Writes both files through protected sibling temporaries and rolls back partial replacements. */
@@ -679,20 +673,11 @@ function inspectOutputTargets(...paths: string[]): string[] {
         throw new Error('unsafe target');
       existing.push(path);
     } catch (error) {
-      if (isNotFound(error)) continue;
+      if (isMissingFile(error)) continue;
       throw error;
     }
   }
   return existing;
-}
-
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 'ENOENT'
-  );
 }
 
 function writeTemporaryFile(path: string, content: string): void {
@@ -721,180 +706,172 @@ async function confirm(
   return confirm(io, question, defaultValue);
 }
 
-async function promptUrl(
+/**
+ * Asks up to three times. `parse` gets the trimmed and the raw answer and
+ * returns undefined for an invalid one, which prints `invalid`; after the
+ * last, `exhausted` ends the wizard.
+ */
+async function promptWithRetries<T>(
+  io: OnboardingIO,
+  question: string,
+  parse: (answer: string, raw: string) => T | undefined,
+  invalid: string,
+  exhausted: string,
+  options?: OnboardingPromptOptions,
+): Promise<T | undefined> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const raw = await io.prompt(question, options);
+    const value = parse(raw.trim(), raw);
+    if (value !== undefined) return value;
+    io.writeLine(invalid);
+  }
+  io.writeLine(`${exhausted} No files were changed.`);
+  return undefined;
+}
+
+function listMappings(io: OnboardingIO, mappings: Array<[string, string]>) {
+  mappings.forEach(([semanticId, entityId], index) =>
+    io.writeLine(`  ${index + 1}. ${semanticId} → ${entityId}`),
+  );
+}
+
+function promptUrl(
   io: OnboardingIO,
   question: string,
   defaultValue: string | undefined,
   validator: (value: string) => boolean,
 ): Promise<string | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const suffix = defaultValue ? ` [${defaultValue}]` : '';
-    const answer = (await io.prompt(`${question}${suffix}`)).trim();
-    const value = answer || defaultValue || '';
-    if (validator(value)) return value.replace(/\/+$/, '');
-    io.writeLine(
-      'That URL is invalid. Use the expected protocol and omit credentials, query, and fragment.',
-    );
-  }
-  io.writeLine('Too many invalid URL attempts. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question}${defaultValue ? ` [${defaultValue}]` : ''}`,
+    (answer) => {
+      const value = answer || defaultValue || '';
+      return validator(value) ? value.replace(/\/+$/, '') : undefined;
+    },
+    'That URL is invalid. Use the expected protocol and omit credentials, query, and fragment.',
+    'Too many invalid URL attempts.',
+  );
 }
 
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      (url.protocol === 'http:' || url.protocol === 'https:') &&
-      Boolean(url.hostname) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      !value.includes('?') &&
-      !value.includes('#')
-    );
-  } catch {
-    return false;
-  }
-}
+const isHttpUrl = (value: string) => isPlainUrl(value, ['http:', 'https:']);
+const isMqttUrl = (value: string) => isPlainUrl(value, ['mqtt:', 'mqtts:']);
 
-function isMqttUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      (url.protocol === 'mqtt:' || url.protocol === 'mqtts:') &&
-      Boolean(url.hostname) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      !value.includes('?') &&
-      !value.includes('#')
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function promptSecret(
+function promptSecret(
   io: OnboardingIO,
   question: string,
 ): Promise<string | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const value = await io.prompt(question, { secret: true });
-    if (value.trim().length > 0 && !/[\r\n]/.test(value)) return value;
-    io.writeLine('A non-empty single-line value is required.');
-  }
-  io.writeLine('Too many invalid secret attempts. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    question,
+    (answer, raw) => (answer && !/[\r\n]/.test(raw) ? raw : undefined),
+    'A non-empty single-line value is required.',
+    'Too many invalid secret attempts.',
+    { secret: true },
+  );
 }
 
-async function promptIndices(
+function promptIndices(
   io: OnboardingIO,
   question: string,
   maximum: number,
 ): Promise<number[] | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (await io.prompt(`${question} (1-${maximum})`)).trim();
-    const pieces = answer.split(',').map((piece) => piece.trim());
-    const indices = pieces.map((piece) => Number(piece));
-    if (
-      answer.length > 0 &&
-      indices.every(
-        (index) => Number.isInteger(index) && index >= 1 && index <= maximum,
-      ) &&
-      new Set(indices).size === indices.length
-    ) {
-      return indices;
-    }
-    io.writeLine('Choose valid, non-repeated numbers from the displayed list.');
-  }
-  io.writeLine('Too many invalid selections. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question} (1-${maximum})`,
+    (answer) => {
+      const indices = answer.split(',').map((piece) => Number(piece.trim()));
+      return answer &&
+        indices.every((index) => inRange(index, 1, maximum)) &&
+        new Set(indices).size === indices.length
+        ? indices
+        : undefined;
+    },
+    'Choose valid, non-repeated numbers from the displayed list.',
+    'Too many invalid selections.',
+  );
 }
 
-async function promptSemanticSlug(
+function promptSemanticSlug(
   io: OnboardingIO,
   question: string,
   suggested: string,
   assigned: Record<string, string>,
 ): Promise<string | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const raw = (await io.prompt(`${question} [${suggested}]`)).trim();
-    const slug = (raw || suggested).toLowerCase().replace(/[\s-]+/g, '_');
-    const semanticId = `lighting.${slug}`;
-    if (/^[a-z0-9][a-z0-9._-]*$/.test(slug) && !assigned[semanticId]) {
-      return slug;
-    }
-    io.writeLine(
-      'Use a unique name with lowercase letters, numbers, dots, dashes, or underscores.',
-    );
-  }
-  io.writeLine('Too many invalid names. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question} [${suggested}]`,
+    (answer) => {
+      const slug = (answer || suggested).toLowerCase().replace(/[\s-]+/g, '_');
+      return /^[a-z0-9][a-z0-9._-]*$/.test(slug) &&
+        !assigned[`lighting.${slug}`]
+        ? slug
+        : undefined;
+    },
+    'Use a unique name with lowercase letters, numbers, dots, dashes, or underscores.',
+    'Too many invalid names.',
+  );
 }
 
-async function promptTopic(
+function promptTopic(
   io: OnboardingIO,
   defaultValue: string,
 ): Promise<string | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (
-      await io.prompt(`STL27L MQTT base topic [${defaultValue}]`)
-    ).trim();
-    const value = answer || defaultValue;
-    const normalized = value.replace(/\/+$/, '');
-    if (normalized.length > 0 && !/[\s+#]/.test(value)) return normalized;
-    io.writeLine('Enter a base topic without spaces or MQTT wildcards.');
-  }
-  io.writeLine('Too many invalid topics. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `STL27L MQTT base topic [${defaultValue}]`,
+    (answer) => {
+      const value = answer || defaultValue;
+      const normalized = value.replace(/\/+$/, '');
+      return normalized && !/[\s+#]/.test(value) ? normalized : undefined;
+    },
+    'Enter a base topic without spaces or MQTT wildcards.',
+    'Too many invalid topics.',
+  );
 }
 
-async function promptInteger(
+const inRange = (value: number, minimum: number, maximum: number) =>
+  Number.isInteger(value) && value >= minimum && value <= maximum;
+
+function promptInteger(
   io: OnboardingIO,
   question: string,
   defaultValue: number,
   minimum: number,
   maximum: number,
 ): Promise<number | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (await io.prompt(`${question} [${defaultValue}]`)).trim();
-    const value = answer ? Number(answer) : defaultValue;
-    if (Number.isInteger(value) && value >= minimum && value <= maximum)
-      return value;
-    io.writeLine(`Enter a whole number from ${minimum} to ${maximum}.`);
-  }
-  io.writeLine('Too many invalid values. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question} [${defaultValue}]`,
+    (answer) => {
+      const value = answer ? Number(answer) : defaultValue;
+      return inRange(value, minimum, maximum) ? value : undefined;
+    },
+    `Enter a whole number from ${minimum} to ${maximum}.`,
+    'Too many invalid values.',
+  );
 }
 
-async function promptOptionalInteger(
+/** A whole number, or null when the answer is skip (or none). */
+function promptOptionalInteger(
   io: OnboardingIO,
   question: string,
   defaultValue: string,
   minimum: number,
   maximum: number,
 ): Promise<number | null | undefined> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const answer = (await io.prompt(`${question} [${defaultValue}]`)).trim();
-    if (!answer) {
-      const value = Number(defaultValue);
-      if (Number.isInteger(value) && value >= minimum && value <= maximum)
-        return value;
-      return null;
-    }
-    if (answer.toLowerCase() === 'skip' || answer.toLowerCase() === 'none')
-      return null;
-    const value = Number(answer);
-    if (Number.isInteger(value) && value >= minimum && value <= maximum)
-      return value;
-    io.writeLine(
-      `Enter a whole number from ${minimum} to ${maximum}, or type skip.`,
-    );
-  }
-  io.writeLine('Too many invalid values. No files were changed.');
-  return undefined;
+  return promptWithRetries(
+    io,
+    `${question} [${defaultValue}]`,
+    (answer) => {
+      if (['skip', 'none'].includes(answer.toLowerCase())) return null;
+      const value = Number(answer || defaultValue);
+      if (inRange(value, minimum, maximum)) return value;
+      // An unusable default means "leave unchanged".
+      return answer ? undefined : null;
+    },
+    `Enter a whole number from ${minimum} to ${maximum}, or type skip.`,
+    'Too many invalid values.',
+  );
 }
 
 function formatEnvironmentAssignment(name: string, value: string): string {
@@ -916,26 +893,13 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-export function isOnboardingDirectExecution(
-  argvPath: string | undefined,
-  moduleUrl: string,
-): boolean {
-  return isDirectExecution(argvPath, moduleUrl);
-}
-
 async function main(): Promise<void> {
-  if (process.argv.slice(2).includes('--help')) {
-    const io: OnboardingIO = {
-      prompt: async () => '',
-      writeLine: (value) => console.log(value),
-    };
-    process.exitCode = await runOnboardingCli(process.argv.slice(2), { io });
-    return;
-  }
-
+  const args = process.argv.slice(2);
   let io: OnboardingIO;
   try {
-    io = createTerminalOnboardingIO();
+    io = args.includes('--help')
+      ? { prompt: async () => '', writeLine: (value) => console.log(value) }
+      : createTerminalOnboardingIO();
   } catch {
     console.error(
       '[lugn] onboarding requires an interactive SSH/local terminal.',
@@ -944,13 +908,11 @@ async function main(): Promise<void> {
     return;
   }
   try {
-    process.exitCode = await runOnboardingCli(process.argv.slice(2), { io });
+    process.exitCode = await runOnboardingCli(args, { io });
   } catch {
     io.writeLine('Onboarding stopped safely. No secret values were printed.');
     process.exitCode = 1;
   }
 }
 
-if (isOnboardingDirectExecution(process.argv[1], import.meta.url)) {
-  void main();
-}
+if (isDirectExecution(process.argv[1], import.meta.url)) void main();

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
+import { parseObservationTime } from './home-assistant-common.js';
 import type { Clock } from '../core/clock.js';
 
 /**
@@ -134,12 +136,15 @@ export class HomeAssistantPrinterAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.fieldByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const field = this.fieldByEntity.get(result.data.entity_id);
     if (!field) return false;
     const now = this.clock.now();
-    const updatedAt = parseTime(result.data.last_updated) ?? now;
+    const updatedAt = parseObservationTime(result.data.last_updated) ?? now;
     const previous = this.observations.get(field);
     if (previous && updatedAt < previous.updatedAt) return true;
     const state = String(result.data.state);
@@ -148,7 +153,7 @@ export class HomeAssistantPrinterAdapter {
       state,
       unit: typeof unit === 'string' ? unit : null,
       changedAt:
-        parseTime(result.data.last_changed) ??
+        parseObservationTime(result.data.last_changed) ??
         (previous?.state === state ? previous.changedAt : updatedAt),
       updatedAt,
     });
@@ -329,12 +334,6 @@ function shorten(value: string, max: number): string {
 
 function coverRevision(value: string | null): string | null {
   return value && value.length <= 64 ? value : null;
-}
-
-function parseTime(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
 }
 
 function stateChangedData(

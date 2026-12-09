@@ -253,36 +253,23 @@ describe('Home Assistant switch adapter', () => {
     ).toBe(false);
   });
 
-  it('rejects duplicate mappings, non-switch entities and credential-bearing URLs', () => {
-    expect(
-      () =>
-        new HomeAssistantSwitchAdapter(
-          {
-            ...config,
-            entities: {
-              'switch.one': 'switch.same',
-              'switch.two': 'switch.same',
-            },
-          },
-          fetch,
-          new FakeClock(),
-        ),
-    ).toThrow();
-    expect(
-      () =>
-        new HomeAssistantSwitchAdapter(
-          { ...config, entities: { 'switch.one': 'light.lamp' } },
-          fetch,
-          new FakeClock(),
-        ),
-    ).toThrow();
-    expect(
-      () =>
-        new HomeAssistantSwitchAdapter(
-          { ...config, baseUrl: 'http://user:secret@ha.local' },
-          fetch,
-          new FakeClock(),
-        ),
-    ).toThrow();
-  });
+  it.each([
+    {
+      entities: { 'switch.one': 'switch.same', 'switch.two': 'switch.same' },
+    },
+    { entities: { 'switch.one': 'light.lamp' } },
+    { baseUrl: 'http://user:secret@ha.local' },
+  ])(
+    'rejects duplicate mappings, non-switch entities and credential-bearing URLs: %o',
+    (override) => {
+      expect(
+        () =>
+          new HomeAssistantSwitchAdapter(
+            { ...config, ...override },
+            fetch,
+            new FakeClock(),
+          ),
+      ).toThrow();
+    },
+  );
 });

@@ -43,7 +43,7 @@ function fixture(name: string): Record<string, unknown> {
 const NOW = Number(fixture('state')['timestamp_ms']);
 const SESSION = String(fixture('state')['session_id']);
 const NEXT_SESSION = '123e4567-e89b-42d3-a456-426614174001';
-function setup() {
+function setup(maxAgeMs = 5_000) {
   const clock = new FakeClock(NOW);
   const subscriber = new Subscriber();
   const observations: ComputerObservation[] = [];
@@ -52,7 +52,7 @@ function setup() {
     (observation) => {
       observations.push(ComputerObservationSchema.parse(observation));
     },
-    { deviceId: 'desktop', maxAgeMs: 5_000, clock },
+    { deviceId: 'desktop', maxAgeMs, clock },
   );
   adapter.start();
   adapter.setBrokerConnected(true);
@@ -105,6 +105,109 @@ function setup() {
 }
 
 describe('ComputerMqttAdapter v1', () => {
+  it('reads the optional browser and window blocks without trusting a malformed one', () => {
+    const { state, availability, last } = setup();
+    availability();
+    const base = fixture('state')['observations'] as Record<string, unknown>;
+    const browser = {
+      name: 'zen',
+      updated_ms: NOW,
+      focused: true,
+      windows: [
+        {
+          focused: true,
+          focused_ms: NOW - 5_000,
+          state: 'fullscreen',
+          tab: {
+            category: 'video',
+            site: 'youtube',
+            page: 'watch',
+            page_ms: NOW - 60_000,
+            activated_ms: NOW - 30_000,
+            audible: false,
+            visible: true,
+            media: {
+              state: 'paused',
+              state_ms: NOW - 2_000,
+              changed_ms: NOW - 60_000,
+              fullscreen: true,
+              ad: false,
+              live: false,
+              interaction_ms: null,
+            },
+          },
+        },
+      ],
+      background: [
+        { category: 'music', site: 'spotify', state: 'playing', audible: true },
+      ],
+    };
+    state({
+      observations: {
+        ...base,
+        browser,
+        visible_applications: [
+          {
+            app_id: 'zen',
+            resource_class: 'zen',
+            fullscreen: true,
+            active: true,
+            share_pct: 100,
+          },
+        ],
+      },
+    });
+    expect(last().observed.browser).toMatchObject({
+      name: 'zen',
+      updatedAt: NOW,
+      focused: true,
+      windows: [
+        {
+          focusedAt: NOW - 5_000,
+          state: 'fullscreen',
+          tab: {
+            category: 'video',
+            site: 'youtube',
+            page: 'watch',
+            activatedAt: NOW - 30_000,
+            media: { state: 'paused', stateAt: NOW - 2_000, fullscreen: true },
+          },
+        },
+      ],
+      background: [{ category: 'music', site: 'spotify', state: 'playing' }],
+    });
+    expect(last().observed.visibleApplications).toEqual([
+      {
+        id: 'zen',
+        resourceClass: 'zen',
+        fullscreen: true,
+        active: true,
+        sharePercent: 100,
+      },
+    ]);
+
+    // A browser block that breaks the contract is unknown; the rest still counts.
+    state({
+      sequence: 2,
+      observations: {
+        ...base,
+        browser: { ...browser, windows: 'nonsense' },
+        visible_applications: [{ app_id: 5 }],
+      },
+    });
+    expect(last().freshness).toBe('fresh');
+    expect(last().observed.browser).toBeUndefined();
+    expect(last().observed.visibleApplications).toBeUndefined();
+    expect(last().observed.activeApplication).not.toBeNull();
+  });
+
+  it('leaves the readings as before when the agent does not send the blocks', () => {
+    const { live, last } = setup();
+    live();
+    expect(last().observed).not.toHaveProperty('browser');
+    expect(last().observed).not.toHaveProperty('visibleApplications');
+  });
+
   it('accepts optional bounded artwork while invalid images do not discard valid media', () => {
     const { state, availability, last } = setup();
     availability();
@@ -306,17 +409,97 @@ describe('ComputerMqttAdapter v1', () => {
     expect(last().observed.media?.[0]?.playback).toBe('stopped');
   });
 
-  it('requires a live state after retained startup and every broker reconnect', () => {
-    const { adapter, clock, state, availability, live, last, observations } =
-      setup();
-    availability();
-    state({}, true);
-    expect(last()).toMatchObject({
+  it('uses a recent retained snapshot at startup with matching online availability', () => {
+    // A restart: the broker replays the retained state and availability.
+    for (const order of ['availability first', 'state first'] as const) {
+      const { clock, state, availability, last } = setup();
+      clock.advanceBy(2_000);
+      if (order === 'availability first') availability();
+      state({ timestamp_ms: NOW }, true);
+      if (order === 'state first') availability();
+      expect(last()).toMatchObject({
+        availability: 'online',
+        freshness: 'fresh',
+        reason: 'live',
+        sequence: 1,
+        observedAt: NOW,
+        activity: { classification: 'desktop' },
+      });
+      // It expires as if it had arrived live: maxAgeMs after its source time.
+      clock.advanceBy(2_999);
+      expect(last().availability).toBe('online');
+      clock.advanceBy(1);
+      expect(last()).toMatchObject({
+        availability: 'unknown',
+        reason: 'stale',
+      });
+    }
+  });
+
+  it('keeps a retained snapshot as a cache when the agent missed a heartbeat or is offline', () => {
+    const late = setup(90_000);
+    late.availability();
+    // Older than one heartbeat interval (30 s) plus the 5 s clock allowance.
+    late.state({ timestamp_ms: NOW - 35_001 }, true);
+    expect(late.last()).toMatchObject({
       availability: 'unknown',
       reason: 'retained',
       observed: unknownComputerReadings(),
     });
-    state();
+    late.state({ sequence: 2, reason: 'heartbeat' });
+    expect(late.last()).toMatchObject({ availability: 'online', sequence: 2 });
+
+    const onTime = setup(90_000);
+    onTime.availability();
+    onTime.state({ timestamp_ms: NOW - 35_000 }, true);
+    expect(onTime.last()).toMatchObject({ availability: 'online' });
+
+    const expired = setup();
+    expired.availability();
+    expired.state({ timestamp_ms: NOW - 5_000 }, true);
+    expect(expired.last().availability).toBe('unknown');
+
+    for (const order of ['availability first', 'state first'] as const) {
+      const offline = setup();
+      if (order === 'availability first') offline.availability('offline');
+      offline.state({}, true);
+      if (order === 'state first') offline.availability('offline');
+      expect(offline.last()).toMatchObject({
+        availability: 'offline',
+        reason: 'offline',
+        observed: unknownComputerReadings(),
+      });
+    }
+
+    const unconfirmed = setup();
+    unconfirmed.state({}, true);
+    expect(unconfirmed.last()).toMatchObject({
+      availability: 'unknown',
+      observed: unknownComputerReadings(),
+    });
+  });
+
+  it('uses an unseen recent retained snapshot after a broker reconnect', () => {
+    const { adapter, clock, state, availability, live, last } = setup();
+    live();
+    adapter.setBrokerConnected(false);
+    // The agent heartbeats while Lugn is away; the broker keeps it retained.
+    clock.advanceBy(1_000);
+    adapter.setBrokerConnected(true);
+    expect(last().availability).toBe('unknown');
+    availability();
+    state({ sequence: 2, reason: 'heartbeat' }, true);
+    expect(last()).toMatchObject({
+      availability: 'online',
+      freshness: 'fresh',
+      sequence: 2,
+    });
+  });
+
+  it('requires a live state after a broker reconnect replays a snapshot already seen', () => {
+    const { adapter, clock, state, availability, live, last, observations } =
+      setup();
+    live();
     expect(last().availability).toBe('online');
     adapter.setBrokerConnected(false);
     expect(last()).toMatchObject({
@@ -330,7 +513,7 @@ describe('ComputerMqttAdapter v1', () => {
     expect(observations).toHaveLength(count);
     adapter.setBrokerConnected(true);
     availability();
-    state({ sequence: 2 }, true);
+    state({}, true);
     expect(last().availability).toBe('unknown');
     state();
     expect(last().availability).toBe('unknown'); // QoS duplicate from old connection

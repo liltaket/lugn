@@ -1,0 +1,411 @@
+/* Duo peeks in (duo-peek.js). On most pages: bottom right, over the 600 px
+   canvas; Duo rises until his eyes clear the edge, his bubble opens to the
+   left of him, and both go back down when the nudge ends. The page under him
+   keeps working: only the bubble takes touches.
+
+   On Hem (data-dock="card"), he takes a card's place instead: the cover art,
+   or the clock. The card darkens, his words fill it and he rises from its
+   bottom edge, so the dashboard's controls stay where they are.
+
+   The accent and the face follow the stage (data-stage 1–5): green and
+   friendly, then the lids sink, the brows turn sad (3), angry (4) and
+   furious (5); from 4 the screen's edges glow red. Only opacity and
+   transform change. */
+.duo-peek {
+  --dp-accent: 120, 200, 80;
+  position: absolute;
+  right: 22px;
+  bottom: 0;
+  z-index: 22;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  color: #eef1e8;
+  font-family: system-ui, sans-serif;
+  pointer-events: none;
+}
+.duo-peek[hidden] {
+  display: none;
+}
+.duo-peek[data-stage='3'] {
+  --dp-accent: 232, 150, 60;
+}
+.duo-peek[data-stage='4'] {
+  --dp-accent: 236, 96, 58;
+}
+.duo-peek[data-stage='5'] {
+  --dp-accent: 242, 58, 46;
+}
+
+/* ── The bubble ── */
+.dp-bubble {
+  position: relative;
+  max-width: 460px;
+  margin-bottom: 96px;
+  padding: 18px 22px 16px;
+  border-radius: 24px;
+  border: 1px solid rgba(var(--dp-accent), 0.42);
+  background: rgba(12, 16, 15, 0.92);
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(14px) scale(0.96);
+  transform-origin: 100% 100%;
+  transition:
+    opacity 240ms ease-out,
+    transform 240ms ease-out;
+}
+.dp-bubble::after {
+  content: '';
+  position: absolute;
+  right: -8px;
+  bottom: 26px;
+  width: 16px;
+  height: 16px;
+  border-right: 1px solid rgba(var(--dp-accent), 0.42);
+  border-top: 1px solid rgba(var(--dp-accent), 0.42);
+  background: rgb(12, 16, 15);
+  transform: rotate(45deg);
+}
+.duo-peek[data-stage='5'] .dp-bubble {
+  box-shadow:
+    0 14px 44px rgba(0, 0, 0, 0.5),
+    0 0 36px rgba(var(--dp-accent), 0.28);
+}
+.dp-in .dp-bubble {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 320ms ease-out 260ms,
+    transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1) 260ms;
+}
+.dp-title {
+  display: block;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: rgb(var(--dp-accent));
+}
+.dp-line {
+  display: block;
+  margin-top: 6px;
+  font-size: 20px;
+  line-height: 1.35;
+  color: rgba(238, 241, 232, 0.86);
+}
+.dp-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+.dp-act {
+  height: 48px;
+  padding: 0 20px;
+  border-radius: 24px;
+  border: 1px solid rgba(238, 241, 232, 0.14);
+  background: rgba(238, 241, 232, 0.06);
+  color: inherit;
+  font:
+    600 17px system-ui,
+    sans-serif;
+  cursor: pointer;
+  transition: transform 160ms ease-out;
+}
+.dp-act.dp-main {
+  border-color: transparent;
+  background: #eef1e8;
+  color: #141c1b;
+}
+.dp-act:active {
+  transform: scale(0.96);
+}
+.duo-peek[aria-busy='true'] .dp-act {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* ── The streak and the time left ── */
+.dp-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(238, 241, 232, 0.72);
+}
+.dp-meta[hidden] {
+  display: none;
+}
+.dp-meta svg {
+  width: 17px;
+  height: 17px;
+  fill: #f2a33a;
+}
+.dp-meta b {
+  color: #f6c066;
+}
+.dp-meta[data-both='true'] b::after {
+  content: '·';
+  margin-left: 6px;
+  color: rgba(238, 241, 232, 0.4);
+}
+.duo-peek[data-stage='4'] .dp-meta span,
+.duo-peek[data-stage='5'] .dp-meta span {
+  color: rgb(var(--dp-accent));
+}
+
+/* ── On Hem: a card's place ── */
+.duo-peek[data-dock='card'] {
+  display: block;
+  right: auto;
+  bottom: auto;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.duo-peek[data-dock='card']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to top, rgba(var(--dp-accent), 0.22), transparent 60%),
+    rgb(13, 17, 16);
+  opacity: 0;
+  transition: opacity 360ms ease-out 120ms;
+}
+.duo-peek[data-dock='card'].dp-in::before {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+.duo-peek[data-dock='card'] .dp-bubble {
+  position: absolute;
+  inset: 0;
+  max-width: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(18px + var(--dp-clear, 0px)) 20px 18px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform: translateY(10px);
+  transform-origin: 50% 100%;
+}
+.duo-peek[data-dock='card'] .dp-bubble::after {
+  display: none;
+}
+.duo-peek[data-dock='card'].dp-in .dp-bubble {
+  transform: none;
+}
+.duo-peek[data-dock='card'] .dp-title {
+  font-size: 23px;
+}
+.duo-peek[data-dock='card'] .dp-line {
+  margin-top: 8px;
+  font-size: 19px;
+}
+.duo-peek[data-dock='card'] .dp-actions {
+  margin-top: auto;
+  gap: 8px;
+}
+.duo-peek[data-dock='card'] .dp-act {
+  height: 44px;
+  padding: 0 16px;
+  font-size: 16px;
+}
+.duo-peek[data-dock='card'] .dp-owl {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  width: 108px;
+  height: 108px;
+}
+.duo-peek[data-dock='card'].dp-in .dp-owl {
+  transform: translateY(26%);
+}
+
+/* ── The red edges (stages 4 and 5) ── */
+.dp-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 70% 68% at 50% 50%,
+    transparent 58%,
+    rgba(150, 14, 6, 0.34) 84%,
+    rgba(120, 8, 4, 0.62) 100%
+  );
+  opacity: 0;
+  transition: opacity 700ms ease-out;
+}
+.dp-vignette.dp-in[data-stage='4'] {
+  opacity: 0.55;
+}
+.dp-vignette.dp-in[data-stage='5'] {
+  opacity: 1;
+  animation: dp-throb 2600ms ease-in-out 900ms 3;
+}
+@keyframes dp-throb {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* ── Duo ── */
+.dp-owl {
+  width: 172px;
+  height: 172px;
+  transform: translateY(105%);
+  transition: transform 420ms cubic-bezier(0.4, 0, 1, 1);
+}
+.dp-in .dp-owl {
+  transform: translateY(18%);
+  transition: transform 640ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.dp-owl svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+/* Furious Duo creeps up slowly, then shakes once. */
+.duo-peek[data-stage='5'].dp-in .dp-owl {
+  transition-duration: 1500ms;
+}
+.duo-peek[data-stage='5'].dp-in .dp-owl svg {
+  animation: dp-shake 520ms ease-in-out 1500ms 1 both;
+}
+@keyframes dp-shake {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-6px) rotate(-3deg);
+  }
+  40% {
+    transform: translateX(6px) rotate(3deg);
+  }
+  60% {
+    transform: translateX(-4px) rotate(-2deg);
+  }
+  80% {
+    transform: translateX(3px) rotate(1deg);
+  }
+}
+
+.dp-owl .owl-body {
+  fill: #74c23c;
+}
+.dp-owl .owl-wing {
+  fill: #5ea52e;
+}
+.dp-owl .owl-belly {
+  fill: #dcf1bb;
+}
+.dp-owl .owl-white {
+  fill: #fff;
+}
+.dp-owl .owl-pupil {
+  fill: #1c2919;
+}
+.dp-owl .owl-beak {
+  fill: #f2a33a;
+}
+.dp-owl .owl-lid {
+  fill: #74c23c;
+  transform: translateY(-24px);
+}
+.dp-owl .owl-brow {
+  fill: none;
+  stroke: #2f4d1d;
+  stroke-width: 6;
+  stroke-linecap: round;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.duo-peek[data-stage='2'] .owl-lid {
+  transform: none;
+}
+.duo-peek[data-stage='3'] .owl-lid {
+  transform: translateY(8px);
+}
+.duo-peek[data-stage='4'] .owl-lid {
+  transform: translateY(12px);
+}
+.duo-peek[data-stage='5'] .owl-lid {
+  transform: translateY(15px);
+}
+.duo-peek[data-stage='3'] .owl-brow,
+.duo-peek[data-stage='4'] .owl-brow,
+.duo-peek[data-stage='5'] .owl-brow {
+  opacity: 1;
+}
+/* Sad: the inner ends up. */
+.duo-peek[data-stage='3'] .owl-brow-left {
+  transform: translateY(6px) rotate(-10deg);
+}
+.duo-peek[data-stage='3'] .owl-brow-right {
+  transform: translateY(6px) rotate(10deg);
+}
+/* Angry: the inner ends down. */
+.duo-peek[data-stage='4'] .owl-brow-left {
+  transform: translateY(10px) rotate(14deg);
+}
+.duo-peek[data-stage='4'] .owl-brow-right {
+  transform: translateY(10px) rotate(-14deg);
+}
+.duo-peek[data-stage='5'] .owl-brow {
+  stroke-width: 7;
+}
+.duo-peek[data-stage='5'] .owl-brow-left {
+  transform: translateY(12px) rotate(22deg);
+}
+.duo-peek[data-stage='5'] .owl-brow-right {
+  transform: translateY(12px) rotate(-22deg);
+}
+.duo-peek[data-stage='4'] .owl-pupil {
+  fill: #4a1a12;
+}
+.duo-peek[data-stage='5'] .owl-pupil {
+  fill: #c4170b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-owl,
+  .dp-in .dp-owl {
+    transform: translateY(18%);
+    opacity: 0;
+    transition: opacity 200ms linear;
+  }
+  .dp-in .dp-owl {
+    opacity: 1;
+  }
+  .dp-bubble,
+  .dp-in .dp-bubble {
+    transform: none;
+    transition: opacity 200ms linear;
+  }
+  .duo-peek[data-stage='5'].dp-in .dp-owl svg,
+  .dp-vignette.dp-in[data-stage='5'] {
+    animation: none;
+  }
+  .duo-peek[data-dock='card'] .dp-owl,
+  .duo-peek[data-dock='card'].dp-in .dp-owl {
+    transform: translateY(26%);
+  }
+  .duo-peek[data-dock='card'] .dp-bubble {
+    transform: none;
+  }
+  .duo-peek[data-stage='5'].dp-in .dp-owl {
+    transition-duration: 200ms;
+  }
+}

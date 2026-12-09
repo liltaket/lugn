@@ -23,4 +23,23 @@ describe('Home Assistant sun observations', () => {
     adapter.acceptState(state(null, '2026-01-04T00:00:00Z'));
     expect(seen).toEqual([4, -1]);
   });
+  it('passes on the direction of the sun when Home Assistant gives it', () => {
+    const seen: Array<[number, boolean | undefined]> = [];
+    const adapter = new HomeAssistantSunAdapter((elevation, rising) =>
+      seen.push([elevation, rising]),
+    );
+    const state = (attributes: Record<string, unknown>) => ({
+      entity_id: 'sun.sun',
+      state: 'below_horizon',
+      attributes,
+    });
+    adapter.acceptState(state({ elevation: -9.5, rising: true }));
+    adapter.acceptState(state({ elevation: -9.4, rising: 'yes' }));
+    adapter.acceptState(state({ elevation: -9.3 }));
+    expect(seen).toEqual([
+      [-9.5, true],
+      [-9.4, undefined],
+      [-9.3, undefined],
+    ]);
+  });
 });

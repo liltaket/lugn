@@ -201,7 +201,6 @@ type ParsedPlayerStatus = {
 type TargetRuntime = {
   target: string;
   mapping: z.output<typeof WiimMusicMappingSchema>;
-  lastObservedAt: number | null;
   lastObservedMonotonicAt: number | null;
   lastValues: MusicObservationValues | null;
   lastPlayback: MusicObservationValues['playback'] | null;
@@ -750,7 +749,6 @@ export class WiimMusicAdapter implements MusicAdapter {
       this.targets.set(target, {
         target,
         mapping,
-        lastObservedAt: null,
         lastObservedMonotonicAt: null,
         lastValues: null,
         lastPlayback: null,
@@ -991,7 +989,6 @@ export class WiimMusicAdapter implements MusicAdapter {
         volume: event.volume,
       };
       if (runtime.playbackChangedAt === null) runtime.playbackChangedAt = now;
-      runtime.lastObservedAt = now;
       runtime.lastObservedMonotonicAt = mono;
       runtime.lastValues = next;
       this.emit({
@@ -1036,7 +1033,6 @@ export class WiimMusicAdapter implements MusicAdapter {
         runtime.playbackChangedAt = now;
       }
       runtime.lastPlayback = parsed.playback;
-      runtime.lastObservedAt = now;
       runtime.lastObservedMonotonicAt = mono;
       runtime.consecutiveFailures = 0;
       const wasAvailable = runtime.available;

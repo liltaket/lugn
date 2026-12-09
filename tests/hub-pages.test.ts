@@ -1,11 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/pages.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Listener = (event: FakeEvent) => void;
 
@@ -200,7 +196,7 @@ function setup(count = 3) {
   });
   context['globalThis'] = context;
   Object.assign(context, window);
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/pages.js');
   const api = context['lugnPages'] as {
     go(target: string | number): boolean;
     current(): string;
@@ -927,6 +923,7 @@ describe('Hub page markup', () => {
       'foto',
       'kameror',
       'clock',
+      'vackning',
       'info',
       'installningar',
     ]);

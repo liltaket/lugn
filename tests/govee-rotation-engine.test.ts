@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  SimulatedLightingAdapter,
-  type LightingCommand,
-} from '../src/adapters/simulated-lighting.js';
-import {
+import type {
+  EngineOptions,
   LugnEngine,
-  type EngineOptions,
 } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { SceneSchema, type LightingScene } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import {
+  blockDispatch,
+  disposeGoveeEngines,
+  presence,
+  simulatedGoveeEngine,
+} from './support/govee-engine.js';
 
 const target = 'lighting.govee_strip_2';
 const other = 'lighting.govee_table';
@@ -41,63 +44,25 @@ const scenes: LightingScene[] = [
     lighting: { [target]: { power: false }, [other]: { power: false } },
   },
 ];
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-function fixture(options: EngineOptions = {}, clock = new FakeClock(1000)) {
-  const adapter = Object.assign(new SimulatedLightingAdapter(clock), {
-    goveeCapabilities: {
+afterEach(disposeGoveeEngines);
+const lamp = (engine: LugnEngine, id = target) =>
+  engine.state.lighting.devices[id];
+function fixture(options: EngineOptions = {}, clock?: FakeClock) {
+  return simulatedGoveeEngine(
+    {
       [target]: { effects: ['Aurora', 'Forest'], zones: false },
       [other]: { effects: ['Forest'], zones: false },
     },
-  });
-  const engine = new LugnEngine(clock, {
-    adapter,
-    deviceIds: [target, other],
-    scenes: structuredClone(scenes),
-    ...options,
-  });
-  engines.push(engine);
-  return { engine, adapter, clock };
-}
-async function flush() {
-  for (let i = 0; i < 50; i++) await Promise.resolve();
+    { deviceIds: [target, other], scenes: structuredClone(scenes), ...options },
+    clock,
+  );
 }
 async function tick(clock: FakeClock, duration = 15_000) {
   clock.advanceBy(duration);
-  await flush();
+  await flush(50);
 }
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => (resolve = done));
-  return { promise, resolve };
-}
-function blockNextStep(adapter: SimulatedLightingAdapter) {
-  const blocked = deferred();
-  const entered = deferred();
-  let command: LightingCommand | undefined;
-  const ordinary = adapter.dispatch.bind(adapter);
-  adapter.dispatch = async (next) => {
-    if (next.goveeOnly && !command) {
-      command = next;
-      entered.resolve();
-      await blocked.promise;
-    }
-    await ordinary(next);
-  };
-  return {
-    blocked,
-    entered,
-    get command() {
-      return command;
-    },
-  };
-}
-async function presence(
-  engine: LugnEngine,
-  value: 'occupied' | 'confirmed_empty',
-) {
-  await engine.handlePresence({ type: 'presence.changed', presence: value });
-}
+const blockNextStep = (adapter: ReturnType<typeof fixture>['adapter']) =>
+  blockDispatch(adapter, (command) => !!command.goveeOnly);
 
 it('validates bounded distinct playlists without static color or a simultaneous effect', () => {
   const base = scenes[0]!;
@@ -122,16 +87,18 @@ it('validates bounded distinct playlists without static color or a simultaneous 
 });
 
 describe('engine-owned Govee rotation', () => {
-  function windowFixture(presenceMode: 'always' | 'home' | 'room' = 'always') {
-    return fixture({
-      windowLighting: {
-        target,
-        presenceMode,
-        brightness: 55,
-        maxSunElevation: 6,
-      },
-    });
-  }
+  const windowLighting = (
+    presenceMode: 'always' | 'home' | 'room' = 'always',
+  ) => ({ target, presenceMode, brightness: 55, maxSunElevation: 6 });
+  const windowFixture = (
+    presenceMode?: 'always' | 'home' | 'room',
+    options: EngineOptions = {},
+    clock?: FakeClock,
+  ) =>
+    fixture(
+      { windowLighting: windowLighting(presenceMode), ...options },
+      clock,
+    );
 
   it('keeps the outward-facing effect and its rotation through exit, even when away', async () => {
     const { engine, adapter, clock } = windowFixture();
@@ -140,14 +107,14 @@ describe('engine-owned Govee rotation', () => {
     await engine.activateScene('scene.other', user);
     await engine.activateScene('scene.loop', user);
     expect(adapter.observed.get(other)?.power).toBe(true);
-    const id = engine.state.lighting.devices[target]?.govee?.controlId;
+    const id = lamp(engine)?.govee?.controlId;
     await engine.handleHomePresence('away');
     await presence(engine, 'confirmed_empty');
     expect(adapter.observed.get(target)).toMatchObject({
       power: true,
       brightness: 55,
     });
-    expect(engine.state.lighting.devices[target]?.govee?.controlId).toBe(id);
+    expect(lamp(engine)?.govee?.controlId).toBe(id);
     expect(adapter.observed.get(other)?.power).toBe(false);
     await tick(clock);
     expect(adapter.dispatched.at(-1)).toMatchObject({
@@ -171,9 +138,7 @@ describe('engine-owned Govee rotation', () => {
     await presence(engine, 'confirmed_empty');
     await engine.handleSunElevation(10);
     expect(adapter.observed.get(target)?.power).toBe(false);
-    expect(
-      engine.state.lighting.devices[target]?.govee?.controlId,
-    ).toBeUndefined();
+    expect(lamp(engine)?.govee?.controlId).toBeUndefined();
     const count = adapter.dispatched.length;
     await tick(clock);
     expect(
@@ -181,7 +146,7 @@ describe('engine-owned Govee rotation', () => {
     ).toBe(false);
     await engine.handleSunElevation(-5);
     expect(adapter.observed.get(target)?.power).toBe(true);
-    expect(engine.state.lighting.devices[target]?.govee).toMatchObject({
+    expect(lamp(engine)?.govee).toMatchObject({
       status: 'sent',
       activeEffect: 'Aurora',
     });
@@ -200,7 +165,7 @@ describe('engine-owned Govee rotation', () => {
     expect(b.command?.isCurrent?.()).toBe(false);
     b.blocked.resolve();
     await dawn;
-    await flush();
+    await flush(50);
     expect(adapter.observed.get(target)?.power).toBe(false);
     expect(
       adapter.dispatched.filter((command) => command.goveeOnly),
@@ -229,13 +194,7 @@ describe('engine-owned Govee rotation', () => {
     const first = windowFixture();
     await first.engine.handleSunElevation(-5);
     await first.engine.activateScene('scene.loop', user);
-    const { engine, adapter } = fixture({
-      windowLighting: {
-        target,
-        presenceMode: 'always',
-        brightness: 55,
-        maxSunElevation: 6,
-      },
+    const { engine, adapter } = windowFixture('always', {
       restoredLightingIntent: first.engine.getLightingIntentSnapshot(),
     });
     expect(adapter.dispatched).toHaveLength(0);
@@ -244,18 +203,12 @@ describe('engine-owned Govee rotation', () => {
       power: true,
       brightness: 55,
     });
-    expect(engine.state.lighting.devices[target]?.govee?.status).toBe('sent');
+    expect(lamp(engine)?.govee?.status).toBe('sent');
     expect(adapter.observed.get(other)?.power).not.toBe(true);
   });
 
   it('keeps only the window rotation through room continuity expiry and restart', async () => {
-    const settings = {
-      target,
-      presenceMode: 'always' as const,
-      brightness: 55,
-      maxSunElevation: 6,
-    };
-    const first = fixture({ windowLighting: settings, continuityMs: 1000 });
+    const first = windowFixture('always', { continuityMs: 1000 });
     await first.engine.handleSunElevation(-5);
     await presence(first.engine, 'occupied');
     await first.engine.activateScene('scene.loop', user);
@@ -263,18 +216,13 @@ describe('engine-owned Govee rotation', () => {
     await tick(first.clock, 1001);
     expect(first.engine.state.lighting.currentScene).toBe('scene.loop');
     await tick(first.clock, 13_999);
-    expect(
-      first.engine.state.lighting.devices[target]?.govee?.activeEffect,
-    ).toBe('Forest');
+    expect(lamp(first.engine)?.govee?.activeEffect).toBe('Forest');
     const snapshot = first.engine.getLightingIntentSnapshot();
-    const restarted = fixture({
-      windowLighting: settings,
+    const restarted = windowFixture('always', {
       restoredLightingIntent: snapshot,
     });
     await restarted.engine.handleSunElevation(-5);
-    expect(restarted.engine.state.lighting.devices[target]?.govee?.status).toBe(
-      'sent',
-    );
+    expect(lamp(restarted.engine)?.govee?.status).toBe('sent');
     expect(restarted.adapter.observed.get(other)?.power).not.toBe(true);
   });
 
@@ -283,34 +231,22 @@ describe('engine-owned Govee rotation', () => {
     await first.engine.handleSunElevation(10);
     await first.engine.activateScene('scene.loop', user);
     const snapshot = first.engine.getLightingIntentSnapshot();
-    const restarted = fixture({
-      windowLighting: {
-        target,
-        presenceMode: 'always',
-        brightness: 55,
-        maxSunElevation: 6,
-      },
+    const restarted = windowFixture('always', {
       restoredLightingIntent: snapshot,
     });
     await restarted.engine.handleSunElevation(10);
     expect(restarted.adapter.observed.get(target)?.power).not.toBe(true);
     await restarted.engine.handleSunElevation(-5);
-    expect(
-      restarted.engine.state.lighting.devices[target]?.govee,
-    ).toMatchObject({ status: 'sent', activeEffect: 'Aurora' });
+    expect(lamp(restarted.engine)?.govee).toMatchObject({
+      status: 'sent',
+      activeEffect: 'Aurora',
+    });
   });
 
   it.each(['expired while stopped', 'daylight after expiry'] as const)(
     'restores window animation independently of room continuity: %s',
     async (when) => {
-      const settings = {
-        target,
-        presenceMode: 'always' as const,
-        brightness: 55,
-        maxSunElevation: 6,
-      };
-      const first = fixture({
-        windowLighting: settings,
+      const first = windowFixture('always', {
         continuityMs: 1000,
         defaultSceneId: 'scene.other',
       });
@@ -324,20 +260,18 @@ describe('engine-owned Govee rotation', () => {
         await first.engine.handleSunElevation(10);
         snapshot = first.engine.getLightingIntentSnapshot();
       }
-      const restarted = fixture(
-        {
-          windowLighting: settings,
-          restoredLightingIntent: snapshot,
-          defaultSceneId: 'scene.other',
-        },
+      const restarted = windowFixture(
+        'always',
+        { restoredLightingIntent: snapshot, defaultSceneId: 'scene.other' },
         new FakeClock(10_000),
       );
       await restarted.engine.handleSunElevation(10);
       expect(restarted.adapter.observed.get(target)?.power).not.toBe(true);
       await restarted.engine.handleSunElevation(-5);
-      expect(
-        restarted.engine.state.lighting.devices[target]?.govee,
-      ).toMatchObject({ status: 'sent', activeEffect: 'Aurora' });
+      expect(lamp(restarted.engine)?.govee).toMatchObject({
+        status: 'sent',
+        activeEffect: 'Aurora',
+      });
       expect(restarted.adapter.observed.get(other)?.power).not.toBe(true);
       await presence(restarted.engine, 'occupied');
       expect(restarted.adapter.observed.get(other)?.power).toBe(true);
@@ -366,7 +300,7 @@ describe('engine-owned Govee rotation', () => {
       expect(command.govee).not.toHaveProperty('rotation');
       expect(ids.has(command.govee!.controlId)).toBe(false);
       ids.add(command.govee!.controlId);
-      expect(engine.state.lighting.devices[target]?.govee).toMatchObject({
+      expect(lamp(engine)?.govee).toMatchObject({
         status: 'sent',
         activeEffect: command.govee!.effect,
       });
@@ -391,11 +325,9 @@ describe('engine-owned Govee rotation', () => {
     await b.entered.promise;
     await tick(clock, 90_000);
     expect(adapter.dispatched).toHaveLength(1);
-    expect(engine.state.lighting.devices[target]?.govee?.status).toBe(
-      'pending',
-    );
+    expect(lamp(engine)?.govee?.status).toBe('pending');
     b.blocked.resolve();
-    await flush();
+    await flush(50);
     expect(adapter.dispatched).toHaveLength(2);
     await tick(clock, 14_999);
     expect(adapter.dispatched).toHaveLength(2);
@@ -413,11 +345,11 @@ describe('engine-owned Govee rotation', () => {
       await engine.activateScene(scene, user);
       expect(b.command?.isCurrent?.()).toBe(false);
       b.blocked.resolve();
-      await flush();
+      await flush(50);
       const count = adapter.dispatched.length;
       await tick(clock, 120_000);
       expect(adapter.dispatched).toHaveLength(count);
-      expect(engine.state.lighting.devices[target]?.govee).toBeUndefined();
+      expect(lamp(engine)?.govee).toBeUndefined();
       expect(adapter.observed.get(target)).toMatchObject(
         scene === 'scene.white'
           ? { power: true, colorTemperature: 4000 }
@@ -432,7 +364,7 @@ describe('engine-owned Govee rotation', () => {
       await engine.activateScene('scene.loop', user);
       if (external) adapter.externalChange(target, { power: false });
       else await engine.setLighting(target, { power: false }, { actor: user });
-      await flush();
+      await flush(50);
       const count = adapter.dispatched.length;
       await tick(clock, 120_000);
       expect(adapter.dispatched).toHaveLength(count);
@@ -454,11 +386,9 @@ describe('engine-owned Govee rotation', () => {
     await tick(clock);
     await presence(engine, 'confirmed_empty');
     expect(b.command?.isCurrent?.()).toBe(false);
-    expect(
-      engine.state.lighting.devices[target]?.govee?.controlId,
-    ).toBeUndefined();
+    expect(lamp(engine)?.govee?.controlId).toBeUndefined();
     b.blocked.resolve();
-    await flush();
+    await flush(50);
     const count = adapter.dispatched.length;
     await tick(clock, 30_000);
     expect(adapter.dispatched).toHaveLength(count);
@@ -485,7 +415,7 @@ describe('engine-owned Govee rotation', () => {
           .filter((command) => command.target === target)
           .at(-1),
       ).toMatchObject({ goveeOnly: true, govee: { effect: 'Forest' } });
-      expect(engine.state.lighting.devices[target]?.govee?.status).toBe('sent');
+      expect(lamp(engine)?.govee?.status).toBe('sent');
     },
   );
 
@@ -499,8 +429,8 @@ describe('engine-owned Govee rotation', () => {
     await engine.activateScene('scene.other', user);
     expect(b.command?.isCurrent?.()).toBe(true);
     b.blocked.resolve();
-    await flush();
-    expect(engine.state.lighting.devices[target]?.govee).toMatchObject({
+    await flush(50);
+    expect(lamp(engine)?.govee).toMatchObject({
       controlId: id,
       status: 'sent',
       activeEffect: 'Forest',
@@ -527,7 +457,7 @@ describe('engine-owned Govee rotation', () => {
     );
     await tick(restored.clock, 45_000);
     expect(restored.adapter.dispatched).toEqual([]);
-    expect(restored.engine.state.lighting.devices[target]?.govee).toEqual({
+    expect(lamp(restored.engine)?.govee).toEqual({
       intent: { rotation },
       status: 'pending',
     });
@@ -566,9 +496,7 @@ describe('engine-owned Govee rotation', () => {
         (command) => command.target === target && command.values.power === true,
       ),
     ).toEqual([]);
-    expect(restored.engine.state.lighting.devices[target]?.govee?.status).toBe(
-      'failed',
-    );
+    expect(lamp(restored.engine)?.govee?.status).toBe('failed');
   });
 
   it('stops a failed step without blindly retrying until explicitly reapplied', async () => {
@@ -584,14 +512,12 @@ describe('engine-owned Govee rotation', () => {
       await original(command);
     };
     await tick(clock);
-    expect(engine.state.lighting.devices[target]?.govee?.status).toBe('failed');
+    expect(lamp(engine)?.govee?.status).toBe('failed');
     await tick(clock, 120_000);
     expect(attempts).toBe(1);
     await engine.activateScene('scene.loop', user);
-    expect(engine.state.lighting.devices[target]?.govee?.status).toBe('sent');
-    expect(engine.state.lighting.devices[target]?.govee?.activeEffect).toBe(
-      'Aurora',
-    );
+    expect(lamp(engine)?.govee?.status).toBe('sent');
+    expect(lamp(engine)?.govee?.activeEffect).toBe('Aurora');
   });
 
   it('tracks the in-flight tick so external handoff drains it before granting control', async () => {
@@ -606,7 +532,7 @@ describe('engine-owned Govee rotation', () => {
         handedOff = true;
         return id;
       });
-    await flush();
+    await flush(50);
     expect(b.command?.isCurrent?.()).toBe(false);
     expect(handedOff).toBe(false);
     b.blocked.resolve();

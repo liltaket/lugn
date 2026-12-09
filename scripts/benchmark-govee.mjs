@@ -5,10 +5,18 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
 
 const LIMITS = { samples: 30, timeoutMs: 5000, bodyBytes: 1_000_000 };
 const EFFECT_RESULT_TIMEOUT_MS = 12_000;
 const LAN_DEVICES = new Set(['H612A', 'H612F', 'H6022', 'H60A6']);
+
+/** Error carrying a stable `code`; the stack starts at the caller's throw site. */
+function codedError(code, extra) {
+  const error = Object.assign(new Error(), { code, ...extra });
+  Error.captureStackTrace(error, codedError);
+  return error;
+}
 
 function parseArgs(argv) {
   const args = {
@@ -74,88 +82,42 @@ function percentile(values, fraction) {
   return sorted[Math.max(0, Math.ceil(fraction * sorted.length) - 1)];
 }
 
+function distribution(values) {
+  return {
+    n: values.length,
+    p50: percentile(values, 0.5),
+    p95: percentile(values, 0.95),
+    max: values.length ? Math.max(...values) : null,
+  };
+}
+
 export function summarize(samples) {
-  const durations = samples
-    .filter((sample) => sample.success && Number.isFinite(sample.feedbackMs))
-    .map((sample) => sample.feedbackMs);
   return {
     n: samples.length,
     success: samples.filter((sample) => sample.success).length,
     failed: samples.filter((sample) => !sample.success).length,
-    ackMs: {
-      n: samples.filter((sample) => Number.isFinite(sample.ackMs)).length,
-      p50: percentile(
-        samples.map((sample) => sample.ackMs),
-        0.5,
-      ),
-      p95: percentile(
-        samples.map((sample) => sample.ackMs),
-        0.95,
-      ),
-      max: samples.some((sample) => Number.isFinite(sample.ackMs))
-        ? Math.max(
-            ...samples.map((sample) => sample.ackMs).filter(Number.isFinite),
-          )
-        : null,
-    },
-    feedbackMs: {
-      n: durations.length,
-      p50: percentile(durations, 0.5),
-      p95: percentile(durations, 0.95),
-      max: durations.length ? Math.max(...durations) : null,
-    },
+    ackMs: distribution(
+      samples.map((sample) => sample.ackMs).filter(Number.isFinite),
+    ),
+    feedbackMs: distribution(
+      samples
+        .filter(
+          (sample) => sample.success && Number.isFinite(sample.feedbackMs),
+        )
+        .map((sample) => sample.feedbackMs),
+    ),
   };
 }
 
 function selfCheck() {
-  const parsed = parseArgs([
-    '--phase',
-    'effects',
-    '--release',
-    '/r',
-    '--config',
-    '/c',
-    '--bridge',
-    '/b',
-    '--out',
-    '/o',
-    '--samples',
-    '30',
-    '--execute',
-  ]);
+  const required =
+    '--phase effects --release /r --config /c --bridge /b --out /o';
+  const parsed = parseArgs(`${required} --samples 30 --execute`.split(' '));
   if (!parsed.execute || parsed.samples !== 30) throw new Error('args_check');
-  for (const invalid of [
-    [
-      '--phase',
-      'effects',
-      '--release',
-      '/r',
-      '--config',
-      '/c',
-      '--bridge',
-      '/b',
-      '--out',
-      '/o',
-      '--samples',
-      '31',
-    ],
-    [
-      '--phase',
-      'effects',
-      '--release',
-      '/r',
-      '--config',
-      '/c',
-      '--bridge',
-      '/b',
-      '--out',
-      '/o',
-      '--wat',
-    ],
-  ]) {
+  for (const invalid of [`${required} --samples 31`, `${required} --wat`]) {
     let failed = false;
     try {
-      parseArgs(invalid);
+      parseArgs(invalid.split(' '));
     } catch {
       failed = true;
     }
@@ -324,13 +286,13 @@ async function waitFor(check, { deadlineMs, intervalMs = 100, validate } = {}) {
     if (validate(latest)) return latest;
     await sleep(intervalMs);
   }
-  throw Object.assign(new Error(), { code: 'feedback_timeout', latest });
+  throw codedError('feedback_timeout', { latest });
 }
 
 function mqttMessageConnect(client) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(Object.assign(new Error(), { code: 'mqtt_timeout' })),
+      () => reject(codedError('mqtt_timeout')),
       LIMITS.timeoutMs,
     );
     client.once('connect', () => {
@@ -339,7 +301,7 @@ function mqttMessageConnect(client) {
     });
     client.once('error', () => {
       clearTimeout(timer);
-      reject(Object.assign(new Error(), { code: 'mqtt_error' }));
+      reject(codedError('mqtt_error'));
     });
   });
 }
@@ -348,8 +310,7 @@ function mqttPublish(client, topic, payload) {
   const started = performance.now();
   return new Promise((resolve, reject) => {
     client.publish(topic, payload, { qos: 0, retain: false }, (error) => {
-      if (error)
-        reject(Object.assign(new Error(), { code: 'mqtt_publish_failed' }));
+      if (error) reject(codedError('mqtt_publish_failed'));
       else resolve({ started, ackMs: performance.now() - started });
     });
   });
@@ -361,7 +322,7 @@ function waitEffectMessage(client, topic, effect, notBefore) {
     rejectPending = reject;
     const timer = setTimeout(() => {
       client.off('message', handler);
-      reject(Object.assign(new Error(), { code: 'companion_result_timeout' }));
+      reject(codedError('companion_result_timeout'));
     }, EFFECT_RESULT_TIMEOUT_MS);
     const handler = (messageTopic, bytes, packet) => {
       if (messageTopic !== topic || packet.retain) return;
@@ -393,9 +354,7 @@ function waitEffectMessage(client, topic, effect, notBefore) {
   return {
     promise,
     cancel() {
-      rejectPending?.(
-        Object.assign(new Error(), { code: 'benchmark_cancelled' }),
-      );
+      rejectPending?.(codedError('benchmark_cancelled'));
       rejectPending = undefined;
     },
   };
@@ -408,11 +367,11 @@ async function fetchJson(fetcher, url, options = {}) {
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw Object.assign(new Error(), { code: `http_${response.status}` });
+    throw codedError(`http_${response.status}`);
   }
   const body = await response.text();
   if (Buffer.byteLength(body) > LIMITS.bodyBytes)
-    throw Object.assign(new Error(), { code: 'response_too_large' });
+    throw codedError('response_too_large');
   return body ? JSON.parse(body) : undefined;
 }
 
@@ -459,17 +418,16 @@ async function lugnCall(fetcher, runtime, path, input) {
   });
 }
 
-async function readDeviceState(fetcher, runtime, target) {
+async function readDevice(fetcher, runtime, target) {
   const state = await lugnCall(fetcher, runtime, '/state');
   const device = state?.lighting?.devices?.[target];
   if (!device) throw new Error('target_not_in_lugn_state');
-  return { state, device };
+  return device;
 }
 
 async function acquireLease(fetcher, runtime, target) {
-  const { device } = await readDeviceState(fetcher, runtime, target);
-  if (device.externalControl)
-    throw Object.assign(new Error(), { code: 'target_already_external' });
+  if ((await readDevice(fetcher, runtime, target)).externalControl)
+    throw codedError('target_already_external');
   const result = await lugnCall(
     fetcher,
     runtime,
@@ -477,16 +435,20 @@ async function acquireLease(fetcher, runtime, target) {
     { target, activate: false },
   );
   if (typeof result?.controlId !== 'string')
-    throw Object.assign(new Error(), { code: 'lease_not_confirmed' });
+    throw codedError('lease_not_confirmed');
   return result.controlId;
 }
 
 export async function ownsLease(fetcher, runtime, target, controlId) {
-  const { device } = await readDeviceState(fetcher, runtime, target);
+  const { externalControl } = await readDevice(fetcher, runtime, target);
   return (
-    device.externalControl?.id === controlId &&
-    device.externalControl.canActivate !== false
+    externalControl?.id === controlId && externalControl.canActivate !== false
   );
+}
+
+async function assertOwnsLease(fetcher, runtime, target, controlId) {
+  if (!(await ownsLease(fetcher, runtime, target, controlId)))
+    throw codedError('ownership_changed');
 }
 
 export async function restoreLease(
@@ -497,16 +459,16 @@ export async function restoreLease(
   controlId,
   snapshot,
 ) {
-  const { device } = await readDeviceState(fetcher, runtime, target);
+  const endControl = () =>
+    lugnCall(fetcher, runtime, '/capabilities/lighting.endExternalControl', {
+      target,
+      expectedControlId: controlId,
+    });
+  const device = await readDevice(fetcher, runtime, target);
   if (device.externalControl?.id !== controlId)
     return { restored: false, reason: 'ownership_changed' };
   if (device.externalControl.canActivate === false) {
-    await lugnCall(
-      fetcher,
-      runtime,
-      '/capabilities/lighting.endExternalControl',
-      { target, expectedControlId: controlId },
-    );
+    await endControl();
     return { restored: true, positiveRestorationSkipped: 'confirmed_exit' };
   }
   const values = {};
@@ -519,18 +481,21 @@ export async function restoreLease(
     values.color_temp_kelvin = snapshot.kelvin;
   await haService(fetcher, runtime, entityId, 'turn_on', values);
   if (
-    (await readDeviceState(fetcher, runtime, target)).device.externalControl
-      ?.id === controlId
-  ) {
-    await lugnCall(
-      fetcher,
-      runtime,
-      '/capabilities/lighting.endExternalControl',
-      { target, expectedControlId: controlId },
-    );
-    return { restored: true };
-  }
-  return { restored: true, releasedByExternalOff: true };
+    (await readDevice(fetcher, runtime, target)).externalControl?.id !==
+    controlId
+  )
+    return { restored: true, releasedByExternalOff: true };
+  await endControl();
+  return { restored: true };
+}
+
+/** Waits for the restoration and records its outcome on every sample. */
+async function recordRestoration(output, restoring) {
+  const restoration = await restoring.catch((error) => ({
+    restored: false,
+    reason: safeErrorCode(error),
+  }));
+  for (const sample of output) sample.restoration = restoration;
 }
 
 async function runEffectTarget({
@@ -543,14 +508,12 @@ async function runEffectTarget({
 }) {
   const entityId = runtime.homeAssistant.entities[device.target];
   const selectId = `select.lugn_govee_${device.id}_effect`;
-  const resultTopic =
+  const topicBase =
     device.path === 'platform'
-      ? `lugn/govee/platform/${device.id}/result`
-      : `lugn/govee/${device.id}/result`;
-  const commandTopic =
-    device.path === 'platform'
-      ? `lugn/govee/platform/${device.id}/set`
-      : `lugn/govee/${device.id}/set`;
+      ? `lugn/govee/platform/${device.id}`
+      : `lugn/govee/${device.id}`;
+  const resultTopic = `${topicBase}/result`;
+  const commandTopic = `${topicBase}/set`;
   if (!entityId) throw new Error('target_not_mapped');
   const state = await stateGet(fetcher, runtime, entityId);
   const snapshot = baseline[device.id]
@@ -560,9 +523,7 @@ async function runEffectTarget({
       }
     : entitySnapshot(state);
   if (!canRestoreCeiling(device, baseline[device.id], snapshot))
-    throw Object.assign(new Error(), {
-      code: 'ceiling_zone_baseline_required',
-    });
+    throw codedError('ceiling_zone_baseline_required');
   const selector = await stateGet(fetcher, runtime, selectId);
   const options = selector?.attributes?.options;
   if (!Array.isArray(options)) throw new Error('selector_unavailable');
@@ -572,14 +533,15 @@ async function runEffectTarget({
       option !== 'Lugn' &&
       !option.startsWith('Extern'),
   );
-  const forest =
-    appEffects.find((option) => option === 'Forest') ??
-    appEffects.find((option) => option.startsWith('Forest')) ??
-    appEffects[0];
-  const aurora =
-    appEffects.find((option) => option === 'Aurora') ??
-    appEffects.find((option) => option.startsWith('Aurora')) ??
-    appEffects.find((option) => option !== forest);
+  const named = (name, fallback) =>
+    appEffects.find((option) => option === name) ??
+    appEffects.find((option) => option.startsWith(name)) ??
+    fallback;
+  const forest = named('Forest', appEffects[0]);
+  const aurora = named(
+    'Aurora',
+    appEffects.find((option) => option !== forest),
+  );
   const targetEffects = [forest, aurora];
   if (targetEffects.some((effect) => typeof effect !== 'string'))
     throw new Error('effects_not_available');
@@ -600,8 +562,7 @@ async function runEffectTarget({
         effect,
       );
       try {
-        if (!(await ownsLease(fetcher, runtime, device.target, leaseId)))
-          throw Object.assign(new Error(), { code: 'ownership_changed' });
+        await assertOwnsLease(fetcher, runtime, device.target, leaseId);
         const notBefore = Date.now();
         const resultWait = waitEffectMessage(
           mqtt,
@@ -621,64 +582,60 @@ async function runEffectTarget({
           sample.feedbackKind = 'companion_delivery_diagnostic';
           sample.delivery = delivery.status ?? delivery.last_result;
           if (sample.delivery === 'error')
-            throw Object.assign(new Error(), {
-              code: 'companion_delivery_error',
-            });
-          const latest = await readDeviceState(fetcher, runtime, device.target);
-          const currentId = latest.device.externalControl?.id;
+            throw codedError('companion_delivery_error');
+          const currentId = (await readDevice(fetcher, runtime, device.target))
+            .externalControl?.id;
           if (!currentId || currentId === leaseId)
-            throw Object.assign(new Error(), { code: 'ownership_changed' });
+            throw codedError('ownership_changed');
           // Each legacy selector command starts a new engine generation. Adopt
           // only the live ID after the matching fresh companion result.
           leaseId = currentId;
           if (!['udp_sent', 'cloud_accepted'].includes(sample.delivery))
-            throw Object.assign(new Error(), { code: 'delivery_failed' });
+            throw codedError('delivery_failed');
           sample.success = true;
           sample.sceneConfirmed = false;
         } finally {
           resultWait.cancel();
         }
       } catch (error) {
-        sample.success = false;
         sample.errorCode = safeErrorCode(error);
       }
       output.push(sample);
     }
   } finally {
-    const restoration = await restoreLease(
-      fetcher,
-      runtime,
-      device.target,
-      entityId,
-      leaseId,
-      snapshot,
-    ).catch((error) => ({ restored: false, reason: safeErrorCode(error) }));
-    for (const sample of output) sample.restoration = restoration;
+    await recordRestoration(
+      output,
+      restoreLease(
+        fetcher,
+        runtime,
+        device.target,
+        entityId,
+        leaseId,
+        snapshot,
+      ),
+    );
   }
   return output;
 }
 
 async function bindLanExclusive(interfaceAddress) {
   const socket = createSocket({ type: 'udp4', reuseAddr: false });
-  await new Promise((resolve, reject) => {
-    const onError = (error) => {
-      socket.off('listening', onListen);
-      reject(error);
-    };
-    const onListen = () => {
-      socket.off('error', onError);
-      resolve();
-    };
-    socket.once('error', onError);
-    socket.once('listening', onListen);
-    try {
-      socket.bind({ port: 4002, address: interfaceAddress, exclusive: true });
-    } catch (error) {
-      socket.off('error', onError);
-      reject(error);
-    }
-  });
+  const listening = once(socket, 'listening');
+  socket.bind({ port: 4002, address: interfaceAddress, exclusive: true });
+  await listening;
   return socket;
+}
+
+/** Native LAN command that sets the requested temperature or brightness. */
+function lanCommand(temperature, value) {
+  return {
+    msg: temperature
+      ? {
+          cmd: 'colorwc',
+          data: { color: { r: 255, g: 255, b: 255 }, colorTemInKelvin: value },
+        }
+      : { cmd: 'brightness', data: { value } },
+  };
 }
 
 export async function runStatic({
@@ -719,9 +676,7 @@ export async function runStatic({
       ? snapshotFromLan(beforeLan.status)
       : beforeHA;
   if (!canRestoreCeiling(device, baseline[device.id], snapshot))
-    throw Object.assign(new Error(), {
-      code: 'ceiling_zone_baseline_required',
-    });
+    throw codedError('ceiling_zone_baseline_required');
   const leaseId = await acquireLease(fetcher, runtime, device.target);
   const methods = [
     ...(beforeLan ? ['lan'] : []),
@@ -731,6 +686,8 @@ export async function runStatic({
   ];
   const observe = () =>
     beforeLan ? lan.status(beforeLan.ip) : stateGet(fetcher, runtime, entityId);
+  const observeUntil = (validate) =>
+    waitFor(observe, { deadlineMs: 3500, intervalMs: 120, validate });
   const scalar = (state) =>
     temperature
       ? beforeLan
@@ -743,16 +700,11 @@ export async function runStatic({
     beforeLan ? state.onOff === 1 : state.state === 'on';
   const output = [];
   try {
-    if (!(await ownsLease(fetcher, runtime, device.target, leaseId)))
-      throw Object.assign(new Error(), { code: 'ownership_changed' });
+    await assertOwnsLease(fetcher, runtime, device.target, leaseId);
     await haService(fetcher, runtime, entityId, 'turn_on', {
       brightness: Math.ceil((9 * 255) / 100),
     });
-    await waitFor(observe, {
-      deadlineMs: 3500,
-      intervalMs: 120,
-      validate: powered,
-    });
+    await observeUntil(powered);
     for (const method of methods)
       for (let i = 0; i < samples; i++) {
         const sample = normalizeResult('static', method, device, i + 1, null);
@@ -772,29 +724,14 @@ export async function runStatic({
             ? { kelvin: value }
             : { brightnessPct: value };
           const guardStarted = performance.now();
-          if (!(await ownsLease(fetcher, runtime, device.target, leaseId)))
-            throw Object.assign(new Error(), { code: 'ownership_changed' });
+          await assertOwnsLease(fetcher, runtime, device.target, leaseId);
           sample.guardMs = performance.now() - guardStarted;
           const started = performance.now();
           const haValues = temperature
             ? { color_temp_kelvin: value }
             : { brightness: Math.ceil((value * 255) / 100) };
           if (method === 'lan') {
-            await lan.send(
-              beforeLan.ip,
-              {
-                msg: temperature
-                  ? {
-                      cmd: 'colorwc',
-                      data: {
-                        color: { r: 255, g: 255, b: 255 },
-                        colorTemInKelvin: value,
-                      },
-                    }
-                  : { cmd: 'brightness', data: { value } },
-              },
-              4003,
-            );
+            await lan.send(beforeLan.ip, lanCommand(temperature, value), 4003);
             sample.ackKind = 'udp_socket_send_callback';
           } else if (method === 'ha_rest') {
             await haService(fetcher, runtime, entityId, 'turn_on', haValues);
@@ -809,10 +746,7 @@ export async function runStatic({
               },
               LIMITS.timeoutMs,
             );
-            if (!ack)
-              throw Object.assign(new Error(), {
-                code: 'websocket_disconnected',
-              });
+            if (!ack) throw codedError('websocket_disconnected');
             await ack;
             sample.ackKind = 'ha_websocket_response';
           } else {
@@ -829,9 +763,7 @@ export async function runStatic({
               !capability ||
               !platformClient.valueAllowed(capability.parameters, value)
             )
-              throw Object.assign(new Error(), {
-                code: 'capability_unsupported',
-              });
+              throw codedError('capability_unsupported');
             await platformClient.client.control(
               platformDevice,
               { type: capability.type, instance: capability.instance, value },
@@ -843,10 +775,8 @@ export async function runStatic({
           sample.feedbackKind = beforeLan
             ? `udp_devStatus_matching_${operation}`
             : `ha_state_${operation}_software`;
-          sample.feedback = await waitFor(observe, {
-            deadlineMs: 3500,
-            intervalMs: 120,
-            validate: (feedback) =>
+          sample.feedback = await observeUntil(
+            (feedback) =>
               powered(feedback) &&
               (temperature
                 ? Math.abs(scalar(feedback) - value) <= 50
@@ -854,7 +784,7 @@ export async function runStatic({
                   ? scalar(feedback) === value
                   : Math.round(scalar(feedback)) === value) &&
               scalar(feedback) !== actual,
-          });
+          );
           sample.feedbackMs = performance.now() - started;
           sample.success = true;
         } catch (error) {
@@ -863,15 +793,17 @@ export async function runStatic({
         output.push(sample);
       }
   } finally {
-    const restoration = await restoreLease(
-      fetcher,
-      runtime,
-      device.target,
-      entityId,
-      leaseId,
-      snapshot,
-    ).catch((error) => ({ restored: false, reason: safeErrorCode(error) }));
-    for (const sample of output) sample.restoration = restoration;
+    await recordRestoration(
+      output,
+      restoreLease(
+        fetcher,
+        runtime,
+        device.target,
+        entityId,
+        leaseId,
+        snapshot,
+      ),
+    );
   }
   return output;
 }
@@ -980,7 +912,6 @@ async function main() {
   let lan;
   let ws;
   let wsStarted = false;
-  let socketGuard;
   try {
     const require = createRequire(join(release, 'package.json'));
     const mqttLib = require('mqtt');
@@ -1019,9 +950,8 @@ async function main() {
     }
 
     if (args.phase === 'static') {
-      socketGuard = await bindLanExclusive(bridge.interfaceAddress);
-      socketGuard.close();
-      socketGuard = undefined;
+      // Probe that the LAN transport can own UDP 4002 (companion stopped).
+      (await bindLanExclusive(bridge.interfaceAddress)).close();
       lan = new GoveeLanTransport(bridge);
       await lan.start();
     }
@@ -1042,38 +972,26 @@ async function main() {
       }
     }
 
+    const run = args.phase === 'effects' ? runEffectTarget : runStatic;
     for (const device of devices) {
       try {
-        if (args.phase === 'effects') {
-          output.samples.push(
-            ...(await runEffectTarget({
-              device,
-              runtime,
-              mqtt,
-              fetcher,
-              samples: args.samples,
-              baseline,
-            })),
-          );
-        } else {
-          const platformDevice = platformDevices.get(device.id);
-          output.samples.push(
-            ...(await runStatic({
-              device,
-              runtime,
-              platformDevice,
-              operation: args.operation,
-              platformClient: platformClient
-                ? { client: platformClient, valueAllowed: platformValueAllowed }
-                : undefined,
-              lan,
-              ws,
-              fetcher,
-              samples: args.samples,
-              baseline,
-            })),
-          );
-        }
+        output.samples.push(
+          ...(await run({
+            device,
+            runtime,
+            mqtt,
+            platformDevice: platformDevices.get(device.id),
+            operation: args.operation,
+            platformClient: platformClient
+              ? { client: platformClient, valueAllowed: platformValueAllowed }
+              : undefined,
+            lan,
+            ws,
+            fetcher,
+            samples: args.samples,
+            baseline,
+          })),
+        );
       } catch (error) {
         const sample = normalizeResult(
           args.phase,
@@ -1097,20 +1015,16 @@ async function main() {
     try {
       lan?.stop();
     } catch {}
-    try {
-      socketGuard?.close();
-    } catch {}
     if (mqtt)
       await new Promise((resolve) => {
         mqtt.end(true, {}, resolve);
       });
     if (wsStarted) ws.stop();
     output.completedAt = new Date().toISOString();
-    const groups = new Map();
-    for (const sample of output.samples) {
-      const key = `${sample.phase}/${sample.transport}/${sample.device}`;
-      groups.set(key, [...(groups.get(key) ?? []), sample]);
-    }
+    const groups = Map.groupBy(
+      output.samples,
+      (sample) => `${sample.phase}/${sample.transport}/${sample.device}`,
+    );
     for (const [key, samples] of groups)
       output.summary[key] = summarize(samples);
     output.summary.all = summarize(output.samples);

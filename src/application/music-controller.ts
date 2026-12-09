@@ -1657,10 +1657,8 @@ export class MusicController {
     observation: MusicObservation,
     observedVolume: number,
   ): MusicCommandRecord | undefined {
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const command = this.state.commands[i]!;
-      if (
+    return this.state.commands.findLast(
+      (command) =>
         command.target === observation.target &&
         command.requested.property === 'volume' &&
         command.status === 'pending' &&
@@ -1668,30 +1666,19 @@ export class MusicController {
         this.clock.now() -
           (command.recovery?.lastAttemptAt ?? command.issuedAt) <
           this.timeoutMs &&
-        volumeFeedbackMatches(observedVolume, command)
-      ) {
-        return command;
-      }
-    }
-    return undefined;
+        volumeFeedbackMatches(observedVolume, command),
+    );
   }
   private matchesCurrentCorrelatedVolumeCommand(
     observation: MusicObservation,
     volume: number,
   ): boolean {
     if (observation.commandId === undefined) return false;
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    let command: MusicCommandRecord | undefined;
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const candidate = this.state.commands[i]!;
-      if (
+    const command = this.state.commands.findLast(
+      (candidate) =>
         candidate.target === observation.target &&
-        candidate.requested.property === 'volume'
-      ) {
-        command = candidate;
-        break;
-      }
-    }
+        candidate.requested.property === 'volume',
+    );
     const intent = this.latestHumanVolumeIntent.get(observation.target);
     return (
       command !== undefined &&
@@ -1726,26 +1713,16 @@ export class MusicController {
     observedVolume: number,
   ): MusicCommandRecord | undefined {
     const intent = this.latestHumanVolumeIntent.get(observation.target);
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    let latestVolume: MusicCommandRecord | undefined;
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const candidate = this.state.commands[i]!;
-      if (
+    const latestVolume = this.state.commands.findLast(
+      (candidate) =>
         candidate.target === observation.target &&
-        candidate.requested.property === 'volume'
-      ) {
-        latestVolume = candidate;
-        break;
-      }
-    }
+        candidate.requested.property === 'volume',
+    );
     // Correlated feedback remains feedback, regardless of delay or command
     // status. HA REST has no correlation: retain one bounded attribution for
     // an older accepted/in-flight automatic command after newer human intent.
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    let command: MusicCommandRecord | undefined;
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const candidate = this.state.commands[i]!;
-      if (
+    const command = this.state.commands.findLast(
+      (candidate) =>
         candidate.target === observation.target &&
         candidate.requested.property === 'volume' &&
         (candidate.acceptedAt !== undefined ||
@@ -1763,12 +1740,8 @@ export class MusicController {
             this.clock.now() -
               (candidate.recovery?.lastAttemptAt ?? candidate.issuedAt) <
               LATE_VOLUME_ATTRIBUTION_MS &&
-            !this.attributedOlderAutomaticVolumeCommands.has(candidate.id))
-      ) {
-        command = candidate;
-        break;
-      }
-    }
+            !this.attributedOlderAutomaticVolumeCommands.has(candidate.id)),
+    );
     if (!command) return undefined;
     if (observation.commandId === undefined)
       this.attributedOlderAutomaticVolumeCommands.add(command.id);
@@ -1778,11 +1751,8 @@ export class MusicController {
     observation: MusicObservation,
     observedVolume: number,
   ): MusicCommandRecord | undefined {
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    let superseded: MusicCommandRecord | undefined;
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const command = this.state.commands[i]!;
-      if (
+    const superseded = this.state.commands.findLast(
+      (command) =>
         command.target === observation.target &&
         command.requested.property === 'volume' &&
         command.status === 'superseded' &&
@@ -1795,12 +1765,8 @@ export class MusicController {
           observation.commandId === command.id) &&
         !this.attributedSupersededVolumeCommands.has(command.id) &&
         !this.attributedOlderAutomaticVolumeCommands.has(command.id) &&
-        volumeFeedbackMatches(observedVolume, command)
-      ) {
-        superseded = command;
-        break;
-      }
-    }
+        volumeFeedbackMatches(observedVolume, command),
+    );
     if (!superseded) return undefined;
     // HA may report an accepted older step after it has been superseded. Consume
     // that attribution once, without confirming or discarding the newer target.
@@ -1837,11 +1803,8 @@ export class MusicController {
       !Number.isFinite(playbackChangedAt)
     )
       return false;
-    // PERFORMANCE: Replaced [...arr].reverse().find() with a backward for loop to avoid intermediate array allocations and reduce GC overhead.
-    let pause: MusicCommandRecord | undefined;
-    for (let i = this.state.commands.length - 1; i >= 0; i--) {
-      const command = this.state.commands[i]!;
-      if (
+    const pause = this.state.commands.findLast(
+      (command) =>
         command.target === observation.target &&
         command.requested.property === 'playback' &&
         command.requested.value === 'paused' &&
@@ -1851,12 +1814,8 @@ export class MusicController {
         playbackChangedAt >= command.issuedAt &&
         this.clock.now() -
           (command.recovery?.lastAttemptAt ?? command.issuedAt) <
-          LATE_PAUSE_ATTRIBUTION_MS
-      ) {
-        pause = command;
-        break;
-      }
-    }
+          LATE_PAUSE_ATTRIBUTION_MS,
+    );
     if (!pause) return false;
     const newerIntent = this.state.commands
       .slice(this.state.commands.indexOf(pause) + 1)

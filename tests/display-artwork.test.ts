@@ -1,33 +1,23 @@
-import { createServer } from 'node:net';
 import { request } from 'node:http';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnDisplayServer } from '../src/runtime/display-server.js';
 import { HomeAssistantArtworkService } from '../src/runtime/artwork-service.js';
 import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { ArtworkMap } from '../src/core/artwork.js';
 import { ComputerNowPlayingSelector } from '../src/application/computer-now-playing.js';
 import { unknownComputerReadings } from '../src/core/computer.js';
+import {
+  bedToken as hubToken,
+  cleanups,
+  startDisplayServer,
+} from './support/hub-server.js';
 
-const hubToken = 'a'.repeat(32);
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBZkAAAAASUVORK5CYII=',
   'base64',
 );
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
 async function setup(computerArtwork = false) {
-  const finder = createServer();
-  await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
-  const address = finder.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Missing test port');
-  const port = address.port;
-  await new Promise<void>((resolve) => finder.close(() => resolve()));
   const clock = new FakeClock();
   const adapter = new HomeAssistantMusicAdapter(
     {
@@ -64,18 +54,6 @@ async function setup(computerArtwork = false) {
     upstream,
     clock,
   );
-  const server = new LugnDisplayServer({
-    host: '127.0.0.1',
-    port,
-    hubs: [{ id: 'bed', role: 'bed', token: hubToken, castHost: '127.0.0.1' }],
-    capabilities: new CapabilityRegistry(engine),
-    scenes: [...engine.scenes.values()],
-    stateProvider: () => engine.state,
-    stateStream: engine.stream,
-    artworkProvider: artwork,
-    computerAudioMappings: routes,
-    computerNowPlayingSelector: selector,
-  });
   const observe = (title: string) =>
     adapter.acceptState({
       entity_id: 'media_player.room',
@@ -89,12 +67,13 @@ async function setup(computerArtwork = false) {
       },
     });
   observe('A');
-  await server.start();
-  cleanups.push(async () => {
-    artwork.dispose();
-    await server.stop();
-    engine.dispose();
+  const { server, origin, base } = await startDisplayServer(engine, {
+    stateStream: engine.stream,
+    artworkProvider: artwork,
+    computerAudioMappings: routes,
+    computerNowPlayingSelector: selector,
   });
+  cleanups.push(() => artwork.dispose());
   return {
     engine,
     artwork,
@@ -105,8 +84,8 @@ async function setup(computerArtwork = false) {
       resolveImage(
         new Response(png, { headers: { 'content-type': 'image/png' } }),
       ),
-    origin: `http://127.0.0.1:${port}`,
-    base: `http://127.0.0.1:${port}/k/${hubToken}/display-api`,
+    origin,
+    base,
   };
 }
 async function stream(base: string) {

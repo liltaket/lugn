@@ -25,6 +25,15 @@ Current configuration covers:
   settings in the control panel (see [Computer integration](COMPUTER.md)),
   and the defaults for fast WiiM Optical switching (`opticalSwitch`, on by
   default), also tunable in the panel;
+- lights Lugn drives directly on their own firmware: `lamp15` (the monitor
+  light bar, with its Home Assistant entities as fallback) and `lb100` (the
+  Cleverio strip, not a Home Assistant entity); see
+  [Lighting](LIGHTING.md#cleverio-lb100-strip-on-native-firmware);
+- optional `musicReactive`: the port that receives the beat grid and events
+  from the computer, which mode the rear and the LB100 follow the music
+  with (per lamp, scene and Dynamisk situation), the speaker delay and each
+  lamp's tuning; see
+  [Lighting](LIGHTING.md#music-reactive-light);
 - prelight targets and duration;
 - scenes and optional Bed/Desk Hub roles, Cast receiver addresses and tokens;
 - optional `display.rules`: what each Hub shows depending on home/away, the
@@ -37,6 +46,8 @@ Current configuration covers:
   anywhere on the Hubs.
 - optional `display.greetings`: birthdays and days of your own for the greeting
   page's skins (see [Hub rules](HUB-RULES.md#scenes-and-greeting-days)).
+- optional `duolingo`: the Duolingo reminder, Duo on the Hubs and a short red
+  lamp while today's lesson is not done (see [Duolingo reminder](DUOLINGO.md)).
 
 The example uses `device_tracker.lustigkurre` for home presence. Change it to
 the correct entity for another installation. Explicit `away` gates automatic
@@ -156,7 +167,9 @@ with a tiny blurred backdrop, in `cacheDir` (default: `photo-frame` next to the
 state file). Videos are skipped. The Hubs only ever fetch these local copies;
 the album link and Apple's addresses never reach a browser. Places come from
 `data/places.tsv` (GeoNames, CC BY 4.0), matched offline: no coordinates leave
-the machine. Apple documents none of this; if it stops working, the cache keeps
+the machine. The list is read once the first album listing has arrived, not
+at startup, a slice at a time so the room is served meanwhile; if it cannot be
+read, that is logged once and pictures have no place names. Apple documents none of this; if it stops working, the cache keeps
 showing what it has and `photo frame refresh failed` is logged.
 
 ### Photo analysis

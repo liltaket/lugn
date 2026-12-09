@@ -2,6 +2,13 @@ import type { CameraDashboardService } from '../application/camera-dashboard.js'
 import { CameraError, type CameraDashboardSnapshot } from '../core/cameras.js';
 import type { CameraMediaProvider } from './camera-media.js';
 import type { PhotoLibrary } from './photo-library.js';
+import {
+  HttpRequestError,
+  isJsonRequest,
+  readJsonRequestBody,
+  safeIssues,
+  sendJson,
+} from './http-json.js';
 import { PeopleError } from './photo-intel/people.js';
 import { IntelError } from './photo-intel/intel-store.js';
 import type {
@@ -34,7 +41,8 @@ import {
 } from 'node:http';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { createGunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { createGunzip, gzip } from 'node:zlib';
 import { z, ZodError } from 'zod';
 import {
   SemanticLightingIdSchema,
@@ -67,7 +75,10 @@ import {
   clerkFrontendApiOrigin,
   verifyClerkSessionToken,
 } from './clerk-auth.js';
+import { acceptsGzip } from './display-server.js';
+import { displayPayloadKey, panelState } from './display-state.js';
 
+const gzipAsset = promisify(gzip);
 const MAX_REQUEST_BYTES = 64 * 1024;
 /** The photo brain's bundle, measured after inflating. */
 const MAX_BRAIN_BUNDLE_BYTES = 64 * 1024 * 1024;
@@ -129,6 +140,11 @@ export class LugnHttpServer {
     { csrfToken: string; expiresAt: number; clerkSessionId?: string }
   >();
   private readonly uiEventStreams = new Map<ServerResponse, string>();
+  /** Per panel file: the bytes last served, their ETag and, once asked for, gzip. */
+  private readonly uiAssetVersions = new Map<
+    string,
+    { source: Buffer; etag: string; packed?: Buffer }
+  >();
 
   constructor(private readonly options: LugnHttpServerOptions) {
     if (!isLoopbackBindHost(options.host))
@@ -187,7 +203,7 @@ export class LugnHttpServer {
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/ui/')) {
-        if (this.serveUiAsset(url.pathname, response)) return;
+        if (await this.serveUiAsset(url.pathname, request, response)) return;
       }
       if (url.pathname.startsWith('/ui/api/')) {
         if (await this.handleUiApi(request, response, url.pathname)) return;
@@ -463,24 +479,7 @@ export class LugnHttpServer {
       sendJson(response, 405, { error: 'method_not_allowed' });
       return true;
     }
-    if (!this.isSameOrigin(request)) {
-      sendJson(response, 403, { error: 'same_origin_required' });
-      return true;
-    }
-    const csrf = request.headers['x-lugn-csrf'];
-    if (
-      typeof csrf !== 'string' ||
-      !this.constantTimeEqual(csrf, session.csrfToken)
-    ) {
-      sendJson(response, 403, { error: 'csrf_failed' });
-      return true;
-    }
-    if (!isJsonRequest(request)) {
-      sendJson(response, 415, {
-        error: 'content_type_must_be_application_json',
-      });
-      return true;
-    }
+    if (this.rejectUiWrite(request, response, session)) return true;
     const body = await readJsonBody(request);
     if (this.getUiSession(request)?.csrfToken !== session.csrfToken) {
       sendJson(response, 401, { error: 'unauthorized' });
@@ -574,7 +573,11 @@ export class LugnHttpServer {
     return true;
   }
 
-  private serveUiAsset(pathname: string, response: ServerResponse): boolean {
+  private async serveUiAsset(
+    pathname: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> {
     const assets: Record<string, { name: string; contentType: string }> = {
       '/ui/': { name: 'index.html', contentType: 'text/html; charset=utf-8' },
       '/ui/index.html': {
@@ -601,12 +604,24 @@ export class LugnHttpServer {
         name: 'photo-review-logic.js',
         contentType: 'text/javascript; charset=utf-8',
       },
+      '/ui/panel-kit.js': {
+        name: 'panel-kit.js',
+        contentType: 'text/javascript; charset=utf-8',
+      },
       '/ui/display-power.js': {
         name: 'display-power.js',
         contentType: 'text/javascript; charset=utf-8',
       },
       '/ui/optical-switch.js': {
         name: 'optical-switch.js',
+        contentType: 'text/javascript; charset=utf-8',
+      },
+      '/ui/duolingo.js': {
+        name: 'duolingo.js',
+        contentType: 'text/javascript; charset=utf-8',
+      },
+      '/ui/device-info.js': {
+        name: 'device-info.js',
         contentType: 'text/javascript; charset=utf-8',
       },
       '/ui/styles.css': {
@@ -672,14 +687,42 @@ export class LugnHttpServer {
           Buffer.from(lightingFeedbackBrowserScript),
           content,
         ]);
-      response.writeHead(200, {
-        'content-type': asset.contentType,
+      // Files are still read on every request, so an edit is served at once;
+      // hashing and compressing happen once per version of a file.
+      let version = this.uiAssetVersions.get(asset.name);
+      if (!version?.source.equals(content)) {
+        version = {
+          source: content,
+          etag: `W/"${createHash('sha256').update(content).digest('base64url').slice(0, 27)}"`,
+        };
+        this.uiAssetVersions.set(asset.name, version);
+      }
+      const headers = {
         'cache-control': 'no-cache',
+        etag: version.etag,
+        vary: 'accept-encoding',
         'content-security-policy': this.uiContentSecurityPolicy(),
         'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
+      };
+      // `no-cache` lets the browser keep a file but ask each time; an
+      // unchanged one is answered without a body.
+      if (etagMatches(request.headers['if-none-match'], version.etag)) {
+        response.writeHead(304, headers);
+        response.end();
+        return true;
+      }
+      const compressed =
+        compressibleUiAsset(asset.contentType) && acceptsGzip(request);
+      if (compressed) version.packed ??= await gzipAsset(version.source);
+      const body = compressed && version.packed ? version.packed : content;
+      response.writeHead(200, {
+        ...headers,
+        'content-type': asset.contentType,
+        'content-length': body.byteLength,
+        ...(compressed ? { 'content-encoding': 'gzip' } : {}),
       });
-      response.end(content);
+      response.end(body);
     } catch {
       sendJson(response, 503, { error: 'ui_unavailable' });
     }
@@ -896,24 +939,7 @@ export class LugnHttpServer {
       (request.method === 'POST' && pathname === '/ui/api/cameras/action') ||
       (request.method === 'PUT' && pathname === '/ui/api/cameras/settings')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const service = this.options.cameraService;
       if (!service || !this.options.cameraMedia)
         throw new CameraError(503, 'cameras_unavailable');
@@ -989,24 +1015,7 @@ export class LugnHttpServer {
       (route) => pathname === `/ui/api/${route}`,
     );
     if (request.method === 'POST' && experienceRoute) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       if (!this.options.experience) {
         sendJson(response, 503, { error: 'experience_unavailable' });
         return true;
@@ -1072,24 +1081,7 @@ export class LugnHttpServer {
       (pathname === '/ui/api/music-settings' ||
         pathname === '/ui/api/music-settings/preview')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const preview = pathname.endsWith('/preview');
       const schema = preview
         ? z
@@ -1171,24 +1163,7 @@ export class LugnHttpServer {
       sceneMatch &&
       (request.method === 'POST' || request.method === 'DELETE')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrfHeader = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrfHeader !== 'string' ||
-        !this.constantTimeEqual(csrfHeader, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const store = this.options.scenePresetStore;
       if (!store) {
         sendJson(response, 503, { error: 'scene_presets_unavailable' });
@@ -1335,7 +1310,11 @@ export class LugnHttpServer {
       'x-content-type-options': 'nosniff',
     });
     this.uiEventStreams.set(response, sessionId);
-    const send = (): void => {
+    // A publish that changes nothing the panel reads (only counters and
+    // clocks) is not sent. The heartbeat then carries just those counters, as
+    // a named event, so the panel can tell the stream is alive.
+    let lastKey: string | undefined;
+    const send = (heartbeat = false): void => {
       if (
         Date.now() >= expiresAt ||
         !this.uiSessions.has(sessionId) ||
@@ -1345,7 +1324,25 @@ export class LugnHttpServer {
         return;
       }
       if (response.writableNeedDrain) return;
-      response.write(`data: ${JSON.stringify(this.uiOverview())}\n\n`);
+      const overview = this.uiOverview();
+      const json = JSON.stringify(overview);
+      const key = displayPayloadKey(json);
+      if (key === lastKey) {
+        if (!heartbeat) return;
+        const beat = JSON.stringify({
+          instanceId: overview.instanceId,
+          deliveryRevision: overview.deliveryRevision,
+          generatedAt: overview.generatedAt,
+          state: {
+            revision: overview.state.revision,
+            updatedAt: overview.state.updatedAt,
+          },
+        });
+        response.write(`event: heartbeat\ndata: ${beat}\n\n`);
+        return;
+      }
+      lastKey = key;
+      response.write(`data: ${json}\n\n`);
     };
     send();
     let pendingUpdate: NodeJS.Immediate | undefined;
@@ -1362,7 +1359,7 @@ export class LugnHttpServer {
     const unsubscribeArtwork =
       this.options.artworkProvider?.subscribe?.(scheduleSend);
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
-    const heartbeat = setInterval(send, 15_000);
+    const heartbeat = setInterval(() => send(true), 15_000);
     const cleanup = (): void => {
       clearInterval(heartbeat);
       if (pendingUpdate) clearImmediate(pendingUpdate);
@@ -1431,7 +1428,7 @@ export class LugnHttpServer {
     deliveryRevision: number;
     generatedAt: number;
     musicObservationTrust: Record<string, boolean>;
-    state: LugnEngine['state'];
+    state: ReturnType<typeof panelState>;
     scenes: Array<
       LightingScene & {
         canEdit: boolean;
@@ -1475,7 +1472,8 @@ export class LugnHttpServer {
       generatedAt: Date.now(),
       musicObservationTrust:
         this.options.musicObservationTrustProvider?.() ?? {},
-      state: structuredClone(this.options.engine.state),
+      // Serialized at once by every caller, so it is not copied.
+      state: panelState(this.options.engine.state),
       goveeCapabilities: this.options.engine.goveeCapabilities,
       presetsEnabled: this.options.scenePresetStore !== undefined,
       musicSettings: this.options.engine.getMusicVolumeSettings(),
@@ -1540,6 +1538,33 @@ export class LugnHttpServer {
     for (const [sessionId, session] of this.uiSessions) {
       if (session.expiresAt <= now) this.uiSessions.delete(sessionId);
     }
+  }
+
+  /** Answers a cross-origin, CSRF-less or non-JSON UI write; true when it did. */
+  private rejectUiWrite(
+    request: IncomingMessage,
+    response: ServerResponse,
+    session: { csrfToken: string },
+  ): boolean {
+    if (!this.isSameOrigin(request)) {
+      sendJson(response, 403, { error: 'same_origin_required' });
+      return true;
+    }
+    const csrf = request.headers['x-lugn-csrf'];
+    if (
+      typeof csrf !== 'string' ||
+      !this.constantTimeEqual(csrf, session.csrfToken)
+    ) {
+      sendJson(response, 403, { error: 'csrf_failed' });
+      return true;
+    }
+    if (!isJsonRequest(request)) {
+      sendJson(response, 415, {
+        error: 'content_type_must_be_application_json',
+      });
+      return true;
+    }
+    return false;
   }
 
   private isSameOrigin(request: IncomingMessage): boolean {
@@ -1755,39 +1780,8 @@ export class LugnHttpServer {
   }
 }
 
-class HttpRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
-
-function isJsonRequest(request: IncomingMessage): boolean {
-  const contentType = request.headers['content-type'];
-  return (
-    typeof contentType === 'string' &&
-    contentType.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
-  );
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let byteLength = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    byteLength += buffer.byteLength;
-    if (byteLength > MAX_REQUEST_BYTES)
-      throw new HttpRequestError(413, 'request_too_large');
-    chunks.push(buffer);
-  }
-  if (byteLength === 0) throw new HttpRequestError(400, 'empty_request_body');
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-  } catch {
-    throw new HttpRequestError(400, 'invalid_json');
-  }
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return readJsonRequestBody(request, MAX_REQUEST_BYTES);
 }
 
 /**
@@ -1837,30 +1831,21 @@ async function readBrainBundle(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function safeIssues(error: ZodError): Array<{
-  path: string;
-  message: string;
-}> {
-  return error.issues.map((issue) => ({
-    path: issue.path.map(String).join('.'),
-    message: issue.message,
-  }));
+/** Text compresses to about a quarter; fonts and images are compressed already. */
+function compressibleUiAsset(contentType: string): boolean {
+  return (
+    contentType.startsWith('text/') ||
+    contentType.startsWith('application/manifest+json')
+  );
 }
 
-function sendJson(
-  response: ServerResponse,
-  statusCode: number,
-  value: unknown,
-): void {
-  if (response.destroyed || response.headersSent) return;
-  const body = JSON.stringify(value);
-  response.writeHead(statusCode, {
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-    'content-type': 'application/json; charset=utf-8',
-    'x-content-type-options': 'nosniff',
-  });
-  response.end(body);
+/** If-None-Match compares weakly: `W/` is ignored and `*` matches any version. */
+function etagMatches(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  const bare = (tag: string) => tag.trim().replace(/^W\//, '');
+  return header
+    .split(',')
+    .some((tag) => tag.trim() === '*' || bare(tag) === bare(etag));
 }
 
 function isLoopbackBindHost(host: string): boolean {

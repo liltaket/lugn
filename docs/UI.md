@@ -1,5 +1,25 @@
 # UI, Nest Hubs and DashCast
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Live Hub state](#live-hub-state) — SSE stream, snapshot contents, connection limits for Hub displays
+- [Operational control panel](#operational-control-panel) — the web panel (`web/`): what it shows, operator actions, Clerk sign-in and sessions
+- [Current Hub dashboard](#current-hub-dashboard) — Hem layout: clock, climate, lighting tiles, music controls
+- [Hub responsiveness rules](#hub-responsiveness-rules) — rendering rules that keep clicks and the pointer bridge fast on the Hub
+- [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Väckning, Info
+- [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
+- [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
+- [Duo peeking in](#duo-peeking-in) — the Duolingo reminder on Hem's cards and over other pages
+- [The dial on the Hub](#the-dial-on-the-hub) — what the bar's wireless dial does, shown on every Hub
+- [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
+- [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
+- [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
+- [Hub roles and access](#hub-roles-and-access) — `bed`/`desk` roles, per-Hub secret path, listener separation
+- [DashCast lifecycle](#dashcast-lifecycle) — how Lugn launches, monitors and relaunches the Cast receiver
+- [Configuration sections](#configuration-sections) — web panel sections and the music automation settings editor
+
 ## Live Hub state
 
 Hub displays subscribe to the existing runtime state stream through their private
@@ -10,15 +30,34 @@ than replaying obsolete commands. The same Host, path credential and Origin
 checks protect the stream; connections are limited to two per configured Hub.
 
 A snapshot carries what the pages draw. It leaves out the diagnostic and timing
-logs, automation holds, finished lighting commands and inline desktop covers
-(covers come from the artwork route). Of each lamp it keeps what it reports,
-what it is asked to show and its availability and presets, not the scene baseline
-or who set each property. Of the music commands it keeps those pending, the
-latest request to each player and any read-back newer than the player's last
-observation, and of each player's decisions the latest eight. A page that needs
-more must widen `src/runtime/display-state.ts`. Page files are sent
-gzip-compressed to a client that accepts it, still read from disk on every
-request and never cached.
+logs, automation holds and inline desktop covers (covers come from the artwork
+route). Of the lighting commands it keeps only whether the current scene still
+waits for a lamp: one pending entry with the scene revision, or none. Of each
+lamp it keeps what it reports, what it is asked to show and its availability
+and presets, not the scene baseline or who set each property. Of each computer
+it keeps its availability, freshness and session, whether it is locked or idle,
+the application in focus and its media without covers or playback positions,
+not the agent's clocks, sequence numbers, browser or window lists. Of the music
+commands it keeps those pending, the latest request to each player and any
+read-back newer than the player's last observation, and of each player's
+decisions the latest eight. A player's `observedAt` is only compared with those
+read-back times, so it is capped at the newest shown read-back time (0 with
+none): a player re-observing the same values sends no new snapshot. A page that
+needs more must widen `src/runtime/display-state.ts`. Page files are sent
+gzip-compressed to a client that accepts it and are still read from disk on
+every request. They carry a content hash as `ETag` with `Cache-Control:
+no-cache`, so a reload asks for every file again but an unchanged file comes
+back as `304 Not Modified` instead of in full; the check comes before any
+compression. This replaces `no-store` on purpose: the files may now sit in the
+Hub's disk cache, but they are revalidated on every load, so an update on disk
+is picked up on the next reload as before.
+
+To a client that accepts gzip the state stream and the state reply are sent
+compressed too; others get them as plain text. The state stream keeps one
+fast (`level: 1`) deflate context for the whole connection and flushes after
+every message and heartbeat, so each one decodes as it arrives and a snapshot
+that differs little from the one before costs a few hundred bytes instead of
+the whole snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
@@ -38,6 +77,21 @@ used. Shorter interruptions keep the last picture. Once the stream is back the
 Hub reports the interruption (cause, length, whether the notice showed) as a
 `link` report, which Lugn writes to its log.
 
+Wireless dial events (`event: dial`) are carried on a dedicated, uncompressed
+SSE stream (`/k/<token>/display-api/dial-events`, same auth, Host/Origin checks
+and two-per-Hub limit, with `TCP_NODELAY` and a 25 s keepalive comment) so each
+small view writes straight to the socket without waiting on zlib, the libuv
+threadpool or compressed snapshots. While the dial is turning, the main state
+stream coalesces intermediate lamp-feedback snapshots until the knob has been
+still for 250 ms (or at most 500 ms during a continuous spin), leaving the Hub's
+CPU free to paint the overlay. A Hub that only holds `/display-api/events` open
+(before reload or while `/dial-events` reconnects) still receives `event: dial`
+on the main stream as a fallback; each view carries a server instance tag (`sid`)
+and monotonic sequence (`seq`) so the overlay drops duplicates and out-of-order
+views without blocking after a restart. A blocked stream keeps only the newest
+view and sends it once drained. Hubs that poll do not get them. See
+[The dial on the Hub](#the-dial-on-the-hub).
+
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
 Reported music volume is labelled `Nu`, or `Senast` when the player or Lugn is
 unavailable. Requested volume is a separate fact in Details. Command acceptance triggers a
@@ -50,7 +104,13 @@ integration health, configured scenes, and every mapped light's availability,
 desired values, reported values, and ownership. Operators can select or reapply
 a scene, toggle a mapped light, and adjust its brightness when the adapter
 reports that property. Command acceptance remains separate from device
-feedback.
+feedback. As for Hub scene taps, a panel scene request (select or reapply) is
+answered once the scene is committed and every lamp's command has been sent,
+not when the slowest lamp acknowledges; lamp failures show on the lamp as
+before. After an action the panel reads the overview at once only when its
+live stream is not open; otherwise the stream brings the change, and the panel
+reads the overview once if no snapshot has arrived since the request two
+seconds after the response.
 
 The panel supports optional Clerk sign-in. Lugn verifies the signed Clerk
 session token, applies the configured server-side user policy, and creates a
@@ -66,6 +126,22 @@ the panel.
 This panel is for observing and tuning configured lights. Editing Home
 Assistant mappings and broader room systems remain future UI work.
 
+The panel reads one overview (`GET /ui/api/overview`) and then follows the
+live stream (`GET /ui/api/events`). Both carry room state without what the
+panel never reads: the diagnostics and fast-path timing logs, the lighting
+command ledger (`state.commands`), the room session and inline desktop covers
+(covers come from the artwork route). The bearer-token `GET /state` and
+`room.getState` keep the whole state. The stream sends a snapshot only when
+something besides counters and clocks (`deliveryRevision`, `generatedAt`,
+`revision`, `updatedAt`, `evaluatedAt`) changed; otherwise its 15-second
+heartbeat is a named `heartbeat` event carrying just `instanceId`,
+`deliveryRevision`, `generatedAt` and `state.revision`/`state.updatedAt`, which
+the panel applies to its last snapshot and redraws, so texts that count time
+keep moving. While the stream is open and has delivered a snapshot or
+heartbeat within 20 seconds, the panel does not read the overview on its
+15-second timer; a closed or reconnecting stream, or one that has stalled
+while open, falls back to that read on the next tick.
+
 The web panel also manages lighting presets. Each preset has a separate edit
 button; the inline editor provides a name, inclusion checkbox and 0–100% slider
 with an exact numeric input for each configured lamp. Zero means off. Excluded
@@ -80,7 +156,15 @@ confirmation. Deleting an active preset retains the current lamp intent.
 Preset definitions and deleted built-in presets are persisted separately in
 `<statePath>.scenes.json`, loaded after the generated room presets, before
 restoring lighting intent. Writes are atomic and must succeed before changes
-are published. Edits require a web session, same-origin request and CSRF token;
+are published. A saved preset that names a light no longer in the configuration
+(renamed or removed) loads without that light, with one warning per preset
+naming the preset and the light; a preset left with no configured light is not
+offered. The file itself is not rewritten for this, and saving other presets
+keeps those entries, so a light that is configured again is back in its
+presets. Editing or deleting such a preset stores only what the editor shows.
+A file that is unreadable or invalid in any other way, including an invalid
+entry for a light that is not configured, is still ignored as a whole, and preset saving stays off until it is fixed, so it is never replaced
+by the fallback presets. Edits require a web session, same-origin request and CSRF token;
 stale edits are rejected instead of overwriting newer changes. **Helt släckt**
 remains a protected system action; the configured automation default can be
 edited but cannot be deleted. Nest Hubs keep their activation controls and
@@ -99,6 +183,14 @@ switch, how long sound must last, silence that ends it, sensitivity, WiiM
 address, sound output). Saves use the same session, same-origin and CSRF checks
 and generation conflict detection. See
 [Computer integration](COMPUTER.md#fast-wiim-optical-switching).
+
+The panel's own files under `/ui/` are sent gzip-compressed when the browser
+accepts it (text only; fonts and images as they are), compressed once per
+version of a file. Each carries a weak `ETag` with `cache-control: no-cache`,
+so the browser keeps the file and asks each time; an unchanged file is a
+bodyless 304. Files are still read on every request, so an edit is served at
+once. The service worker does not change: it still fetches from the network
+and only falls back to its offline copies.
 
 ## Current Hub dashboard
 
@@ -301,7 +393,7 @@ screen, browser, and an opt-in swipe probe). Tapping the cover on Hem opens
 Musik; the controls on and around it keep their own actions. Musik has no
 permanent dock: its scenes are in the navbar (below), and while that is open
 the content lifts and the cover shrinks to make room (transform only). **Foto** (right after
-Musik; the order is Hem, Musik, Foto, Kameror, Klocka, Info, Inställningar) is a picture frame over a public iCloud shared album (see
+Musik; the order is Hem, Musik, Foto, Kameror, Klocka, Väckning, Info, Inställningar) is a picture frame over a public iCloud shared album (see
 CONFIGURATION.md): one to three pictures at a time in changing layouts (a
 landscape full screen, two portraits, a portrait with a landscape, three
 portraits, a landscape with two portraits, three landscapes, two panoramas; a
@@ -454,13 +546,20 @@ The pager follows the responsiveness rules above:
 - **Hälsning** (`greeting-page.js`) is in the pager only while a
   [Hub rule](HUB-RULES.md) shows a scene. It draws Hem's date and clock, a
   headline, one line, up to four actions (Hem's own commands) and the weather
-  where Hem keeps music. The `natt` scene is the time alone on a nearly black
+  where Hem keeps music. Godmorgon and Välkommen hem offer Fokus, Filmkväll
+  and Dynamisk, then the music button; Godnatt offers Släck allt, Mysljus and
+  the music button. Välkommen hem shows no weather, so its tiles take the whole
+  width. The `natt` scene is the time alone on a nearly black
   screen. It can be swiped away from, and an untouched Hub goes back to it
   after two minutes.
 - **Dator** (`computer-page.js`) is in the pager only while a rule shows it:
   processor, graphics, memory and swap, the busiest programs, the network and
   the disk, from the [statistics publisher](../agents/linux/stats/README.md).
   Without a fresh sample it says so and shows no numbers.
+- **Väckning** (`wake-page.js`), on both Hubs, shows the next wake with
+  Hoppa över/Ångra and edits the weekly alarm, sunrise length, brightness,
+  colour temperature, music timing and light-or-button mode. A change saves
+  shortly after the last tap; see [Godnatt and the next morning](BEDTIME.md).
 - **Inställningar** (`settings-page.js`), the last page, changes the few
   settings the server lists in `payload.settings`; see
   [Hub rules](HUB-RULES.md#dimming-the-air-reminder-and-the-settings-page).
@@ -476,7 +575,7 @@ controls never move or end up under one.
 ### The presence chip
 
 A small capsule in the top left corner of every page but Hem (which has its
-own, in the clock), Info and Inställningar (`presence-chip.js`,
+own, in the clock), Info, Väckning and Inställningar (`presence-chip.js`,
 `presence-chip.css`). It
 exists only where a presence sensor is configured (`presenceControl`). The quiet
 count is drawn only while the navbar is open, so a photo or the clock is never
@@ -497,6 +596,68 @@ The tap is Hem's `presence:one` command: it is attributed to the Hub, reported
 by the same toast (which reaches every page) and held until the sensor answers,
 so a second tap cannot slip through. Only opacity and transform change, and
 nothing blurs; with reduced motion the pill neither breathes nor animates.
+
+### Duo peeking in
+
+The optional [Duolingo reminder](DUOLINGO.md) has no page of its own. While the
+payload carries `duolingo.nudge`, Duo looks in for about twenty seconds
+(`duo-peek.js`, `duo-peek.css`) with one line, the streak, a countdown to
+midnight late in the evening, and **Klart!** and **Inte ikväll**. On Hem he
+takes the place of a card that only shows something (the cover art down to the
+title, else the print's card, else the clock and air values), so no dashboard
+control is covered; on other pages he rises over the bottom right corner with a
+bubble and the page keeps working. From the angry stage the screen's edges glow
+red while he is there. The Hub's dimming covers him like the rest.
+
+### The dial on the Hub
+
+When the bar's wireless dial is used ([LIGHTING § The wireless dial](LIGHTING.md#the-wireless-dial-a-whole-room-control)),
+every open Hub, desk and bed, shows what it does, iDrive style
+(`dial-overlay.js`, `dial-overlay.css`, fed by the stream's `dial` event):
+
+It is made to be read across the room: large type on solid surfaces.
+
+- **Turn** (music layout): the same card as below, **Volym**, the volume the
+  turn sets and what is playing (_Artist – Låt_, else the source), or a dash
+  with _Ingen musikspelare_ / _Musiken svarar inte_. It fades 1.5 s after the
+  last click.
+- **Press / double press** (music layout): a short card, _Paus_ or _Spelar_
+  with what is playing, or _Nästa låt_; _Går inte att byta låt_ when the player
+  refuses. A single press shows once the double-press wait (300 ms) is over.
+- **Turn** (lights layout), or **press and turn** (music layout): a centred
+  card, **Ljusstyrka**, the level in large figures, a thick
+  bar and the number of lights (`7 lampor`). The level is the dial's own
+  target, the mean of the lit lights after the click, not what the lamps report
+  yet; it changes with every event, before the lights do. With no light on it
+  shows a dash and _Ingen lampa är tänd_. It fades 1.5 s after the last click.
+- **Press and turn** (lights layout): a strip of large scene cards in the dial's order, about
+  three in view, with the highlighted one in the middle, full size and filled
+  with the Hub's accent (dark text); _Vrid och vänta för att välja_. Nothing is
+  selected while it moves. Once the knob has been still for 700 ms (or is
+  pressed) Lugn selects it and the strip shows _Valt_ for 1.3 s.
+- **Press / long press** (a long press in both layouts): a short card with the scene the press selects
+  (_Helt släckt_, _Dynamisk_), or for a long press _Dynamisk_ with _Tar
+  tillbaka alla lampor_.
+
+It lies above the pages and under the night dimming, in the band between the
+navbar's top row and its scene dock that [Hub rules](HUB-RULES.md) keep for
+the page, takes no taps, isolates layout/paint (`contain: layout style paint`),
+promotes its animated layers (`will-change`), skips unchanged attribute writes
+and changes only opacity and transform. Each view is drawn in the next animation
+frame (only the newest when several arrive within one frame), and no motion
+takes longer than 120 ms, so the number never trails the knob. A view that
+reaches the Hub more than 2.5 s late (by the server's clock) is not drawn.
+
+The Hub times each view from the stream message's arrival to the task after
+its frame (about when it is painted) and reports it at most once a minute as
+a `dial` probe phase in Lugn's journal: `hub probe hub=<id>
+{"run":"dial","phase":"dial","data":{"role","views","paintP50","paintP95","paintMax","coalesced","stale"}}`
+(milliseconds; `coalesced`: views replaced before their frame; `stale`: views
+dropped as late). Lugn's own side, from the datagram to the Hub sockets, is
+its `lamp15 dial: …` log line (see
+[LIGHTING](LIGHTING.md#the-wireless-dial-a-whole-room-control)).
+`scripts/preview-hub.mjs` shows one with `POST /__fixture/dial` and the view as
+JSON (`"repeat": true` keeps it up).
 
 ### Hub rules on the page
 

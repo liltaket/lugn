@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
+import {
+  parseObservationTime,
+  stateChangedReader,
+} from './home-assistant-common.js';
 import type { Clock } from '../core/clock.js';
 
 export type HomePresenceState = 'home' | 'away' | 'unknown';
@@ -20,18 +25,7 @@ const StateSchema = z.object({
   state: z.string(),
   last_updated: z.string().optional(),
 });
-const EventDataSchema = z.object({
-  entity_id: z.string(),
-  new_state: StateSchema.nullable(),
-});
-const EventSchema = z.object({
-  event_type: z.literal('state_changed'),
-  data: EventDataSchema,
-});
-const EnvelopeSchema = z.object({
-  type: z.literal('event'),
-  event: EventSchema,
-});
+const readStateChanged = stateChangedReader(z.string(), StateSchema);
 
 /** Normalizes a configured Home Assistant person or device tracker. */
 export class HomeAssistantHomePresenceAdapter {
@@ -54,6 +48,7 @@ export class HomeAssistantHomePresenceAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    if (stateEntityId(payload) !== this.entity) return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success || result.data.entity_id !== this.entity) return false;
     const lastUpdated = parseObservationTime(result.data.last_updated);
@@ -72,21 +67,9 @@ export class HomeAssistantHomePresenceAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
-    const envelope = EnvelopeSchema.safeParse(payload);
-    const event = EventSchema.safeParse(payload);
-    const data = EventDataSchema.safeParse(
-      envelope.success
-        ? envelope.data.event.data
-        : event.success
-          ? event.data.data
-          : payload,
-    );
-    if (!data.success || data.data.entity_id !== this.entity) return false;
-    if (data.data.new_state && data.data.new_state.entity_id !== this.entity)
-      return false;
-    return this.acceptState(
-      data.data.new_state ?? { entity_id: this.entity, state: 'unknown' },
-    );
+    // A removed entity reads as `unavailable`, which is unknown presence.
+    const state = readStateChanged(payload, (id) => id === this.entity);
+    return state !== undefined && this.acceptState(state);
   }
 
   snapshot(): { state: HomePresenceState; observedAt: number | null } {
@@ -107,10 +90,4 @@ function normalizeHomeState(value: string): HomePresenceState {
   )
     return 'unknown';
   return 'away';
-}
-
-function parseObservationTime(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
 }

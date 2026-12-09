@@ -2,10 +2,9 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
+import type { EngineOptions } from '../src/application/lugn-engine.js';
 import { LightingIntentStore } from '../src/runtime/lighting-intent-store.js';
+import { NOON, presenceChanged, simulatedRoom } from './support/lighting.js';
 
 const scene = {
   id: 'scene.everyday',
@@ -18,6 +17,28 @@ const scenes = [scene];
 const deviceIds = ['lighting.entry'];
 const user = { type: 'user' as const, id: 'tester' };
 const directories: string[] = [];
+/** An engine over the single entry lamp. */
+const room = (at: number, options: Omit<EngineOptions, 'adapter'> = {}) =>
+  simulatedRoom({ deviceIds, scenes, ...options }, at);
+/** Persisted Everyday intent for the entry lamp. */
+const savedIntent = (
+  continuityExpiresAt: number,
+  device: {
+    baselineDesired: { power: boolean; brightness?: number };
+    effectiveDesired: { power: boolean; brightness?: number };
+    ownership: Record<string, unknown>;
+  } = {
+    baselineDesired: { power: true },
+    effectiveDesired: { power: true },
+    ownership: { power: { kind: 'scene' as const, revision: 1 } },
+  },
+) =>
+  ({
+    currentScene: scene.id,
+    sceneRevision: 1,
+    continuityExpiresAt,
+    devices: { 'lighting.entry': device },
+  }) as NonNullable<EngineOptions['restoredLightingIntent']>;
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -32,25 +53,18 @@ describe('lighting intent persistence', () => {
   it('restores scene and manual property ownership without replaying startup observations or commands', async () => {
     const directory = await temporaryDirectory();
     const filePath = join(directory, 'lighting-intent.json');
-    const startingAt = Date.parse('2026-09-28T12:00:00+02:00');
-    const initialClock = new FakeClock(startingAt);
-    const initialAdapter = new SimulatedLightingAdapter(initialClock);
-    const initialEngine = new LugnEngine(initialClock, {
-      deviceIds,
-      scenes,
-      continuityMs: 20_000,
-      adapter: initialAdapter,
-    });
+    const startingAt = NOON;
+    const { adapter: initialAdapter, engine: initialEngine } = room(
+      startingAt,
+      { continuityMs: 20_000 },
+    );
     const initialStore = createStore(filePath, { debounceMs: 60_000 });
     await initialStore.load();
     initialStore.start(initialEngine);
 
     await initialEngine.activateScene(scene.id, user);
     initialAdapter.externalChange('lighting.entry', { brightness: 47 });
-    await initialEngine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await initialEngine.handlePresence(presenceChanged('confirmed_empty'));
     await initialStore.stop();
     initialEngine.dispose();
 
@@ -75,15 +89,13 @@ describe('lighting intent persistence', () => {
     const restoreStore = createStore(filePath, { onWarning: vi.fn() });
     const restored = await restoreStore.load();
     expect(restored).toBeDefined();
-    const restartedClock = new FakeClock(startingAt + 1_000);
-    const restartedAdapter = new SimulatedLightingAdapter(restartedClock);
-    const restartedEngine = new LugnEngine(restartedClock, {
-      deviceIds,
-      scenes,
-      defaultSceneId: scene.id,
-      adapter: restartedAdapter,
-      ...(restored === undefined ? {} : { restoredLightingIntent: restored }),
-    });
+    const { adapter: restartedAdapter, engine: restartedEngine } = room(
+      startingAt + 1_000,
+      {
+        defaultSceneId: scene.id,
+        ...(restored === undefined ? {} : { restoredLightingIntent: restored }),
+      },
+    );
     const restartedStore = createStore(filePath, { debounceMs: 60_000 });
     await restartedStore.load();
     restartedStore.start(restartedEngine);
@@ -92,20 +104,14 @@ describe('lighting intent persistence', () => {
       power: false,
       brightness: 10,
     });
-    await restartedEngine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await restartedEngine.handlePresence(presenceChanged('unknown'));
     expect(restartedAdapter.dispatched).toEqual([]);
     expect(
       restartedEngine.state.lighting.devices['lighting.entry']
         ?.effectiveDesired,
     ).toEqual({ power: true, brightness: 47 });
 
-    await restartedEngine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await restartedEngine.handlePresence(presenceChanged('occupied'));
     expect(restartedAdapter.dispatched).toHaveLength(1);
     expect(restartedAdapter.dispatched[0]).toMatchObject({
       target: 'lighting.entry',
@@ -122,43 +128,25 @@ describe('lighting intent persistence', () => {
   });
 
   it('keeps a restored absolute expiry and does not renew it on the sensor startup empty heartbeat', async () => {
-    const clock = new FakeClock(2_000);
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      deviceIds,
-      scenes,
-      adapter,
-      restoredLightingIntent: {
-        currentScene: scene.id,
-        sceneRevision: 1,
-        continuityExpiresAt: 5_000,
-        devices: {
-          'lighting.entry': {
-            baselineDesired: { power: true, brightness: 60 },
-            effectiveDesired: { power: true, brightness: 47 },
-            ownership: {
-              power: { kind: 'scene', revision: 1 },
-              brightness: {
-                kind: 'override',
-                actor: user,
-                reason: 'manual brightness',
-                createdAt: 1_500,
-              },
-            },
+    const { clock, adapter, engine } = room(2_000, {
+      restoredLightingIntent: savedIntent(5_000, {
+        baselineDesired: { power: true, brightness: 60 },
+        effectiveDesired: { power: true, brightness: 47 },
+        ownership: {
+          power: { kind: 'scene', revision: 1 },
+          brightness: {
+            kind: 'override',
+            actor: user,
+            reason: 'manual brightness',
+            createdAt: 1_500,
           },
         },
-      },
+      }),
       continuityMs: 10_000,
     });
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
     expect(engine.state.presence.continuityExpiresAt).toBe(5_000);
     expect(adapter.observed.get('lighting.entry')?.power).toBe(false);
 
@@ -169,35 +157,16 @@ describe('lighting intent persistence', () => {
   });
 
   it('does not recreate already-expired continuity from the first empty heartbeat', async () => {
-    const clock = new FakeClock(5_000);
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      deviceIds,
-      scenes,
-      adapter,
+    const { adapter, engine } = room(5_000, {
       continuityMs: 10_000,
-      restoredLightingIntent: {
-        currentScene: scene.id,
-        sceneRevision: 1,
-        continuityExpiresAt: 5_000,
-        devices: {
-          'lighting.entry': {
-            baselineDesired: { power: true },
-            effectiveDesired: { power: true },
-            ownership: { power: { kind: 'scene', revision: 1 } },
-          },
-        },
-      },
+      restoredLightingIntent: savedIntent(5_000),
     });
 
     expect(engine.state.lighting.currentScene).toBe(scene.id);
     expect(
       engine.state.lighting.devices['lighting.entry']?.effectiveDesired,
     ).toEqual({ power: true });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
     expect(engine.state.presence.continuityExpiresAt).toBeNull();
     expect(adapter.observed.get('lighting.entry')?.power).toBe(false);
     engine.dispose();
@@ -206,34 +175,15 @@ describe('lighting intent persistence', () => {
   it('keeps the remembered lighting across repeated restarts after expiry', async () => {
     const directory = await temporaryDirectory();
     const filePath = join(directory, 'lighting-intent.json');
-    const daytime = Date.parse('2026-09-28T12:00:00+02:00');
-    const expiredIntent = {
-      currentScene: scene.id,
-      sceneRevision: 1,
-      continuityExpiresAt: daytime,
-      devices: {
-        'lighting.entry': {
-          baselineDesired: { power: true },
-          effectiveDesired: { power: true },
-          ownership: { power: { kind: 'scene' as const, revision: 1 } },
-        },
-      },
-    };
-
-    const firstClock = new FakeClock(daytime + 1);
-    const firstEngine = new LugnEngine(firstClock, {
-      deviceIds,
-      scenes,
+    const daytime = NOON;
+    const { engine: firstEngine } = room(daytime + 1, {
       defaultSceneId: scene.id,
-      restoredLightingIntent: expiredIntent,
+      restoredLightingIntent: savedIntent(daytime),
     });
     const firstStore = createStore(filePath, { debounceMs: 60_000 });
     await firstStore.load();
     firstStore.start(firstEngine);
-    await firstEngine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await firstEngine.handlePresence(presenceChanged('unknown'));
     await firstStore.stop();
     firstEngine.dispose();
 
@@ -241,13 +191,8 @@ describe('lighting intent persistence', () => {
     expect(firstRestore?.currentScene).toBe(scene.id);
     if (!firstRestore) throw new Error('First restored intent is missing');
 
-    const secondClock = new FakeClock(daytime + 2);
-    const secondAdapter = new SimulatedLightingAdapter(secondClock);
-    const secondEngine = new LugnEngine(secondClock, {
-      deviceIds,
-      scenes,
+    const { adapter: secondAdapter, engine: secondEngine } = room(daytime + 2, {
       defaultSceneId: scene.id,
-      adapter: secondAdapter,
       restoredLightingIntent: firstRestore,
     });
     const secondStore = createStore(filePath, { debounceMs: 60_000 });
@@ -262,19 +207,11 @@ describe('lighting intent persistence', () => {
     expect(secondRestore?.currentScene).toBe(scene.id);
     if (!secondRestore) throw new Error('Second restored intent is missing');
 
-    const thirdClock = new FakeClock(daytime + 3);
-    const thirdAdapter = new SimulatedLightingAdapter(thirdClock);
-    const thirdEngine = new LugnEngine(thirdClock, {
-      deviceIds,
-      scenes,
+    const { adapter: thirdAdapter, engine: thirdEngine } = room(daytime + 3, {
       defaultSceneId: scene.id,
-      adapter: thirdAdapter,
       restoredLightingIntent: secondRestore,
     });
-    await thirdEngine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await thirdEngine.handlePresence(presenceChanged('occupied'));
     expect(thirdAdapter.dispatched).toMatchObject([
       { target: 'lighting.entry', values: { power: true } },
     ]);
@@ -340,12 +277,7 @@ describe('saving unchanged intent', () => {
   async function started() {
     const directory = await temporaryDirectory();
     const filePath = join(directory, 'lighting-intent.json');
-    const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
-    const engine = new LugnEngine(clock, {
-      deviceIds,
-      scenes,
-      adapter: new SimulatedLightingAdapter(clock),
-    });
+    const { engine } = room(NOON);
     let listener: (update: { domains: string[] }) => void = () => undefined;
     const store = createStore(filePath, { debounceMs: 60_000 });
     await store.load();

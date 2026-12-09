@@ -51,9 +51,12 @@
     />
     <link rel="stylesheet" href="/ui/styles.css" />
     <script type="module" src="/ui/app.js"></script>
+    <script type="module" src="/ui/panel-kit.js"></script>
     <script type="module" src="/ui/presence.js"></script>
     <script type="module" src="/ui/display-power.js"></script>
     <script type="module" src="/ui/optical-switch.js"></script>
+    <script type="module" src="/ui/duolingo.js"></script>
+    <script type="module" src="/ui/device-info.js"></script>
     <script type="module" src="/ui/photo-people.js"></script>
   </head>
   <body>
@@ -1705,6 +1708,290 @@
             <p class="mapping-summary" id="mapping-summary"></p>
           </div>
           <div class="light-list" id="light-list"></div>
+        </section>
+
+        <section
+          class="display-power-section"
+          data-pages="belysning"
+          id="device-info-section"
+          aria-labelledby="device-info-title"
+          hidden
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="device-info-title">Om enheterna</h2>
+              <p>
+                Lampor som Lugn styr direkt: version, hur länge de varit igång,
+                Wi-Fi och temperatur. Värmeskyddet dämpar eller släcker ljuset
+                av sig självt om styrkortet blir för varmt.
+              </p>
+            </div>
+          </div>
+          <div class="computer-list" id="device-info-list"></div>
+        </section>
+
+        <section
+          class="display-power-section"
+          data-pages="rutiner"
+          id="duolingo-section"
+          aria-labelledby="duolingo-title"
+          hidden
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="duolingo-title">Duolingo</h2>
+              <p>
+                När kvällens lektion inte är gjord kikar Duo in på Hubben då och
+                då, allt argare ju senare det blir, och en lampa blir kort röd.
+                Det slutar så fort lektionen är gjord.
+              </p>
+            </div>
+          </div>
+          <div class="computer-list" id="duolingo-status"></div>
+          <form id="duolingo-form" class="editor-surface">
+            <fieldset id="duolingo-fields">
+              <legend>Påminnelser</legend>
+              <label class="settings-toggle"
+                ><input id="duolingo-enabled" type="checkbox" /> Påminn när
+                dagens lektion inte är gjord</label
+              >
+              <p class="field-help">
+                Samma brytare som Duolingo-påminnelser på Hubbens
+                inställningssida.
+              </p>
+              <h3>Prova</h3>
+              <div class="form-grid">
+                <label
+                  >Kvällens steg<select id="duolingo-stage">
+                    <option value="1">1 · vänlig</option>
+                    <option value="2">2 · undrande</option>
+                    <option value="3">3 · besviken</option>
+                    <option value="4">4 · arg</option>
+                    <option value="5">5 · rasande</option>
+                  </select></label
+                >
+              </div>
+              <div class="button-row">
+                <button
+                  id="duolingo-test"
+                  class="button button-primary"
+                  type="button"
+                >
+                  Låt Duo kika in</button
+                ><button
+                  id="duolingo-stop"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Avsluta</button
+                ><button
+                  id="duolingo-check"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Kolla Duolingo nu</button
+                ><button
+                  id="duolingo-resume"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Påminn igen ikväll
+                </button>
+              </div>
+              <p class="field-help">
+                Duo kikar in på Hubbarna med en slumpad replik från steget och
+                lampan blir röd, oavsett tid, närvaro och om lektionen är gjord.
+              </p>
+            </fieldset>
+            <p id="duolingo-message" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section
+          class="wake-section"
+          data-pages="rutiner"
+          aria-labelledby="wake-title"
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="wake-title">Väckning</h2>
+              <p>
+                Samma väckning som Godnatt och Väckning på Hubbarna. Ändringar
+                här gäller överallt.
+              </p>
+            </div>
+          </div>
+          <div class="wake-status" id="wake-status-card">
+            <p id="wake-next" role="status">Väntar på väckningsstatus…</p>
+            <div class="inline-actions">
+              <button
+                class="button button-quiet"
+                id="wake-skip"
+                type="button"
+                hidden
+              >
+                Hoppa över
+              </button>
+            </div>
+            <ul id="wake-skips" class="wake-skips"></ul>
+            <p id="wake-last" class="field-help"></p>
+          </div>
+          <form id="wake-form" class="editor-surface" novalidate>
+            <fieldset id="wake-fields">
+              <legend>Veckoschema</legend>
+              <label class="settings-toggle"
+                ><input id="wake-schedule-enabled" type="checkbox" /> Väck
+                enligt schemat</label
+              >
+              <div id="wake-days" class="wake-days"></div>
+              <p class="field-help">
+                Tiden är när du vill vara vaken. Godnatt på Hubben kan ändra en
+                enskild morgon utan att röra schemat.
+              </p>
+              <h3>Ljus</h3>
+              <div class="form-grid">
+                <label
+                  >Morgonen<select id="wake-mode">
+                    <option value="auto">Tänd ljuset automatiskt</option>
+                    <option value="button">Visa bara God morgon-knappen</option>
+                  </select></label
+                ><label
+                  >Ljuset når fullt<select id="wake-timing">
+                    <option value="reach">
+                      vid väcktiden (soluppgång innan)
+                    </option>
+                    <option value="start">efter väcktiden (börjar då)</option>
+                  </select></label
+                ><label
+                  >Soluppgång, minuter<input
+                    id="wake-sunrise"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Ljusstyrka, %<input
+                    id="wake-brightness"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Färgtemperatur, K<input
+                    id="wake-temperature"
+                    type="number"
+                    min="2000"
+                    max="6500"
+                    step="100"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <fieldset class="wake-lights" id="wake-lights">
+                <legend>Lampor</legend>
+              </fieldset>
+              <h3>Musik</h3>
+              <label class="settings-toggle"
+                ><input id="wake-music" type="checkbox" /> Spela musik från vald
+                källa</label
+              >
+              <div class="form-grid" id="wake-music-fields">
+                <label
+                  >Starta<select id="wake-music-at">
+                    <option value="sunrise">när ljuset börjar</option>
+                    <option value="wake">vid väcktiden</option>
+                  </select></label
+                ><label
+                  >Efter väcktiden, minuter<input
+                    id="wake-music-offset"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Volym, % (tomt = behåll)<input
+                    id="wake-music-volume"
+                    type="number"
+                    min="2"
+                    max="100"
+                    step="1"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <p class="field-help">
+                En paus från kvällen hindrar inte väckningens musik. En paus
+                under väckningen, tyst tid, borta-läge och ett tomt rum gör det;
+                då fortsätter ljuset ändå.
+              </p>
+              <h3>Efter väckningen</h3>
+              <label class="settings-toggle"
+                ><input id="wake-after" type="checkbox" /> Gå tillbaka till
+                Dynamisk</label
+              >
+              <div class="form-grid">
+                <label
+                  >Minuter efter väcktiden<input
+                    id="wake-after-minutes"
+                    type="number"
+                    min="0"
+                    max="120"
+                    step="1"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <p class="field-help">
+                Väljer du en annan scen under morgonen stannar rummet som du
+                valt.
+              </p>
+              <h3>Regler</h3>
+              <label class="settings-toggle"
+                ><input id="wake-occupied" type="checkbox" /> Starta bara om
+                någon är i rummet</label
+              >
+              <div class="form-grid">
+                <label
+                  >Starta ändå om Lugn var nere i upp till, minuter<input
+                    id="wake-grace"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    inputmode="numeric" /></label
+                ><label
+                  >Godnatt släcker på, minuter<input
+                    id="wake-night"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="1"
+                    inputmode="numeric"
+                /></label>
+              </div>
+              <p class="field-help">
+                Borta-läge stoppar alltid väckningen. Ett osäkert närvaroläge
+                under soluppgången stoppar den inte.
+              </p>
+            </fieldset>
+            <p id="wake-summary" class="wake-summary" aria-live="polite"></p>
+            <div class="inline-actions">
+              <button
+                class="button button-primary"
+                id="wake-save"
+                type="submit"
+              >
+                Spara väckning</button
+              ><button
+                class="button button-quiet"
+                id="wake-reset"
+                type="button"
+              >
+                Ångra ändringar
+              </button>
+            </div>
+            <p id="wake-form-status" role="status" aria-live="polite"></p>
+          </form>
         </section>
 
         <section

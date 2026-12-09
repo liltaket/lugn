@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { ComputerDeviceIdSchema } from './computer.js';
+import {
+  computerSettingsFileSchema,
+  type ComputerSettingsRepository,
+} from './computer-settings.js';
+import { StatusError } from './status-error.js';
 
 /** `host`, `host:port`; IPv4 or a name, no URL, path or credentials. */
 const HOST_PATTERN = /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/;
@@ -74,35 +78,14 @@ export function defaultOpticalSwitchSettings(): OpticalSwitchSettings {
   };
 }
 
-export const OpticalSwitchSettingsFileSchema = z
-  .object({
-    version: z.literal(1),
-    generation: z.uuid(),
-    computers: z.record(ComputerDeviceIdSchema, OpticalSwitchSettingsSchema),
-  })
-  .strict();
+export const OpticalSwitchSettingsFileSchema = computerSettingsFileSchema(
+  OpticalSwitchSettingsSchema,
+);
 export type OpticalSwitchSettingsFile = z.infer<
   typeof OpticalSwitchSettingsFileSchema
 >;
 
-export class OpticalSwitchSettingsError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class OpticalSwitchSettingsError extends StatusError {}
 
-/** The part of the file the service needs; implemented by the runtime store. */
-export interface OpticalSwitchSettingsRepository {
-  snapshot(): {
-    generation: string;
-    computers: Record<string, OpticalSwitchSettings>;
-  };
-  save(
-    deviceId: string,
-    settings: OpticalSwitchSettings | null,
-    expectedGeneration: string,
-  ): Promise<{ generation: string }>;
-}
+export type OpticalSwitchSettingsRepository =
+  ComputerSettingsRepository<OpticalSwitchSettings>;

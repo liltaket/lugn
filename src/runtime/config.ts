@@ -19,6 +19,17 @@ import {
   type ResolvedAssistantEntitiesConfig,
 } from '../adapters/assistant-entities-mqtt.js';
 import { WledCctMappingsSchema } from '../adapters/wled-cct.js';
+import { Lamp15ConfigSchema } from '../adapters/lamp15.js';
+import { Lb100ConfigSchema } from '../adapters/lb100.js';
+import { MusicReactiveSourceSchema } from '../adapters/audio-features.js';
+import {
+  BUILTIN_MODES,
+  LAYER_EFFECTS,
+  LAYER_TRIGGERS,
+  MUSIC_MODES,
+  type LampTuning,
+  type ModeOverrides,
+} from '../core/music-light/index.js';
 import { DynamicLightingConfigSchema } from '../core/dynamic-lighting.js';
 import { HomeAssistantWeatherConfigSchema } from '../adapters/home-assistant-weather.js';
 import {
@@ -26,6 +37,7 @@ import {
   type GreetingsConfig,
 } from '../core/greetings.js';
 import { HubRulesSchema, type HubRule } from '../core/hub-rules.js';
+import { DuolingoConfigSchema, type DuolingoConfig } from '../core/duolingo.js';
 import { PresenceControlConfigSchema } from '../adapters/stl27l-presence-control.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -509,6 +521,136 @@ const LyricsConfigSchema = z
   })
   .strict();
 
+const MusicProfileSchema = z.enum(MUSIC_MODES);
+const ProfilePerLampSchema = z.record(z.string(), MusicProfileSchema);
+
+/** The numbers of one layer of a music mode (see core/music-light/modes.ts). */
+const MusicLayerOverrideSchema = z
+  .object({
+    amount: z.number().min(-1).max(2).optional(),
+    attackMs: z.number().min(0).max(1_000).optional(),
+    decayMs: z.number().min(1).max(10_000).optional(),
+    decayBeats: z.number().min(0.05).max(16).optional(),
+    quantize: z
+      .union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)])
+      .optional(),
+    every: z.number().int().min(1).max(16).optional(),
+    minStrength: z.number().min(0).max(1).optional(),
+    velocity: z.number().min(0).max(1).optional(),
+    energy: z.number().min(0).max(1).optional(),
+    loudness: z.number().min(0).max(1).optional(),
+    tint: z.number().min(0).max(1).optional(),
+    peak: z.number().min(0).max(1).optional(),
+    width: z.number().min(0.01).max(1).optional(),
+    travelBeats: z.number().min(0.05).max(16).optional(),
+    density: z.number().min(0).max(1).optional(),
+    beatsPerTurn: z.number().min(0.25).max(64).optional(),
+    direction: z.union([z.literal(1), z.literal(-1)]).optional(),
+    step: z.number().min(0).max(1).optional(),
+    offset: z.number().min(0).max(1).optional(),
+    downbeat: z.number().min(0).max(2).optional(),
+    fadeBeats: z.number().min(0.01).max(8).optional(),
+    /** Required for a layer the mode lacks (one the configuration adds). */
+    effect: z.enum(LAYER_EFFECTS).optional(),
+    triggers: z.array(z.enum(LAYER_TRIGGERS)).min(1).max(8).optional(),
+    colour: z.enum(['accent', 'warm', 'white', 'next']).optional(),
+    curve: z.enum(['soft', 'sharp']).optional(),
+    from: z.enum(['centre', 'ends']).optional(),
+  })
+  .strict();
+const MusicModeOverridesSchema = z.partialRecord(
+  z.enum(MUSIC_MODES),
+  z
+    .object({
+      /** Level while the music plays and nothing hits (1 = the calm look). */
+      rest: z.number().min(0.2).max(1).optional(),
+      layers: z.record(z.string(), MusicLayerOverrideSchema).optional(),
+    })
+    .strict(),
+);
+
+/** How one lamp plays the music modes. */
+const MusicLampSchema = z
+  .object({
+    /** Default: `speakerDelayMs` − 15, never below 0. */
+    delayMs: z.number().min(0).max(1_000).optional(),
+    /** Scales every layer's amount (0..2). */
+    intensity: z.number().min(0).max(2).default(1),
+    maxBoost: z.number().min(0).max(1).optional(),
+    minLevel: z.number().min(0).max(1).optional(),
+    saturation: z.number().min(0).max(2).optional(),
+    hueShiftDeg: z.number().min(-180).max(180).optional(),
+    /** Faster than this the grid counts half time (0 = never). Default 140. */
+    halfTimeAboveBpm: z.number().min(0).max(300).optional(),
+    rotation: z
+      .object({
+        offset: z.number().min(0).max(1).optional(),
+        direction: z.union([z.literal(1), z.literal(-1)]).optional(),
+        beatsPerTurn: z.number().min(0.25).max(64).optional(),
+      })
+      .strict()
+      .optional(),
+    modes: MusicModeOverridesSchema.optional(),
+  })
+  .strict();
+
+/** See docs/LIGHTING.md, "Music-reactive light". */
+export const MusicReactiveConfigSchema = MusicReactiveSourceSchema.extend({
+  /** Per lamp when no scene or situation says otherwise (absent: `album`). */
+  defaults: ProfilePerLampSchema.default({}),
+  /** Per scene id, per lamp. */
+  scenes: z.record(z.string(), ProfilePerLampSchema).default({}),
+  /** Under Dynamisk (and Musik, as `music`), per situation, per lamp. */
+  situations: z
+    .partialRecord(
+      z.enum(['music', 'desk', 'lounge', 'cinema', 'unknown']),
+      ProfilePerLampSchema,
+    )
+    .default({}),
+  /** LB100: summed linear drive where its supply steps up (0 = no guard). */
+  supplyStep: z.number().min(0).max(1).default(0.135),
+  /** How long the speaker plays after the computer's output, ms. */
+  speakerDelayMs: z.number().min(0).max(1_000).default(0),
+  /** Per lamp: delay, strength, caps, colours, rotation, mode numbers. */
+  lamps: z.record(z.string(), MusicLampSchema).default({}),
+  /** Mode numbers for every lamp (a lamp's own `modes` win). */
+  modes: MusicModeOverridesSchema.default({}),
+}).strict();
+
+/** The music-light tuning of one lamp, defaults filled in. */
+export function musicLampTuning(
+  config: z.output<typeof MusicReactiveConfigSchema>,
+  target: string,
+): LampTuning {
+  const lamp = config.lamps[target];
+  const modes: ModeOverrides[] = [config.modes];
+  if (lamp?.modes) modes.push(lamp.modes);
+  const rotation = lamp?.rotation
+    ? {
+        ...(lamp.rotation.offset !== undefined
+          ? { offset: lamp.rotation.offset }
+          : {}),
+        ...(lamp.rotation.direction !== undefined
+          ? { direction: lamp.rotation.direction }
+          : {}),
+        ...(lamp.rotation.beatsPerTurn !== undefined
+          ? { beatsPerTurn: lamp.rotation.beatsPerTurn }
+          : {}),
+      }
+    : undefined;
+  return {
+    delayMs: lamp?.delayMs ?? Math.max(0, config.speakerDelayMs - 15),
+    intensity: lamp?.intensity ?? 1,
+    maxBoost: lamp?.maxBoost ?? 0.5,
+    minLevel: lamp?.minLevel ?? 0.3,
+    saturation: lamp?.saturation ?? 1,
+    hueShiftDeg: lamp?.hueShiftDeg ?? 0,
+    halfTimeAboveBpm: lamp?.halfTimeAboveBpm ?? 140,
+    ...(rotation ? { rotation } : {}),
+    modes,
+  };
+}
+
 const FileConfigSchema = z
   .object({
     http: z
@@ -533,6 +675,22 @@ const FileConfigSchema = z
     wiim: WiimConfigSchema.optional(),
     lyrics: LyricsConfigSchema.optional(),
     homeAssistant: HomeAssistantConfigSchema,
+    /**
+     * The lamp15 monitor light bar's native firmware; its two targets keep
+     * their homeAssistant.entities mappings as the stock-firmware fallback.
+     */
+    lamp15: Lamp15ConfigSchema.optional(),
+    /**
+     * The Cleverio LB100 strip's native firmware. Its target is a Lugn light
+     * of its own, not mapped in homeAssistant.entities.
+     */
+    lb100: Lb100ConfigSchema.optional(),
+    /**
+     * Music-reactive light: the computer's music measurements (lugn-audio)
+     * and which profile each beat-capable lamp (the lamp15 rear, the LB100)
+     * shows them with, per scene and per Dynamisk situation.
+     */
+    musicReactive: MusicReactiveConfigSchema.optional(),
     lightingControlModes: LightingControlModesSchema.default({}),
     windowLighting: WindowLightingSchema.optional(),
     dynamicLighting: DynamicLightingConfigSchema.optional(),
@@ -541,6 +699,8 @@ const FileConfigSchema = z
     presenceFeedback: PresenceFeedbackConfigSchema.optional(),
     display: DisplayConfigSchema.optional(),
     cameraDashboard: CameraDashboardConfigSchema.optional(),
+    /** The optional Duolingo reminder (docs/DUOLINGO.md). */
+    duolingo: DuolingoConfigSchema.optional(),
     /** A public iCloud shared album shown on the Hubs' photo page. */
     photoFrame: z
       .object({
@@ -679,6 +839,80 @@ const FileConfigSchema = z
     const configuredLights = new Set(
       Object.keys(config.homeAssistant.entities),
     );
+    if (config.musicReactive) {
+      const beatLamps = new Set<string>([
+        ...(config.lamp15 ? [config.lamp15.rear.target] : []),
+        ...(config.lb100 ? [config.lb100.target] : []),
+      ]);
+      const check = (
+        table: Record<string, unknown>,
+        path: Array<string | number>,
+      ) => {
+        for (const target of Object.keys(table))
+          if (!beatLamps.has(target))
+            context.addIssue({
+              code: 'custom',
+              path: [...path, target],
+              message: `${target} cannot follow the beat: only the lamp15 rear and the LB100 can`,
+            });
+      };
+      const checkLayers = (
+        modes: z.output<typeof MusicModeOverridesSchema>,
+        path: Array<string | number>,
+      ) => {
+        for (const [mode, override] of Object.entries(modes))
+          for (const [layer, value] of Object.entries(override?.layers ?? {}))
+            if (
+              !value.effect &&
+              !(
+                layer in
+                BUILTIN_MODES[mode as keyof typeof BUILTIN_MODES].layers
+              )
+            )
+              context.addIssue({
+                code: 'custom',
+                path: [...path, mode, 'layers', layer],
+                message: `mode ${mode} has no layer ${layer} (a new layer needs an effect)`,
+              });
+      };
+      check(config.musicReactive.defaults, ['musicReactive', 'defaults']);
+      check(config.musicReactive.lamps, ['musicReactive', 'lamps']);
+      checkLayers(config.musicReactive.modes, ['musicReactive', 'modes']);
+      for (const [target, lamp] of Object.entries(config.musicReactive.lamps))
+        if (lamp.modes)
+          checkLayers(lamp.modes, ['musicReactive', 'lamps', target, 'modes']);
+      for (const [scene, table] of Object.entries(config.musicReactive.scenes))
+        check(table, ['musicReactive', 'scenes', scene]);
+      for (const [situation, table] of Object.entries(
+        config.musicReactive.situations,
+      ))
+        check(table, ['musicReactive', 'situations', situation]);
+    }
+    if (config.lb100?.ambilight && !config.lamp15?.ambilight)
+      context.addIssue({
+        code: 'custom',
+        path: ['lb100', 'ambilight'],
+        message:
+          'lb100.ambilight is answered with the lamp15 ambilight request: configure lamp15.ambilight',
+      });
+    if (config.lb100) {
+      const target = config.lb100.target;
+      if (configuredLights.has(target))
+        context.addIssue({
+          code: 'custom',
+          path: ['lb100', 'target'],
+          message: `LB100 target ${target} is driven natively: remove it from homeAssistant.entities`,
+        });
+      if (
+        target === config.lamp15?.front.target ||
+        target === config.lamp15?.rear.target
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['lb100', 'target'],
+          message: `LB100 target ${target} is already a lamp15 target`,
+        });
+    }
     for (const target of Object.keys(config.homeAssistant.wledCct)) {
       if (!configuredLights.has(target))
         context.addIssue({
@@ -694,6 +928,31 @@ const FileConfigSchema = z
         message: 'At least one Home Assistant light mapping is required',
       });
     }
+    // From here on a light is any Lugn light, Home Assistant or native.
+    if (config.lb100) configuredLights.add(config.lb100.target);
+    if (config.lamp15)
+      for (const side of ['front', 'rear'] as const) {
+        const target = config.lamp15[side].target;
+        if (!configuredLights.has(target))
+          context.addIssue({
+            code: 'custom',
+            path: ['lamp15', side, 'target'],
+            message: `lamp15 target ${target} must stay mapped in homeAssistant.entities (the stock-firmware fallback)`,
+          });
+        if (target in config.homeAssistant.wledCct)
+          context.addIssue({
+            code: 'custom',
+            path: ['lamp15', side, 'target'],
+            message: `lamp15 target ${target} is already a WLED CCT target`,
+          });
+      }
+    if (config.lamp15?.ambilight && !config.display)
+      context.addIssue({
+        code: 'custom',
+        path: ['lamp15', 'ambilight'],
+        message:
+          'lamp15.ambilight is answered on the display server: configure display',
+      });
 
     const scenes = config.scenes ?? defaultScenes;
     if (
@@ -716,6 +975,15 @@ const FileConfigSchema = z
             code: 'custom',
             path: ['scenes', sceneIndex, 'lighting', target, 'rgb'],
             message: 'Dedicated WLED CCT targets cannot use RGB',
+          });
+        if (
+          scene.lighting[target]?.rgb !== undefined &&
+          target === config.lamp15?.front.target
+        )
+          context.addIssue({
+            code: 'custom',
+            path: ['scenes', sceneIndex, 'lighting', target, 'rgb'],
+            message: 'The lamp15 front light is white only',
           });
         if (configuredLights.has(target)) continue;
         context.addIssue({
@@ -774,6 +1042,36 @@ const FileConfigSchema = z
         message: 'Window light must be mapped in homeAssistant.entities',
       });
     }
+    const duolingo = config.duolingo;
+    const duolingoTarget = duolingo?.lighting?.target;
+    if (duolingoTarget !== undefined) {
+      if (
+        !configuredLights.has(duolingoTarget) &&
+        duolingoTarget !== config.lb100?.target
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'lighting', 'target'],
+          message: `Duolingo light ${duolingoTarget} is not a configured light`,
+        });
+      if (
+        duolingoTarget === config.windowLighting?.target ||
+        duolingoTarget in config.homeAssistant.wledCct
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'lighting', 'target'],
+          message:
+            'The Duolingo light must be an RGB room light, not the window light or a WLED CCT strip',
+        });
+    }
+    for (const [index, hubId] of (duolingo?.hub.hubs ?? []).entries())
+      if (!config.display?.hubs.some((hub) => hub.id === hubId))
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'hub', 'hubs', index],
+          message: `Hub ${hubId} is not in display.hubs`,
+        });
     for (const target of config.windowLighting?.seasonal?.switches ?? [])
       if (!(target in config.homeAssistant.switches))
         context.addIssue({
@@ -810,8 +1108,15 @@ export type RuntimeConfig = {
     music: z.output<typeof WiimMusicMappingsSchema>;
   };
   lyrics?: z.output<typeof LyricsConfigSchema>;
+  lb100?: z.output<typeof Lb100ConfigSchema>;
+  musicReactive?: z.output<typeof MusicReactiveConfigSchema>;
+  lamp15?: Omit<z.output<typeof Lamp15ConfigSchema>, 'ambilight'> & {
+    /** The screen ambilight request, with its bearer token resolved. */
+    ambilight?: { token: string; enterMs: number; leaveMs: number };
+  };
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
+  duolingo?: DuolingoConfig;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
   presenceFeedback?: z.output<typeof PresenceFeedbackConfigSchema>;
   lightingControlModes?: LightingControlModes;
@@ -1062,6 +1367,13 @@ export function loadRuntimeConfig(
     },
     ...(mqtt === undefined ? {} : { mqtt }),
     ...(fileConfig.lyrics === undefined ? {} : { lyrics: fileConfig.lyrics }),
+    ...(fileConfig.lamp15 === undefined
+      ? {}
+      : { lamp15: loadLamp15Config(fileConfig.lamp15, environment) }),
+    ...(fileConfig.lb100 === undefined ? {} : { lb100: fileConfig.lb100 }),
+    ...(fileConfig.musicReactive === undefined
+      ? {}
+      : { musicReactive: fileConfig.musicReactive }),
     ...(fileConfig.presenceControl === undefined
       ? {}
       : { presenceControl: fileConfig.presenceControl }),
@@ -1083,6 +1395,9 @@ export function loadRuntimeConfig(
     ...(fileConfig.dynamicLighting === undefined
       ? {}
       : { dynamicLighting: fileConfig.dynamicLighting }),
+    ...(fileConfig.duolingo === undefined
+      ? {}
+      : { duolingo: fileConfig.duolingo }),
     ...(fileConfig.scenes === undefined ? {} : { scenes: fileConfig.scenes }),
     ...(fileConfig.defaultSceneId === undefined
       ? {}
@@ -1167,6 +1482,27 @@ export function validateStateDirectoryAncestors(homeDirectory: string): void {
     }
   }
 }
+function loadLamp15Config(
+  lamp15: z.output<typeof Lamp15ConfigSchema>,
+  environment: NodeJS.ProcessEnv,
+): NonNullable<RuntimeConfig['lamp15']> {
+  const { ambilight, ...rest } = lamp15;
+  if (!ambilight) return rest;
+  const token = requireEnvironmentValue(ambilight.tokenEnv, environment);
+  if (token.length < 16)
+    throw new RuntimeConfigError(
+      `${ambilight.tokenEnv} must hold at least 16 characters`,
+    );
+  return {
+    ...rest,
+    ambilight: {
+      token,
+      enterMs: ambilight.enterMs,
+      leaveMs: ambilight.leaveMs,
+    },
+  };
+}
+
 function requireEnvironmentValue(
   name: string,
   environment: NodeJS.ProcessEnv,

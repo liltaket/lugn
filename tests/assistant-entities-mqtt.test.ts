@@ -6,44 +6,12 @@ import {
   type AssistantEntitiesConfig,
 } from '../src/adapters/assistant-entities-mqtt.js';
 import type { RoomState } from '../src/core/schemas.js';
+import { FakeMqttPort } from './support/mqtt.js';
 
-type Handler = (
-  topic: string,
-  payload: unknown,
-  metadata: { retain: boolean },
-) => void;
-
-class FakeMqtt {
-  readonly handlers = new Map<string, Handler>();
-  readonly published: Array<{
-    topic: string;
-    payload: string;
-    retain: boolean;
-  }> = [];
-  failPublish = false;
-
-  subscribe(topic: string, _options: { qos: 0 | 1 }, onMessage: Handler) {
-    this.handlers.set(topic, onMessage);
-    return () => this.handlers.delete(topic);
-  }
-
-  publish(
-    topic: string,
-    payload: string,
-    options: { qos: 1; retain: boolean },
-  ): Promise<void> {
-    if (this.failPublish) return Promise.reject(new Error('offline'));
-    this.published.push({ topic, payload, retain: options.retain });
-    return Promise.resolve();
-  }
-
+/** Commands arrive from the broker as bytes. */
+class FakeMqtt extends FakeMqttPort {
   send(topic: string, payload: string, retain = false): void {
-    this.handlers.get(topic)?.(topic, Buffer.from(payload), { retain });
-  }
-
-  last(topic: string): string | undefined {
-    return this.published.filter((entry) => entry.topic === topic).at(-1)
-      ?.payload;
+    this.deliver(topic, Buffer.from(payload), retain);
   }
 }
 
@@ -86,7 +54,11 @@ const CONFIG: AssistantEntitiesConfig = {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function setup(initial: RoomState) {
+/** An adapter on a connected broker. */
+function setup(
+  initial: RoomState,
+  answer: (calls: number) => Promise<unknown> = () => Promise.resolve({}),
+) {
   const mqtt = new FakeMqtt();
   const calls: AssistantCommand[] = [];
   let state = initial;
@@ -97,10 +69,11 @@ function setup(initial: RoomState) {
     getState: () => state,
     invoke: (command) => {
       calls.push(command);
-      return Promise.resolve({});
+      return answer(calls.length);
     },
     onWarning: (message) => warnings.push(message),
   });
+  adapter.setBrokerConnected(true);
   return {
     mqtt,
     calls,
@@ -114,7 +87,7 @@ function setup(initial: RoomState) {
 
 describe('AssistantEntitiesMqttAdapter', () => {
   it('announces discovery, state and availability on connect', async () => {
-    const { mqtt, adapter } = setup(
+    const { mqtt } = setup(
       room(
         {
           'lighting.ceiling': { observed: { power: true, brightness: 40 } },
@@ -123,7 +96,6 @@ describe('AssistantEntitiesMqttAdapter', () => {
         'scene.soft_light',
       ),
     );
-    adapter.setBrokerConnected(true);
     await settle();
 
     const light = JSON.parse(
@@ -173,10 +145,9 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('turns light commands into lighting.set', async () => {
-    const { mqtt, adapter, calls } = setup(
+    const { mqtt, calls } = setup(
       room({ 'lighting.ceiling': { observed: { power: false } } }),
     );
-    adapter.setBrokerConnected(true);
     mqtt.send('lugn/assistant/taklampan/set', '{"state":"ON"}');
     mqtt.send(
       'lugn/assistant/taklampan/set',
@@ -215,8 +186,7 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('ignores retained, malformed and oversized commands', async () => {
-    const { mqtt, adapter, calls } = setup(room({}));
-    adapter.setBrokerConnected(true);
+    const { mqtt, calls } = setup(room({}));
     mqtt.send('lugn/assistant/taklampan/set', '{"state":"ON"}', true);
     mqtt.send('lugn/assistant/taklampan/set', 'ON');
     mqtt.send('lugn/assistant/taklampan/set', '{"state":"on"}');
@@ -227,13 +197,12 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('activates a scene and turns off only the current scene', async () => {
-    const { mqtt, adapter, calls } = setup(
+    const { mqtt, calls } = setup(
       room(
         { 'lighting.ceiling': { observed: { power: true } } },
         'scene.focus_light',
       ),
     );
-    adapter.setBrokerConnected(true);
     mqtt.send('lugn/assistant/mysljus/set', 'ON');
     mqtt.send('lugn/assistant/mysljus/set', 'OFF');
     mqtt.send('lugn/assistant/fokus/set', 'OFF');
@@ -255,8 +224,7 @@ describe('AssistantEntitiesMqttAdapter', () => {
       'lighting.ceiling': { observed: { power: false } },
       'lighting.desk': { observed: { power: true } },
     });
-    const { mqtt, adapter, calls, setState } = setup(lit);
-    adapter.setBrokerConnected(true);
+    const { mqtt, calls, setState } = setup(lit);
     mqtt.send('lugn/assistant/belysningen/set', '{"state":"ON"}');
     await settle();
     expect(calls).toEqual([]);
@@ -283,13 +251,12 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('does not light the room when a light state is unknown', async () => {
-    const { mqtt, adapter, calls } = setup(
+    const { mqtt, calls } = setup(
       room({
         'lighting.ceiling': {},
         'lighting.desk': { observed: { power: false } },
       }),
     );
-    adapter.setBrokerConnected(true);
     mqtt.send('lugn/assistant/belysningen/set', '{"state":"ON"}');
     await settle();
     expect(calls).toEqual([]);
@@ -299,13 +266,12 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('answers a no-op command with the current state', async () => {
-    const { mqtt, adapter } = setup(
+    const { mqtt } = setup(
       room(
         { 'lighting.ceiling': { observed: { power: true } } },
         'scene.focus_light',
       ),
     );
-    adapter.setBrokerConnected(true);
     await settle();
     const before = mqtt.published.length;
     mqtt.send('lugn/assistant/mysljus/set', 'OFF');
@@ -319,7 +285,6 @@ describe('AssistantEntitiesMqttAdapter', () => {
     const { mqtt, adapter, setState } = setup(
       room({ 'lighting.ceiling': { observed: { power: false } } }),
     );
-    adapter.setBrokerConnected(true);
     await settle();
     const before = mqtt.published.length;
     adapter.observe();
@@ -348,12 +313,11 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('falls back to intent until the lamp reports', async () => {
-    const { mqtt, adapter } = setup(
+    const { mqtt } = setup(
       room({
         'lighting.ceiling': { desired: { power: true, brightness: 55 } },
       }),
     );
-    adapter.setBrokerConnected(true);
     await settle();
     expect(JSON.parse(mqtt.last('lugn/assistant/taklampan/state')!)).toEqual({
       state: 'ON',
@@ -363,22 +327,11 @@ describe('AssistantEntitiesMqttAdapter', () => {
   });
 
   it('reports a failed command and keeps serving later ones', async () => {
-    const mqtt = new FakeMqtt();
-    const warnings: string[] = [];
-    const calls: AssistantCommand[] = [];
-    const adapter = new AssistantEntitiesMqttAdapter({
-      config: CONFIG,
-      mqtt,
-      getState: () => room({}),
-      invoke: (command) => {
-        calls.push(command);
-        return calls.length === 1
-          ? Promise.reject(new Error('scene_not_found'))
-          : Promise.resolve({});
-      },
-      onWarning: (message) => warnings.push(message),
-    });
-    adapter.setBrokerConnected(true);
+    const { mqtt, calls, warnings } = setup(room({}), (count) =>
+      count === 1
+        ? Promise.reject(new Error('scene_not_found'))
+        : Promise.resolve({}),
+    );
     mqtt.send('lugn/assistant/mysljus/set', 'ON');
     mqtt.send('lugn/assistant/fokus/set', 'ON');
     await settle();
@@ -388,7 +341,6 @@ describe('AssistantEntitiesMqttAdapter', () => {
 
   it('marks the entities offline on stop and stops listening', async () => {
     const { mqtt, adapter, calls } = setup(room({}));
-    adapter.setBrokerConnected(true);
     await settle();
     await adapter.stop();
     expect(mqtt.published.at(-1)).toEqual({

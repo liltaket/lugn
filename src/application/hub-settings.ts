@@ -12,6 +12,7 @@ import {
   type HubSettings,
 } from '../core/hub-settings.js';
 import type { Condition, HubRule } from '../core/hub-rules.js';
+import { MUSIC_MODE_LABELS, MUSIC_MODES } from '../core/music-light/modes.js';
 import type { DisplayPowerSettingsService } from './display-power-settings-service.js';
 import type { PresenceFeedback } from './presence-feedback.js';
 
@@ -28,6 +29,12 @@ export type HubSettingsDependencies = {
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
   /** Offered only when a radar is configured next to the doorway sensor. */
   radar?: boolean;
+  /** Offered only when the monitor bar's rear light has a music mode. */
+  musicLight?: boolean;
+  /** Beat settings offered for the lamps that can follow the beat. */
+  beat?: { rear: boolean; under: boolean };
+  /** Offered only when the Duolingo reminder is set up. */
+  duolingo?: boolean;
   /** Told after every change to Lugn's own settings. */
   onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
@@ -250,6 +257,50 @@ export class HubSettingsService {
           value: this.settings.radarBubble,
         },
         apply: (value) => this.saveOwn({ radarBubble: value as boolean }),
+      });
+    if (this.options.musicLight)
+      entries.push({
+        item: {
+          id: 'musicLight',
+          label: 'Bakljuset följer musiken',
+          kind: 'toggle',
+          value: this.settings.musicLight,
+        },
+        apply: (value) => this.saveOwn({ musicLight: value as boolean }),
+      });
+    const beat = this.options.beat;
+    const beatChoices = [
+      { value: 0, label: 'Som scenen' },
+      ...MUSIC_MODES.map((mode, index) => ({
+        value: index + 1,
+        label: MUSIC_MODE_LABELS[mode],
+      })),
+    ];
+    const beatRows: Array<['rearBeat' | 'underBeat', string, boolean]> = [
+      ['rearBeat', 'Bakljuset i takt med musiken', beat?.rear === true],
+      ['underBeat', 'Ljuset under bordet i takt', beat?.under === true],
+    ];
+    for (const [id, label, offered] of beatRows)
+      if (offered)
+        entries.push({
+          item: {
+            id,
+            label,
+            kind: 'choice',
+            value: this.settings[id],
+            choices: beatChoices,
+          },
+          apply: (value) => this.saveOwn({ [id]: value as number }),
+        });
+    if (this.options.duolingo)
+      entries.push({
+        item: {
+          id: 'duolingo',
+          label: 'Duolingo-påminnelser',
+          kind: 'toggle',
+          value: this.settings.duolingo ?? true,
+        },
+        apply: (value) => this.saveOwn({ duolingo: value as boolean }),
       });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],

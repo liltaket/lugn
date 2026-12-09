@@ -1,6 +1,20 @@
 import { z } from 'zod';
+import { mayNameEntity } from './home-assistant-entity-filter.js';
 import type { Clock } from '../core/clock.js';
 import { WledCctController, WledCctMappingsSchema } from './wled-cct.js';
+import {
+  Lamp15ConfigSchema,
+  Lamp15Controller,
+  Lamp15UnreachableError,
+  type Lamp15Config,
+  type Lamp15Transport,
+} from './lamp15.js';
+import {
+  Lb100ConfigSchema,
+  Lb100Controller,
+  type Lb100Config,
+  type Lb100Transport,
+} from './lb100.js';
 import {
   SemanticLightingIdSchema,
   LightingValuesSchema,
@@ -105,6 +119,28 @@ export type HomeAssistantLightingConfig = z.input<
   typeof HomeAssistantLightingConfigSchema
 >;
 
+export type HomeAssistantLightingOptions = {
+  /**
+   * The lamp15 bar's native firmware drives its two targets; their Home
+   * Assistant entities (the stock firmware) are the fallback while the native
+   * firmware does not answer.
+   */
+  lamp15?: {
+    config: Lamp15Config;
+    transport: Lamp15Transport;
+    log?: (message: string) => void;
+  };
+  /**
+   * The Cleverio LB100 strip on its native firmware. Its target is not a
+   * Home Assistant entity: Lugn drives it directly, with no fallback.
+   */
+  lb100?: {
+    config: Lb100Config;
+    transport: Lb100Transport;
+    log?: (message: string) => void;
+  };
+};
+
 const HomeAssistantStateSchema = z.object({
   entity_id: HomeAssistantEntityIdSchema,
   state: z.string(),
@@ -143,6 +179,10 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   private readonly colorModesByTarget = new Map<string, Set<string>>();
   private readonly lastUpdatedByTarget = new Map<string, number>();
   private readonly wledCct: WledCctController;
+  private readonly lamp15Controller: Lamp15Controller | undefined;
+  /** Latest Home Assistant state per lamp15 target, replayed on fallback. */
+  private readonly lamp15HaStates = new Map<string, unknown>();
+  private readonly lb100Controller: Lb100Controller | undefined;
   private wledPollTimer: ReturnType<Clock['setTimeout']> | undefined;
   private serviceCaller: HomeAssistantServiceCaller | undefined;
 
@@ -150,6 +190,7 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     config: HomeAssistantLightingConfig,
     private readonly transport: typeof fetch,
     private readonly clock: Clock,
+    options: HomeAssistantLightingOptions = {},
   ) {
     const parsedConfig = HomeAssistantLightingConfigSchema.parse(config);
     this.baseUrl = parsedConfig.baseUrl.replace(/\/+$/, '');
@@ -167,6 +208,65 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         semanticId,
       ]),
     );
+    if (options.lamp15) {
+      const lamp15Config = Lamp15ConfigSchema.parse(options.lamp15.config);
+      for (const target of [
+        lamp15Config.front.target,
+        lamp15Config.rear.target,
+      ])
+        if (
+          !(target in parsedConfig.entities) ||
+          target in parsedConfig.wledCct
+        )
+          throw new Error(
+            `lamp15 target ${target} must be mapped in entities (its fallback) and not be a WLED CCT target`,
+          );
+      this.lamp15Controller = new Lamp15Controller(
+        lamp15Config,
+        options.lamp15.transport,
+        clock,
+        (observation) => this.emit(observation),
+        (link) => {
+          if (link === 'down')
+            for (const state of this.lamp15HaStates.values())
+              this.acceptStateChangedEvent(state);
+        },
+        options.lamp15.log,
+      );
+    }
+    if (options.lb100) {
+      const lb100Config = Lb100ConfigSchema.parse(options.lb100.config);
+      if (
+        lb100Config.target in parsedConfig.entities ||
+        this.lamp15Controller?.has(lb100Config.target)
+      )
+        throw new Error(
+          `LB100 target ${lb100Config.target} must not be a Home Assistant entity or a lamp15 target`,
+        );
+      this.lb100Controller = new Lb100Controller(
+        lb100Config,
+        options.lb100.transport,
+        clock,
+        (observation) => this.emit(observation),
+        options.lb100.log,
+      );
+    }
+  }
+
+  /** The native LB100 strip controller, when configured. */
+  get lb100(): Lb100Controller | undefined {
+    return this.lb100Controller;
+  }
+
+  /** The native lamp15 controller, when configured (for rear streaming). */
+  get lamp15(): Lamp15Controller | undefined {
+    return this.lamp15Controller;
+  }
+
+  /** Stops device polling and closes device sockets. */
+  close(): void {
+    this.lamp15Controller?.close();
+    this.lb100Controller?.close();
   }
 
   /**
@@ -179,6 +279,10 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
 
   async dispatch(command: LightingCommand): Promise<void> {
     LightingValuesSchema.parse(command.values);
+    if (this.lb100Controller?.target === command.target) {
+      await this.lb100Controller.dispatch(command);
+      return;
+    }
     const entityId = this.entityBySemanticId.get(command.target);
     if (!entityId) {
       throw new Error(
@@ -189,6 +293,17 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     if (this.wledCct.has(command.target)) {
       await this.wledCct.dispatch(command);
       return;
+    }
+
+    const lamp15 = this.lamp15Controller;
+    if (lamp15?.has(command.target) && lamp15.link !== 'down') {
+      try {
+        await lamp15.dispatch(command);
+        return;
+      } catch (error) {
+        // Not answering: the stock firmware may be running, try its entity.
+        if (!(error instanceof Lamp15UnreachableError)) throw error;
+      }
     }
 
     if (
@@ -212,6 +327,11 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         data['color_temp_kelvin'] = command.values.colorTemperature;
       // Home Assistant drops this for lights without transition support.
       if (command.immediate) data['transition'] = immediateTransitionSeconds;
+      else if (command.transitionMs !== undefined)
+        data['transition'] = Math.max(
+          immediateTransitionSeconds,
+          command.transitionMs / 1000,
+        );
     }
 
     const isUnreliableCleverioOff =
@@ -334,9 +454,16 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   subscribe(listener: (observation: LightingObservation) => void): () => void {
     this.listeners.add(listener);
     this.scheduleWledPoll();
+    this.lamp15Controller?.start();
+    this.lb100Controller?.start();
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
+        this.lamp15Controller?.stop();
+        this.lb100Controller?.stop();
+        this.lb100Controller?.invalidate();
+        for (const target of this.lamp15Controller?.targets ?? [])
+          this.lamp15Controller?.invalidate(target);
         if (this.wledPollTimer !== undefined)
           this.clock.clearTimeout(this.wledPollTimer);
         this.wledPollTimer = undefined;
@@ -367,6 +494,8 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
    * read asynchronously from the device rather than trusting HA attributes.
    */
   acceptStateChangedEvent(payload: unknown): boolean {
+    if (!mayNameEntity(payload, (id) => this.semanticIdByEntity.has(id)))
+      return false;
     const eventEnvelope = HomeAssistantWebSocketEventSchema.safeParse(payload);
     let eventData: unknown = payload;
     if (eventEnvelope.success) {
@@ -404,6 +533,13 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
       supportedModes.every((mode) => typeof mode === 'string')
     )
       this.colorModesByTarget.set(target, new Set(supportedModes));
+
+    // The stock firmware's entity only speaks for the lamp while the native
+    // firmware is not answering.
+    if (this.lamp15Controller?.has(target)) {
+      this.lamp15HaStates.set(target, data);
+      if (this.lamp15Controller.link === 'native') return true;
+    }
 
     // HA does not expose the white channel on a pure CCT entity. Its apparent
     // brightness must not confirm a strip whose white channel is still zero.

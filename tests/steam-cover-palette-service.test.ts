@@ -2,14 +2,13 @@ import jpeg from 'jpeg-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FakeClock } from '../src/core/clock.js';
 import { SteamCoverPaletteService } from '../src/runtime/steam-cover-palette-service.js';
+import { flush as microtasks } from './support/async.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
-const flush = async () => {
-  for (let i = 0; i < 60; i++) await Promise.resolve();
-};
+const flush = () => microtasks(60);
 
 function orangeJpeg(): Uint8Array {
   const width = 32;
@@ -18,6 +17,11 @@ function orangeJpeg(): Uint8Array {
   for (let i = 0; i < data.length; i += 4) data.set([230, 110, 20, 255], i);
   return jpeg.encode({ data, width, height }, 92).data;
 }
+const greyJpeg = () =>
+  jpeg.encode(
+    { data: Buffer.alloc(32 * 32 * 4, 128), width: 32, height: 32 },
+    90,
+  ).data;
 
 type Reply = { status?: number; type?: string; body?: Uint8Array };
 function fixture(replies: Record<string, Reply>) {
@@ -102,11 +106,8 @@ describe('steam cover palette', () => {
   });
 
   it('remembers a cover without colour instead of asking again', async () => {
-    const grey = Buffer.alloc(32 * 32 * 4, 128);
     const f = fixture({
-      'library_600x900.jpg': {
-        body: jpeg.encode({ data: grey, width: 32, height: 32 }, 90).data,
-      },
+      'library_600x900.jpg': { body: greyJpeg() },
     });
     f.service.current('5');
     await flush();
@@ -118,11 +119,8 @@ describe('steam cover palette', () => {
   });
 
   it('uses the colourful header when the portrait cover has no colour', async () => {
-    const grey = Buffer.alloc(32 * 32 * 4, 128);
     const f = fixture({
-      'library_600x900.jpg': {
-        body: jpeg.encode({ data: grey, width: 32, height: 32 }, 90).data,
-      },
+      'library_600x900.jpg': { body: greyJpeg() },
       'header.jpg': { body: orangeJpeg() },
     });
     f.service.current('7');

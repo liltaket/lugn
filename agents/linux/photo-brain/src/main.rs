@@ -64,64 +64,60 @@ fn real_main() -> Result<ExitCode> {
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, stop.clone()).context("install signal handler")?;
     }
-    let (models_dir, threads) = (config.models_dir.clone(), config.threads);
-    let factory: AnalyzerFactory = Box::new(move || infer::open(&models_dir, threads));
-    let no_models: AnalyzerFactory = Box::new(|| bail!("not opened for this command"));
-
-    match command.as_str() {
-        "run" | "once" => {
-            let token = Token::from_env()?;
-            let mut brain = Brain::new(config, token, DownloadRules::apple(), factory, stop)?;
-            if command == "run" {
-                eprintln!("lugn-photo-brain {} running", env!("CARGO_PKG_VERSION"));
-                brain.run();
-            } else {
-                let report = brain.cycle(None)?;
-                let published = match report.published {
-                    Published::Nothing => "nothing to publish".to_string(),
-                    Published::Unchanged => "bundle unchanged".to_string(),
-                    Published::Sent { photos, .. } => format!("published {photos} pictures"),
-                };
-                println!(
-                    "{} listed, {} downloaded, {} analysed, {published}",
-                    report.listed, report.downloaded, report.analysed
-                );
-                if let Some(trouble) = report.trouble {
-                    bail!("{trouble}");
-                }
-            }
-        }
-        "status" => {
-            let (token, ask_lugn) = match Token::from_env() {
-                Ok(token) => (token, true),
-                Err(_) => {
+    // Only `run` and `once` need Lugn's token and the models; the others use
+    // the token when it is set.
+    let (token, online) = match command.as_str() {
+        "run" | "once" => (Token::from_env()?, true),
+        "status" | "calibrate" | "export-bundle" => match Token::from_env() {
+            Ok(token) if command != "export-bundle" => (token, true),
+            _ => {
+                if command == "status" {
                     eprintln!("{} is not set; Lugn's side is not shown", config::TOKEN_ENV);
-                    (Token::new("unset".into())?, false)
                 }
-            };
-            let mut brain = Brain::new(config, token, DownloadRules::apple(), no_models, stop)?;
-            print!("{}", brain.status(ask_lugn)?);
-        }
-        "calibrate" => {
-            let (token, online) = match Token::from_env() {
-                Ok(token) => (token, true),
-                Err(_) => (Token::new("unset".into())?, false),
-            };
-            let mut brain = Brain::new(config, token, DownloadRules::apple(), no_models, stop)?;
-            print!("{}", brain.calibration(online)?);
-        }
-        "export-bundle" => {
-            let [file] = rest.as_slice() else {
-                bail!("export-bundle needs exactly one file argument");
-            };
-            let token = Token::new("unused".into())?;
-            let mut brain = Brain::new(config, token, DownloadRules::apple(), no_models, stop)?;
-            let photos = brain.export(&PathBuf::from(file))?;
-            println!("wrote {photos} pictures to {file}");
-        }
+                (Token::new("unset".into())?, false)
+            }
+        },
         other => {
             eprintln!("unknown command {other:?}\n\n{USAGE}");
             return Ok(ExitCode::from(2));
+        }
+    };
+    let (models_dir, threads) = (config.models_dir.clone(), config.threads);
+    let factory: AnalyzerFactory = if matches!(command.as_str(), "run" | "once") {
+        Box::new(move || infer::open(&models_dir, threads))
+    } else {
+        Box::new(|| bail!("not opened for this command"))
+    };
+    let mut brain = Brain::new(config, token, DownloadRules::apple(), factory, stop)?;
+
+    match command.as_str() {
+        "run" => {
+            eprintln!("lugn-photo-brain {} running", env!("CARGO_PKG_VERSION"));
+            brain.run();
+        }
+        "once" => {
+            let report = brain.cycle(None)?;
+            let published = match report.published {
+                Published::Nothing => "nothing to publish".to_string(),
+                Published::Unchanged => "bundle unchanged".to_string(),
+                Published::Sent { photos, .. } => format!("published {photos} pictures"),
+            };
+            println!(
+                "{} listed, {} downloaded, {} analysed, {published}",
+                report.listed, report.downloaded, report.analysed
+            );
+            if let Some(trouble) = report.trouble {
+                bail!("{trouble}");
+            }
+        }
+        "status" => print!("{}", brain.status(online)?),
+        "calibrate" => print!("{}", brain.calibration(online)?),
+        _ => {
+            let [file] = rest.as_slice() else {
+                bail!("export-bundle needs exactly one file argument");
+            };
+            let photos = brain.export(&PathBuf::from(file))?;
+            println!("wrote {photos} pictures to {file}");
         }
     }
     Ok(ExitCode::SUCCESS)

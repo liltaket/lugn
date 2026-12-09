@@ -210,14 +210,16 @@ async function post(
   fetcher: FetchLike,
   url: string,
   body: unknown,
+  signal?: AbortSignal,
 ): Promise<{ status: number; json: unknown }> {
   let response;
   try {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     response = await fetcher(url, {
       method: 'POST',
       body: JSON.stringify(body),
       headers: { 'content-type': 'text/plain' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'error',
     });
   } catch {
@@ -229,7 +231,7 @@ async function post(
       new TextDecoder().decode(await readCapped(response, MAX_JSON_BYTES)),
     );
   } catch {
-    json = null;
+    /* no JSON body: the status decides */
   }
   return { status: response.status, json };
 }
@@ -257,9 +259,8 @@ function decodeLocation(
  * The location blob is a tiny `bplist00` dictionary of short ASCII keys and
  * doubles. Only its numbers are read; anything else yields an empty map.
  */
-export function parseBinaryPlistReals(data: Buffer): Map<string, number> {
-  return plistNumbers(data, 4096);
-}
+export const parseBinaryPlistReals = (data: Buffer): Map<string, number> =>
+  plistNumbers(data, 4096);
 
 const text = (input: unknown): string | null => {
   if (typeof input !== 'string' || input === '') return null;
@@ -370,25 +371,33 @@ function downloadUrl(resource: unknown): string | null {
   return url;
 }
 
+/** A record's `<prefix>Res` download with its size; null without both. */
+function resource(
+  record: CloudRecord | undefined,
+  prefix: string,
+): { url: string; width: number; height: number; type: unknown } | null {
+  const url = downloadUrl(value(record, `${prefix}Res`));
+  const width = num(value(record, `${prefix}Width`));
+  const height = num(value(record, `${prefix}Height`));
+  if (url === null || width <= 0 || height <= 0) return null;
+  return { url, width, height, type: value(record, `${prefix}FileType`) };
+}
+
 function pickRendition(
   asset: CloudRecord | undefined,
   master: CloudRecord,
 ): { url: string; width: number; height: number; version: string } | null {
   const records = { asset, master };
   for (const [on, prefix] of RENDITIONS) {
-    const record = records[on];
-    const url = downloadUrl(value(record, `${prefix}Res`));
-    if (url === null) continue;
-    const type = value(record, `${prefix}FileType`);
-    if (type !== undefined && !IMAGE_TYPES.has(String(type))) continue;
-    const width = num(value(record, `${prefix}Width`));
-    const height = num(value(record, `${prefix}Height`));
-    if (width <= 0 || height <= 0) continue;
+    const found = resource(records[on], prefix);
+    if (!found) continue;
+    if (found.type !== undefined && !IMAGE_TYPES.has(String(found.type)))
+      continue;
     return {
-      url,
-      width,
-      height,
-      version: String(value(record, `${prefix}Fingerprint`) ?? ''),
+      url: found.url,
+      width: found.width,
+      height: found.height,
+      version: String(value(records[on], `${prefix}Fingerprint`) ?? ''),
     };
   }
   return null;
@@ -408,20 +417,12 @@ function pickOriginal(
     [master, 'resOriginal'],
   ];
   for (const [record, prefix] of candidates) {
-    const url = downloadUrl(value(record, `${prefix}Res`));
-    if (url === null) continue;
-    const type = String(value(record, `${prefix}FileType`) ?? '');
+    const found = resource(record, prefix);
+    if (!found) continue;
+    const type = String(found.type ?? '');
     if (type !== '' && !ORIGINAL_TYPES.has(type)) continue;
-    const width = num(value(record, `${prefix}Width`));
-    const height = num(value(record, `${prefix}Height`));
-    if (width <= 0 || height <= 0) continue;
-    return {
-      kind: 'original',
-      url,
-      width,
-      height,
-      ...(type === '' ? {} : { type }),
-    };
+    const { url, width, height } = found;
+    return { kind: 'original', url, width, height, ...(type ? { type } : {}) };
   }
   return null;
 }
@@ -431,14 +432,19 @@ const isVideo = (master: CloudRecord): boolean => {
   return /movie|video|mpeg|avi|3gpp/.test(type);
 };
 
+/** `signal` aborts every request of the read, e.g. when Lugn stops. */
 export async function readSharedAlbum(
   link: string,
   fetcher: FetchLike,
+  signal?: AbortSignal,
 ): Promise<AlbumListing> {
   const token = parseAlbumToken(link);
-  const resolved = await post(fetcher, RESOLVE_URL, {
-    shortGUIDs: [{ value: token, shouldFetchRootRecord: true }],
-  });
+  const resolved = await post(
+    fetcher,
+    RESOLVE_URL,
+    { shortGUIDs: [{ value: token, shouldFetchRootRecord: true }] },
+    signal,
+  );
   const item = (
     resolved.json as { results?: Array<Record<string, unknown>> } | null
   )?.results?.[0];
@@ -489,21 +495,26 @@ export async function readSharedAlbum(
   let marker: unknown;
   let truncated = false;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const answer = await post(fetcher, queryUrl, {
-      zoneID: item['zoneID'],
-      resultsLimit: PAGE_SIZE,
-      query: {
-        recordType: QUERY_TYPE,
-        filterBy: [
-          {
-            fieldName: 'direction',
-            comparator: 'EQUALS',
-            fieldValue: { value: 'ASCENDING', type: 'STRING' },
-          },
-        ],
+    const answer = await post(
+      fetcher,
+      queryUrl,
+      {
+        zoneID: item['zoneID'],
+        resultsLimit: PAGE_SIZE,
+        query: {
+          recordType: QUERY_TYPE,
+          filterBy: [
+            {
+              fieldName: 'direction',
+              comparator: 'EQUALS',
+              fieldValue: { value: 'ASCENDING', type: 'STRING' },
+            },
+          ],
+        },
+        ...(marker === undefined ? {} : { continuationMarker: marker }),
       },
-      ...(marker === undefined ? {} : { continuationMarker: marker }),
-    });
+      signal,
+    );
     if (answer.status === 401 || answer.status === 403)
       throw new AlbumError('refused', 'iCloud refused anonymous access.');
     const body = answer.json as {

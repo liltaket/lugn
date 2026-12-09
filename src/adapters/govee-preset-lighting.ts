@@ -282,6 +282,9 @@ export class GoveePresetLightingAdapter implements LightingAdapter {
           target: command.target,
           values,
           ...(command.immediate ? { immediate: true } : {}),
+          ...(command.transitionMs === undefined
+            ? {}
+            : { transitionMs: command.transitionMs }),
         });
       } catch (error) {
         await restore?.catch(() => undefined);

@@ -7,6 +7,45 @@ For implemented music ownership, restart, clock and reconnect coverage, see
 future capabilities; source-context ownership and durable routines are not
 implemented guarantees.
 
+## Test layout and CI
+
+Tests live in `tests/` as one vitest file per subject (`*.test.ts`, a few
+`.test.mjs` for plain-JavaScript scripts), plus the shell tests
+`tests/install-*.test.sh`. Shared builders and fakes are in `tests/support/`;
+use them instead of copying a setup into a new file:
+
+| Module                            | Gives                                                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `async.ts`                        | `flush(rounds)` microtask turns, `deferred()`                                                                             |
+| `net.ts`                          | `freePort()` (TCP) and `freeUdpPort()` on 127.0.0.1                                                                       |
+| `browser-script.ts`               | `runBrowserScript(context, 'web/x.js')`: runs a browser script in a vm context under its file name, so coverage counts it |
+| `lighting.ts`                     | the engine builder for lighting, scene and presence tests                                                                 |
+| `music.ts`                        | `musicRoom()`: an engine with music players on a `FakeClock`, simulated or Home Assistant adapter                         |
+| `govee-engine.ts`                 | the Govee preset engine and socket stack                                                                                  |
+| `mqtt.ts`                         | fake MQTT port and runtime subscribers                                                                                    |
+| `runtime.ts`                      | the whole runtime with fake Home Assistant, MQTT and config directory                                                     |
+| `hub-dom.ts`, `hub-server.ts`     | fake DOM for `src/ui/display.js`, display server on a free port                                                           |
+| `panel-dom.ts`                    | fake DOM for the `web/` panel scripts                                                                                     |
+| `photo-camera.ts`                 | operator server, panel sign-in and camera stack                                                                           |
+| `fake-lamp15.ts`, `fake-lb100.ts` | the lamp firmwares on a fake LAN                                                                                          |
+
+`npm run check` runs format, lint, typecheck, vitest and the install-script
+tests. `npm run test:coverage` runs vitest with v8 coverage over `src/`,
+`web/` and the browser extension (`coverage/index.html`). Tests that cut
+functions out of `web/app.js` run edited text, so that file is not counted.
+
+GitHub Actions run on pull requests and pushes to `main`, each only when its
+paths change, and cancel a run superseded by a newer push:
+
+- **Node** (`.github/workflows/node.yml`): `npm run check`, and in parallel
+  the coverage run, whose report is uploaded as the `coverage` artifact with
+  totals on the run page. Changes that touch only Rust, C or Python skip it.
+- **Linux desktop agent** (`linux-agent.yml`): the `agents/linux` crate with
+  its MQTT, D-Bus and install tests.
+- **Hub pointer agent**, **Photo brain**, **Ambilight**: `cargo fmt --check`,
+  `clippy -D warnings` and `cargo test` for each crate; Ambilight also runs the
+  web UI Python tests and the LB100 and lamp15 firmware host tests.
+
 ## Deterministic domain tests
 
 Use an injectable clock and simulated events.
@@ -56,6 +95,38 @@ are restored on the next entry; an early occupied return cancels expiry. Unknown
 5. expose degraded/unreachable state;
 6. device returns;
 7. reconcile toward current effective desired state.
+
+## Randomised room simulations
+
+Two seeded simulations run the real engine with simulated lamps through long,
+random sequences of realistic events, and check the documented rules on every
+command and at the end of each run. A failing seed replays exactly.
+
+- `tests/room-presence-scenarios.test.ts`: presence that is occupied,
+  confirmed empty or unknown, scene selection, hand adjustments from Lugn and
+  from the lamps themselves, lamps that answer within 0-1.2 s and lost
+  feedback. Checks: unknown presence never switches a lamp off that should be
+  on, presence alone never changes the remembered scene or adjustments, an
+  empty room is dark except for lamps a person switched on while it was empty,
+  and an occupied room converges on the remembered look.
+- `tests/dynamic-lighting-scenarios.test.ts`: Musik and Dynamisk with the
+  computer and browser context (working, idle, locked, a film playing and
+  paused, video in a window, the video site's home page, mail or another
+  application in front of a paused video, full-screen and windowed games,
+  the computer offline), music, presence, home/away, scenes, hand adjustments
+  and a Govee app effect, with lamps that answer within 0-1.5 s on every
+  other run and the time-of-day curve on every third. Checks on each command
+  the controller sends: the scene is a dynamic one, the room is occupied and
+  someone is home, the lamp has no hand adjustment and no external control,
+  and the lamp's commands are at least `glide.stepMs` apart. After an hour and
+  ten minutes without changes the lamps match the plan for the current inputs
+  (within the day curve's 2 % / 100 K step), and the next ten minutes send
+  nothing (in the evening, only the curve's own small steps).
+
+Each runs 12 seeds by default. `LUGN_FUZZ_SEEDS` and `LUGN_FUZZ_BASE` choose
+more or other seeds, for example
+`LUGN_FUZZ_SEEDS=300 npx vitest run tests/dynamic-lighting-scenarios.test.ts`.
+They prove the software rules, not lamp behaviour.
 
 ## Music tests
 

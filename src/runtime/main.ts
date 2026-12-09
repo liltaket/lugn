@@ -50,6 +50,28 @@ import {
   type GoveeControlClient,
 } from '../adapters/govee-preset-lighting.js';
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
+import { AmbilightRequest } from '../application/lamp15-ambilight.js';
+import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import { Lb100MusicLightController } from '../application/lb100-music-light.js';
+import { AudioFeaturesReceiver } from '../adapters/audio-features.js';
+import { createAudioFeaturesTransport } from './audio-features-transport.js';
+import {
+  resolveMusicProfile,
+  type MusicModeName,
+} from '../core/music-light/index.js';
+import { beatSettingProfile } from '../core/hub-settings.js';
+import { underDeskAnswer } from '../core/lamp15-ambilight.js';
+import { isHumanActor } from '../core/automation-holds.js';
+import {
+  RoomDialService,
+  dialExcludedTargets,
+  type DialView,
+  type RoomDialEvent,
+} from '../application/room-dial.js';
+import { ArtworkLightService } from './artwork-light-service.js';
+import { createLamp15Transport } from './lamp15-transport.js';
+import { createLb100Transport } from './lb100-transport.js';
+import { DeviceInfoApi } from '../application/device-info-api.js';
 import { HomeAssistantSwitchAdapter } from '../adapters/home-assistant-switch.js';
 import {
   HomeAssistantWebSocketTransport,
@@ -62,6 +84,15 @@ import { PresenceFeedback } from '../application/presence-feedback.js';
 import { PresenceFeedbackSettingsStore } from './presence-feedback-settings-store.js';
 import { HubSettingsStore } from './hub-settings-store.js';
 import { HubSettingsService } from '../application/hub-settings.js';
+import {
+  DuolingoReminder,
+  type LessonSource,
+} from '../application/duolingo-reminder.js';
+import { DuolingoApi } from '../application/duolingo-api.js';
+import {
+  DuolingoProfileSource,
+  HomeAssistantLessonSource,
+} from '../adapters/duolingo-profile.js';
 import {
   Stl27lMqttPresenceAdapter,
   type Stl27lPresenceMqttSubscriber,
@@ -118,7 +149,12 @@ import {
   type MqttSubscriberConfig,
   type MqttSubscriberStatus,
 } from './mqttjs-subscriber.js';
-import { loadRuntimeConfig, RuntimeConfigError } from './config.js';
+import {
+  loadRuntimeConfig,
+  musicLampTuning,
+  RuntimeConfigError,
+  type RuntimeConfig,
+} from './config.js';
 import { exitWhenLingering } from './exit-when-lingering.js';
 
 export type LugnRuntime = {
@@ -148,10 +184,19 @@ export type LugnRuntimeDependencies = {
   createSensorSocket?: SensorSocketFactory;
   wiimTransport?: WiimTransport;
   wiimUpnpSubscriber?: WiimUpnpSubscriber;
+  /**
+   * How long startup waits for the Home Assistant subscription before it
+   * seeds over REST alone; 0 seeds over REST at once.
+   */
+  homeAssistantSubscribeWaitMs?: number;
 };
 
 /** Upper bound on the post-connect state query, beyond its own fetch timeout. */
 const homeAssistantSyncDeadlineMs = 15_000;
+/** How long startup waits for the WebSocket subscription before seeding over REST. */
+const homeAssistantSubscribeWaitMs = 2_000;
+/** Lamp reports in quick succession share one state publication. */
+const lampReportPublicationIntervalMs = 100;
 
 /** Starts the local Lugn host and its configured Home Assistant/MQTT links. */
 export async function startRuntime(
@@ -178,6 +223,26 @@ export async function startRuntime(
     },
     homeAssistantFetch,
     systemClock,
+    {
+      ...(config.lamp15
+        ? {
+            lamp15: {
+              config: withoutAmbilight(config.lamp15),
+              transport: createLamp15Transport(),
+              log: (message: string) => console.info(`[lugn] ${message}`),
+            },
+          }
+        : {}),
+      ...(config.lb100
+        ? {
+            lb100: {
+              config: config.lb100,
+              transport: createLb100Transport(),
+              log: (message: string) => console.info(`[lugn] ${message}`),
+            },
+          }
+        : {}),
+    },
   );
   const goveeLighting = config.govee
     ? new GoveePresetLightingAdapter(
@@ -276,7 +341,10 @@ export async function startRuntime(
   const homeAssistantPrinter = config.homeAssistant.printer
     ? new HomeAssistantPrinterAdapter(config.homeAssistant.printer, systemClock)
     : undefined;
-  const deviceIds = Object.keys(config.homeAssistant.entities);
+  const deviceIds = [
+    ...Object.keys(config.homeAssistant.entities),
+    ...(config.lb100 ? [config.lb100.target] : []),
+  ];
   const baseScenes = withRoomPresets(config.scenes ?? defaultScenes, deviceIds);
   const defaultSceneId = resolveRoomDefaultSceneId(
     config.defaultSceneId,
@@ -406,6 +474,11 @@ export async function startRuntime(
       ? {}
       : { musicVolumeSettingsGeneration: volumeSettingsStore.generation }),
     prelight: config.prelight,
+    ...(config.lamp15 ? { dialTurnFadeMs: config.lamp15.dial.turnFadeMs } : {}),
+    // A burst of lamp reports (a dial turn, a scene) publishes about once per
+    // interval instead of once per report: on the Pi each publication costs
+    // more CPU than a lamp's round trip (docs/LIGHTING.md#fast-path).
+    reportPublicationIntervalMs: lampReportPublicationIntervalMs,
     ...(config.windowLighting === undefined
       ? {}
       : { windowLighting: config.windowLighting }),
@@ -455,8 +528,8 @@ export async function startRuntime(
     }, 30_000);
     goveeRefreshTimer.unref();
   }
-  const homeAssistantSun = new HomeAssistantSunAdapter((elevation) => {
-    void engine.handleSunElevation(elevation);
+  const homeAssistantSun = new HomeAssistantSunAdapter((elevation, rising) => {
+    void engine.handleSunElevation(elevation, rising);
   });
   const homeAssistantHomePresence = new HomeAssistantHomePresenceAdapter(
     config.homeAssistant.homePresence ?? {
@@ -497,8 +570,6 @@ export async function startRuntime(
   const presenceIngress = new PresenceEventIngress((event) =>
     engine.handleEvent(event),
   );
-  // Render the chimes now, so a sensor event never waits for one.
-  warmChimes();
   const presenceFeedbackStore = new PresenceFeedbackSettingsStore(
     `${lightingIntentPath}.presence-feedback.json`,
     (message) => console.warn(`[lugn] ${message}`),
@@ -601,6 +672,7 @@ export async function startRuntime(
         ? {}
         : { musicTarget: allMusicTargetIds[0] }),
     },
+    log: (message) => console.info(`[lugn] ${message}`),
   });
   const intelligenceStore = new IntelligenceSettingsStore(
     `${lightingIntentPath}.intelligence.json`,
@@ -660,17 +732,63 @@ export async function startRuntime(
     ),
   });
   const opticalAgents = new Map<string, OpticalAgentSource>();
-  const experience = new OpticalSwitchApi(
-    new DisplayPowerApi(
-      new IntelligenceApi(
-        new RoutineApi(routines, routineStore),
-        computerIntelligence.service,
+  // The optional Duolingo reminder (docs/DUOLINGO.md). Its switch lives with
+  // the Hub settings, which are made further down.
+  const duolingoConfig = config.duolingo?.enabled ? config.duolingo : undefined;
+  const duolingoEntity =
+    duolingoConfig?.source.type === 'homeAssistant'
+      ? new HomeAssistantLessonSource(duolingoConfig.source.entityId)
+      : undefined;
+  const duolingoSettings: { current: HubSettingsService | undefined } = {
+    current: undefined,
+  };
+  let duolingoSource: LessonSource | undefined;
+  if (duolingoEntity) {
+    const entity = duolingoEntity;
+    duolingoSource = {
+      kind: 'push',
+      current: () => entity.current(),
+      subscribe: (listener) => entity.subscribe(listener),
+    };
+  } else if (duolingoConfig?.source.type === 'duolingo') {
+    const profile = new DuolingoProfileSource({
+      username: duolingoConfig.source.username,
+    });
+    duolingoSource = { kind: 'poll', read: (today) => profile.read(today) };
+  }
+  const duolingoReminder =
+    duolingoConfig && duolingoSource
+      ? new DuolingoReminder({
+          clock: systemClock,
+          config: duolingoConfig,
+          engine,
+          source: duolingoSource,
+          enabled: () => duolingoSettings.current?.own().duolingo ?? true,
+          setEnabled: async (value) => {
+            if (!duolingoSettings.current)
+              throw new Error('duolingo_switch_unavailable');
+            await duolingoSettings.current.set('duolingo', value);
+          },
+          log: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  const baseExperience = new DeviceInfoApi(
+    new OpticalSwitchApi(
+      new DisplayPowerApi(
+        new IntelligenceApi(
+          new RoutineApi(routines, routineStore),
+          computerIntelligence.service,
+        ),
+        displaySettings,
       ),
-      displaySettings,
+      opticalSwitchSettings,
+      opticalAgents,
     ),
-    opticalSwitchSettings,
-    opticalAgents,
+    homeAssistantLighting.lb100 ? [homeAssistantLighting.lb100] : [],
   );
+  const experience = duolingoReminder
+    ? new DuolingoApi(baseExperience, duolingoReminder)
+    : baseExperience;
   let syncingHomeAssistantStates = false;
   let homeAssistantConnection: HomeAssistantConnection | undefined;
   const trustedMusicTargets = new Set<string>();
@@ -781,12 +899,15 @@ export async function startRuntime(
   const gameCoverPalette = config.dynamicLighting?.gameCovers
     ? new SteamCoverPaletteService()
     : undefined;
+  // Filled once the screen ambilight request exists (below); read lazily.
+  const ambilight: { request?: AmbilightRequest } = {};
   const dynamicLighting =
     config.dynamicLighting && artworkPalette
       ? new DynamicLightingController({
           clock: systemClock,
           engine,
           config: config.dynamicLighting,
+          underlay: (target) => ambilight.request?.underlay(target) ?? null,
           palette: artworkPalette,
           ...(gameCoverPalette ? { gameCover: gameCoverPalette } : {}),
           idleBlockers: (id) => {
@@ -803,6 +924,199 @@ export async function startRuntime(
           onDecision: (message) => console.info(`[lugn] ${message}`),
         })
       : undefined;
+  // The monitor bar's rear: artwork light while music plays, and a gentle
+  // gradient around an automatic accent colour (native firmware only).
+  const lamp15 = homeAssistantLighting.lamp15;
+  const rearArtwork =
+    config.lamp15?.music.enabled && artwork
+      ? new ArtworkLightService(
+          artwork,
+          (target) => isMusicObservationTrusted(target),
+          (_key, light) =>
+            console.info(
+              `[lugn] rear light artwork: ${light ? light.evidence : 'no usable colours'}`,
+            ),
+        )
+      : undefined;
+  // Music-reactive light: the computer's measurements of the music it plays,
+  // shown by the lamps that can follow the beat with the profile the Hub,
+  // the Dynamisk situation, the scene or the lamp's default picks.
+  const musicReactive = config.musicReactive;
+  const audioFeatures = musicReactive
+    ? new AudioFeaturesReceiver({
+        clock: systemClock,
+        transport: createAudioFeaturesTransport((message) =>
+          console.warn(`[lugn] ${message}`),
+        ),
+        port: musicReactive.port,
+        senders: musicReactive.senders,
+      })
+    : undefined;
+  const beatOverride: { rear: number; under: number } = { rear: 0, under: 0 };
+  const profileCache = new Map<
+    string,
+    { at: number; profile: MusicModeName }
+  >();
+  const profileLog = new Map<string, string>();
+  const beatProfile = (target: string, override: number): MusicModeName => {
+    if (!musicReactive) return 'album';
+    const now = systemClock.monotonicNow();
+    const cached = profileCache.get(target);
+    if (cached && now - cached.at < 250) return cached.profile;
+    const dynamic = dynamicLighting?.snapshot();
+    const situation =
+      dynamic?.mode === 'music'
+        ? 'music'
+        : dynamic?.mode === 'adaptive'
+          ? (dynamic.situation ?? null)
+          : null;
+    const chosen = resolveMusicProfile(musicReactive, target, {
+      scene: engine.state.lighting.currentScene,
+      situation,
+      override: beatSettingProfile(override),
+    });
+    profileCache.set(target, { at: now, profile: chosen.profile });
+    const line = `${chosen.profile} (${chosen.from})`;
+    if (profileLog.get(target) !== line) {
+      profileLog.set(target, line);
+      console.info(`[lugn] beat profile ${target}: ${line}`);
+    }
+    return chosen.profile;
+  };
+  const rearLight =
+    config.lamp15 && lamp15
+      ? new Lamp15RearLightController({
+          clock: systemClock,
+          engine,
+          output: lamp15,
+          ...(rearArtwork ? { music: rearArtwork } : {}),
+          ambilight: () => ambilight.request?.preset ?? 'off',
+          ...(audioFeatures
+            ? {
+                reactive: {
+                  feed: audioFeatures.feed,
+                  subscribe: (listener) => audioFeatures.subscribe(listener),
+                  profile: () =>
+                    beatProfile(config.lamp15!.rear.target, beatOverride.rear),
+                  tuning: musicLampTuning(
+                    musicReactive!,
+                    config.lamp15.rear.target,
+                  ),
+                },
+              }
+            : {}),
+          config: {
+            rearTarget: config.lamp15.rear.target,
+            rearTransitionMs: config.lamp15.rear.transitionMs,
+            multiColour: config.lamp15.rear.multiColour,
+            music: config.lamp15.music,
+          },
+          onDecision: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  // The bar's wireless dial drives the whole room (firmware 1.2.0).
+  // The Hubs show it (the display server is made further down).
+  const dialDisplay: {
+    show?: (view: DialView, cause?: RoomDialEvent, shown?: () => void) => void;
+  } = {};
+  const dialWindowTarget = config.windowLighting?.target;
+  const dialRearTarget = config.lamp15?.rear.target;
+  const roomDial =
+    config.lamp15?.dial.enabled && lamp15
+      ? new RoomDialService({
+          clock: systemClock,
+          config: config.lamp15.dial,
+          capabilities,
+          lighting: () => engine.state.lighting,
+          scenes: () => Array.from(engine.scenes.values()),
+          music: () => engine.state.music,
+          excludedTargets: () =>
+            dialExcludedTargets({
+              windowTarget: dialWindowTarget,
+              rearTarget: dialRearTarget,
+              ambilight: ambilight.request?.preset ?? 'off',
+              rearLook: rearLight?.look,
+            }),
+          show: (view, cause, shown) =>
+            dialDisplay.show ? dialDisplay.show(view, cause, shown) : shown?.(),
+          log: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  const stopDialEvents =
+    roomDial && lamp15
+      ? lamp15.onDial((event) => roomDial.handle(event))
+      : undefined;
+  // The lamps' own reports time each turn's changes (one log line a turn).
+  const stopDialFeedback = roomDial
+    ? (goveeLighting ?? homeAssistantLighting).subscribe((observation) =>
+        roomDial.noteObservation(observation),
+      )
+    : undefined;
+  const stopRoomDial = (): void => {
+    stopDialEvents?.();
+    stopDialFeedback?.();
+  };
+  // The screen ambilight asks the display server whether to run; Dynamisk
+  // decides, and the rear's own look steps aside meanwhile.
+  const ambilightRequest = config.lamp15?.ambilight
+    ? new AmbilightRequest({
+        clock: systemClock,
+        engine,
+        ...(dynamicLighting ? { dynamic: dynamicLighting } : {}),
+        rearTarget: config.lamp15.rear.target,
+        timing: config.lamp15.ambilight,
+        onChange: () => {
+          dynamicLighting?.observe();
+          rearLight?.update();
+        },
+        onDecision: (message) => console.info(`[lugn] ${message}`),
+      })
+    : undefined;
+  if (ambilightRequest) ambilight.request = ambilightRequest;
+  const lb100 = homeAssistantLighting.lb100;
+  const underMusic =
+    audioFeatures && config.lb100 && lb100
+      ? new Lb100MusicLightController({
+          clock: systemClock,
+          engine,
+          output: lb100,
+          target: config.lb100.target,
+          ...(rearArtwork ? { music: rearArtwork } : {}),
+          reactive: {
+            feed: audioFeatures.feed,
+            subscribe: (listener) => audioFeatures.subscribe(listener),
+            profile: () =>
+              beatProfile(config.lb100!.target, beatOverride.under),
+            tuning: musicLampTuning(musicReactive!, config.lb100.target),
+          },
+          supplyStep: musicReactive!.supplyStep,
+          screenAmbilight: () =>
+            underDesk(ambilight.request?.preset ?? 'off') !== null,
+          onDecision: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  audioFeatures?.start();
+  // The LB100 under the desk in the screen ambilight's answer.
+  const underDesk = (preset: 'off' | 'cinema' | 'gaming') => {
+    const modes = config.lb100?.ambilight;
+    if (!modes || !lb100) return null;
+    const strip = engine.state.lighting.devices[config.lb100!.target];
+    return underDeskAnswer({
+      preset,
+      modes,
+      stripOn:
+        strip !== undefined &&
+        strip.availability !== 'unavailable' &&
+        strip.observed.power === true &&
+        strip.effectiveDesired.power !== false,
+      stripHeldByHand:
+        strip !== undefined &&
+        Object.values(strip.ownership).some(
+          (entry) => entry?.kind === 'override' && isHumanActor(entry.actor),
+        ),
+      host: lb100.deviceInfo().host,
+    });
+  };
   const cameraStore = config.cameraDashboard
     ? new CameraSettingsStore(
         `${lightingIntentPath}.cameras.json`,
@@ -895,10 +1209,17 @@ export async function startRuntime(
     homeAssistantShellyPresence?.acceptStateChangedEvent(event);
     homeAssistantSun.acceptEvent(event);
     homeAssistantBilresa.acceptStateChangedFrame(event);
+    duolingoEntity?.acceptStateChangedEvent(event);
   };
+  // Every state query is numbered when it starts. A query's states are not
+  // applied once a query that started later has applied its own, and startup
+  // knows whether any query has applied (number above 0).
+  let homeAssistantQueries = 0;
+  let homeAssistantAppliedQuery = 0;
   const refreshHomeAssistantStates = async (
     connection: HomeAssistantConnection,
   ): Promise<void> => {
+    const query = ++homeAssistantQueries;
     computerPlayback?.invalidate();
     cameraService?.setConnected(false);
     homeAssistantConnection = connection;
@@ -922,14 +1243,19 @@ export async function startRuntime(
         homeAssistantEnvironment,
         homeAssistantHomePresence,
         homeAssistantFetch,
-        () => !queryExpired && connection.isCurrent(),
+        () =>
+          !queryExpired &&
+          connection.isCurrent() &&
+          query > homeAssistantAppliedQuery,
         (states) => {
+          homeAssistantAppliedQuery = query;
           cameraSeed = states;
           for (const state of states) {
             homeAssistantShellyPresence?.acceptState(state);
             homeAssistantSun.acceptState(state);
             homeAssistantWeather?.acceptState(state);
             homeAssistantPrinter?.acceptState(state);
+            duolingoEntity?.acceptState(state);
             for (const sensor of powerSensors.values())
               if (
                 typeof state === 'object' &&
@@ -974,6 +1300,16 @@ export async function startRuntime(
       forwardHomeAssistantEvent(event, false);
     computerPlayback?.observe();
   };
+  // Startup waits for the first connection's query rather than making its own
+  // (see the start below): it ends once that query is done or that connection
+  // failed.
+  let firstHomeAssistantQueryDone: (() => void) | undefined;
+  const firstHomeAssistantQuery = new Promise<void>((resolve) => {
+    firstHomeAssistantQueryDone = () => {
+      firstHomeAssistantQueryDone = undefined;
+      resolve();
+    };
+  });
   const homeAssistantSocket = new HomeAssistantWebSocketTransport(
     {
       baseUrl: config.homeAssistant.baseUrl,
@@ -1001,14 +1337,23 @@ export async function startRuntime(
           ),
         ),
       ],
-      onConnected: refreshHomeAssistantStates,
+      onConnected: async (connection) => {
+        try {
+          await refreshHomeAssistantStates(connection);
+        } finally {
+          firstHomeAssistantQueryDone?.();
+        }
+      },
       onDisconnected: () => {
+        firstHomeAssistantQueryDone?.();
         cameraService?.setConnected(false);
         // A stale wattage must not keep steering display policy.
         for (const sensor of powerSensors.values()) sensor.invalidate();
+        duolingoEntity?.invalidate();
       },
       onError: (kind) => {
         if (kind !== 'socket') return;
+        firstHomeAssistantQueryDone?.();
         trustedMusicTargets.clear();
         computerPlayback?.invalidate();
         computerPlayback?.observe();
@@ -1017,6 +1362,27 @@ export async function startRuntime(
   );
   // Light services reuse the authenticated socket; REST covers reconnects.
   homeAssistantLighting.attachWebSocket(homeAssistantSocket);
+  const subscribeWaitMs =
+    dependencies.homeAssistantSubscribeWaitMs ?? homeAssistantSubscribeWaitMs;
+  /**
+   * Waits for the first connection's state query to finish, or for that
+   * connection to fail, or until the wait ends without a subscription. A query
+   * already under way when the wait ends is waited for.
+   */
+  const waitForFirstHomeAssistantQuery = async (): Promise<void> => {
+    if (subscribeWaitMs <= 0) return;
+    let timer: TimerHandle | undefined;
+    const notSubscribed = new Promise<void>((resolve) => {
+      timer = systemClock.setTimeout(() => {
+        if (homeAssistantQueries === 0) resolve();
+      }, subscribeWaitMs);
+    });
+    try {
+      await Promise.race([firstHomeAssistantQuery, notSubscribed]);
+    } finally {
+      if (timer !== undefined) systemClock.clearTimeout(timer);
+    }
+  };
   let mqttSubscriber: RuntimeMqttSubscriber | undefined;
   let sensorAdapter: Stl27lMqttPresenceAdapter | undefined;
   const computerAdapters: ComputerMqttAdapter[] = [];
@@ -1293,10 +1659,27 @@ export async function startRuntime(
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
     radar: radarConfig !== undefined,
-    onOwnChange: applyPresenceSources,
+    musicLight: rearArtwork !== undefined,
+    beat: {
+      rear: audioFeatures !== undefined && rearLight !== undefined,
+      under: underMusic !== undefined,
+    },
+    duolingo: duolingoReminder !== undefined,
+    onOwnChange: (settings) => {
+      rearLight?.setMusicEnabled(settings.musicLight);
+      beatOverride.rear = settings.rearBeat;
+      beatOverride.under = settings.underBeat;
+      profileCache.clear();
+      duolingoReminder?.settingsChanged();
+      applyPresenceSources(settings);
+    },
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
   });
+  rearLight?.setMusicEnabled(hubSettings.own().musicLight);
+  beatOverride.rear = hubSettings.own().rearBeat;
+  beatOverride.under = hubSettings.own().underBeat;
+  duolingoSettings.current = hubSettings;
   applyPresenceSources(hubSettings.own());
   const covers = new SpotifyCovers();
   const displayServer = config.display
@@ -1345,8 +1728,29 @@ export async function startRuntime(
         presenceCountCorrectionAvailable: config.presenceControl !== undefined,
         ...(radarConfig ? { presenceSources: presenceSourcesRef } : {}),
         hubRules: config.display.rules,
+        // Duo peeks in only on these Hubs (docs/DUOLINGO.md).
+        ...(duolingoConfig
+          ? {
+              duolingoHubs: duolingoConfig.hub.enabled
+                ? (duolingoConfig.hub.hubs ?? null)
+                : [],
+            }
+          : {}),
         hubGreetings: config.display.greetings,
         hubSettings,
+        ...(config.lamp15?.ambilight && ambilightRequest
+          ? {
+              ambilight: {
+                token: config.lamp15.ambilight.token,
+                current: () => {
+                  const answer = ambilightRequest!.current();
+                  return config.lb100?.ambilight
+                    ? { ...answer, under: underDesk(answer.ambilight) }
+                    : answer;
+                },
+              },
+            }
+          : {}),
         onHubScene: (role, sceneId) => {
           if (role !== 'bed' || sceneId !== 'scene.all_off') return;
           for (const [deviceId, controller] of displayControllers)
@@ -1465,28 +1869,64 @@ export async function startRuntime(
     for (const adapter of playbackAdapters.values()) adapter.start();
     for (const adapter of displayAdapters.values()) adapter.start();
     for (const adapter of opticalAdapters.values()) adapter.start();
-    await seedHomeAssistantObservations(
-      config.homeAssistant.baseUrl,
-      config.homeAssistant.token,
-      homeAssistantLighting,
-      homeAssistantSwitch,
-      homeAssistantMusic,
-      homeAssistantEnvironment,
-      homeAssistantHomePresence,
-      homeAssistantFetch,
-      undefined,
-      (states) => {
-        for (const state of states) {
-          homeAssistantSun.acceptState(state);
-          homeAssistantWeather?.acceptState(state);
-        }
-      },
-    );
+    // Subscribe first, then query: the connection's own state query is sent
+    // after its subscription is live, so no state_changed can fall between
+    // the two, and one query seeds startup. Querying before subscribing would
+    // need a second query once subscribed, to cover that gap.
+    homeAssistantSocket.start();
+    await waitForFirstHomeAssistantQuery();
+    if (homeAssistantAppliedQuery === 0) {
+      // Not subscribed in time, or the connection's query was not applied
+      // (it failed, or the connection dropped meanwhile): seed from REST
+      // alone, as before. A reconnect queries again; a connection query that
+      // starts after this one and applies first wins over it.
+      const query = ++homeAssistantQueries;
+      await seedHomeAssistantObservations(
+        config.homeAssistant.baseUrl,
+        config.homeAssistant.token,
+        homeAssistantLighting,
+        homeAssistantSwitch,
+        homeAssistantMusic,
+        homeAssistantEnvironment,
+        homeAssistantHomePresence,
+        homeAssistantFetch,
+        () => query > homeAssistantAppliedQuery,
+        (states) => {
+          homeAssistantAppliedQuery = query;
+          for (const state of states) {
+            homeAssistantSun.acceptState(state);
+            homeAssistantWeather?.acceptState(state);
+          }
+        },
+      );
+    }
     if (mqttSubscriber) mqttSubscriber.start();
     wiimMusic?.start();
-    homeAssistantSocket.start();
     await http.start();
+    // Each dial event logs how long it took from its datagram to the Hubs'
+    // sockets (decided: handed to the display server).
+    if (displayServer)
+      dialDisplay.show = (view, cause, shown) => {
+        const arrivedAt = cause?.arrivedAt;
+        const ms = () =>
+          arrivedAt === undefined
+            ? ''
+            : (systemClock.monotonicNow() - arrivedAt).toFixed(1);
+        const decided = ms();
+        displayServer.showDial(view, ({ streams, held }) => {
+          const written = ms();
+          shown?.();
+          if (!cause || arrivedAt === undefined) return;
+          const step = cause.step
+            ? ` ${cause.step > 0 ? '+' : ''}${cause.step}`
+            : '';
+          console.info(
+            `[lugn] lamp15 dial: ${cause.gesture}${step} ${view.kind} on ${streams} Hub stream${streams === 1 ? '' : 's'}${held ? ` (${held} held)` : ''}: decided ${decided} ms, written ${written} ms after the datagram`,
+          );
+        });
+      };
     await displayServer?.start();
+    duolingoReminder?.start();
     await photoLibrary?.start();
     castManager?.start();
     // One shared upstream connection keeps the retrospective window warm even
@@ -1503,6 +1943,14 @@ export async function startRuntime(
     computerIntelligence.dispose();
     photoLibrary?.dispose();
     dynamicLighting?.dispose();
+    duolingoReminder?.dispose();
+    rearLight?.dispose();
+    stopRoomDial?.();
+    roomDial?.dispose();
+    ambilightRequest?.dispose();
+    underMusic?.dispose();
+    audioFeatures?.dispose();
+    rearArtwork?.dispose();
     artworkPalette?.dispose();
     gameCoverPalette?.dispose();
     cameraMedia?.dispose();
@@ -1530,6 +1978,7 @@ export async function startRuntime(
     if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
     await wiimMusic?.stop();
     homeAssistantSocket.stop();
+    homeAssistantLighting.close();
     await lightingIntentStore.stop().catch(() => undefined);
     engine.dispose();
     await mqttSubscriber?.stop();
@@ -1544,6 +1993,10 @@ export async function startRuntime(
       `[lugn] custom Nest display surface listening at http://${config.display.host}:${config.display.port} (${config.display.hubs.length} Hub${config.display.hubs.length === 1 ? '' : 's'} monitored via DashCast)`,
     );
   }
+  // Render the chimes ahead of the first sensor event, once Lugn is listening.
+  warmChimes().catch(() =>
+    console.warn('[lugn] chimes could not be prepared; each renders on use'),
+  );
   return {
     engine,
     async stop() {
@@ -1555,6 +2008,14 @@ export async function startRuntime(
       computerIntelligence.dispose();
       const photosSaved = photoLibrary?.dispose();
       dynamicLighting?.dispose();
+      duolingoReminder?.dispose();
+      rearLight?.dispose();
+      stopRoomDial?.();
+      roomDial?.dispose();
+      ambilightRequest?.dispose();
+      underMusic?.dispose();
+      audioFeatures?.dispose();
+      rearArtwork?.dispose();
       artworkPalette?.dispose();
       gameCoverPalette?.dispose();
       cameraMedia?.dispose();
@@ -1584,6 +2045,7 @@ export async function startRuntime(
       if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
       await wiimMusic?.stop();
       homeAssistantSocket.stop();
+      homeAssistantLighting.close();
       try {
         await mqttSubscriber?.stop();
       } finally {
@@ -1702,3 +2164,12 @@ async function main(): Promise<void> {
 const invokedPath = process.argv[1];
 if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href)
   void main();
+
+/** The adapter's lamp15 settings: the ambilight request is Lugn's, not the lamp's. */
+function withoutAmbilight(
+  lamp15: NonNullable<RuntimeConfig['lamp15']>,
+): Omit<NonNullable<RuntimeConfig['lamp15']>, 'ambilight'> {
+  const rest = { ...lamp15 };
+  delete rest.ambilight;
+  return rest;
+}

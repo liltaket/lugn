@@ -1,5 +1,12 @@
 import type { HomeAssistantArtworkMetadata } from '../core/artwork.js';
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
+import {
+  HomeAssistantBaseUrlSchema,
+  callHomeAssistantService,
+  parseObservationTime,
+  stateChangedReader,
+} from './home-assistant-common.js';
 import { ComputerDeviceIdSchema } from '../core/computer.js';
 import type { Clock } from '../core/clock.js';
 import {
@@ -56,28 +63,7 @@ export const HomeAssistantMusicMappingsSchema = z
   });
 const ConfigSchema = z
   .object({
-    baseUrl: z.string().superRefine((value, context) => {
-      try {
-        const url = new URL(value);
-        if (
-          !['http:', 'https:'].includes(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash
-        )
-          context.addIssue({
-            code: 'custom',
-            message:
-              'baseUrl must use HTTP or HTTPS without credentials, query or fragment',
-          });
-      } catch {
-        context.addIssue({
-          code: 'custom',
-          message: 'baseUrl must be a valid URL',
-        });
-      }
-    }),
+    baseUrl: HomeAssistantBaseUrlSchema,
     token: z.string().min(1),
     entities: HomeAssistantMusicMappingsSchema,
   })
@@ -91,18 +77,7 @@ const StateSchema = z.object({
   last_updated: z.string().optional(),
   last_changed: z.string().optional(),
 });
-const EventDataSchema = z.object({
-  entity_id: EntityIdSchema,
-  new_state: StateSchema.nullable(),
-});
-const EventSchema = z.object({
-  event_type: z.literal('state_changed'),
-  data: EventDataSchema,
-});
-const EnvelopeSchema = z.object({
-  type: z.literal('event'),
-  event: EventSchema,
-});
+const readStateChanged = stateChangedReader(EntityIdSchema, StateSchema);
 
 /** Fixed media_player services with explicit target, source and preset mappings. */
 export class HomeAssistantMusicAdapter implements MusicAdapter {
@@ -174,32 +149,16 @@ export class HomeAssistantMusicAdapter implements MusicAdapter {
         body['preset'] = mapping.presets[requested.value];
         break;
     }
-    let response: Response;
-    try {
-      response = await this.transport(
-        `${this.config.baseUrl.replace(/\/+$/, '')}/api/services/${domain}/${service}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${this.config.token}`,
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-          signal: signal
-            ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-            : AbortSignal.timeout(10_000),
-        },
-      );
-    } catch {
-      throw new Error(
-        `Home Assistant media_player.${service} failed for ${target}: transport error`,
-      );
-    }
-    if (!response.ok)
-      throw new Error(
-        `Home Assistant media_player.${service} failed for ${target}: HTTP ${response.status}`,
-      );
+    await callHomeAssistantService(
+      this.transport,
+      this.config,
+      `${domain}/${service}`,
+      body,
+      signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+        : AbortSignal.timeout(10_000),
+      `Home Assistant media_player.${service} failed for ${target}`,
+    );
   }
   subscribe(listener: (observation: MusicObservation) => void): () => void {
     this.listeners.add(listener);
@@ -251,6 +210,9 @@ export class HomeAssistantMusicAdapter implements MusicAdapter {
     return this.normalizeState(target, state, 'home_assistant.status_read');
   }
   acceptState(payload: unknown): boolean {
+    const entityId = stateEntityId(payload);
+    if (entityId === undefined || !this.semanticByEntity.has(entityId))
+      return false;
     const result = StateSchema.safeParse(payload);
     if (!result.success) return false;
     const target = this.semanticByEntity.get(result.data.entity_id);
@@ -363,28 +325,11 @@ export class HomeAssistantMusicAdapter implements MusicAdapter {
     return observation;
   }
   acceptStateChangedEvent(payload: unknown): boolean {
-    const envelope = EnvelopeSchema.safeParse(payload);
-    const event = EventSchema.safeParse(payload);
-    const result = EventDataSchema.safeParse(
-      envelope.success
-        ? envelope.data.event.data
-        : event.success
-          ? event.data.data
-          : payload,
+    const state = readStateChanged(payload, (id) =>
+      this.semanticByEntity.has(id),
     );
-    if (!result.success) return false;
-    const { entity_id: entityId, new_state: state } = result.data;
-    if (state && state.entity_id !== entityId) return false;
-    return this.acceptState(
-      state ?? { entity_id: entityId, state: 'unavailable' },
-    );
+    return state !== undefined && this.acceptState(state);
   }
-}
-
-function parseObservationTime(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
 }
 
 /** Home Assistant reports a position sample and when it was taken. */

@@ -487,15 +487,28 @@
     }
   }
 
-  // A change of the artwork theme, as at play/pause or a new track.
-  async function themeSwap() {
-    if (typeof syncArtTheme !== 'function' || typeof root === 'undefined')
-      return [];
-    const saved = {
+  // The artwork theme as display.js has it, to put back after a phase.
+  function saveTheme() {
+    return {
       theme: artTheme,
       color: root.dataset.artColor,
       playing: root.dataset.musicPlaying,
     };
+  }
+  function restoreTheme(saved) {
+    artTheme = saved.theme;
+    if (saved.color === undefined) delete root.dataset.artColor;
+    else root.dataset.artColor = saved.color;
+    if (saved.playing === undefined) delete root.dataset.musicPlaying;
+    else root.dataset.musicPlaying = saved.playing;
+    syncArtTheme();
+  }
+
+  // A change of the artwork theme, as at play/pause or a new track.
+  async function themeSwap() {
+    if (typeof syncArtTheme !== 'function' || typeof root === 'undefined')
+      return [];
+    const saved = saveTheme();
     const palettes = [
       {
         accent: '#7aa6ff',
@@ -533,12 +546,7 @@
         });
       }
     } finally {
-      artTheme = saved.theme;
-      if (saved.color === undefined) delete root.dataset.artColor;
-      else root.dataset.artColor = saved.color;
-      if (saved.playing === undefined) delete root.dataset.musicPlaying;
-      else root.dataset.musicPlaying = saved.playing;
-      syncArtTheme();
+      restoreTheme(saved);
       await sleep(1700);
     }
     return out;
@@ -687,22 +695,13 @@
         },
       ],
     ];
-    const saved = {
-      theme: artTheme,
-      color: root.dataset.artColor,
-      playing: root.dataset.musicPlaying,
-    };
+    const saved = saveTheme();
     const out = [];
     try {
       for (const [variant, palette, css] of variants) {
         if (aborted) break;
         // Back to where it was and let the fade finish.
-        artTheme = saved.theme;
-        if (saved.color === undefined) delete root.dataset.artColor;
-        else root.dataset.artColor = saved.color;
-        if (saved.playing === undefined) delete root.dataset.musicPlaying;
-        else root.dataset.musicPlaying = saved.playing;
-        syncArtTheme();
+        restoreTheme(saved);
         await sleep(2000);
         drain();
         artTheme = palette;
@@ -718,12 +717,7 @@
         }
       }
     } finally {
-      artTheme = saved.theme;
-      if (saved.color === undefined) delete root.dataset.artColor;
-      else root.dataset.artColor = saved.color;
-      if (saved.playing === undefined) delete root.dataset.musicPlaying;
-      else root.dataset.musicPlaying = saved.playing;
-      syncArtTheme();
+      restoreTheme(saved);
       await sleep(2000);
     }
     return out;

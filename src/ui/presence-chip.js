@@ -28,8 +28,9 @@
   const timeEl = chip.querySelector('.pc-time');
   const barEl = chip.querySelector('.pc-bar');
 
-  // Pages where the chip is not drawn: Hem has its own, Info is for diagnosis.
-  const QUIET = new Set(['home', 'info', 'installningar']);
+  // Pages where the chip is not drawn: Hem has its own, Info is for diagnosis,
+  // and the settings pages keep their title where the chip would be.
+  const QUIET = new Set(['home', 'info', 'installningar', 'vackning']);
 
   let latest = null;
   let timer = 0;

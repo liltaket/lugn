@@ -1,11 +1,25 @@
 name: Linux desktop agent
 on:
   push:
-    paths: ['agents/linux/**', '.github/workflows/linux-agent.yml']
+    branches: [main]
+    paths:
+      - 'agents/linux/**'
+      - '!agents/linux/hub-pointer/**'
+      - '!agents/linux/photo-brain/**'
+      - '!agents/linux/ambilight/**'
+      - '.github/workflows/linux-agent.yml'
   pull_request:
-    paths: ['agents/linux/**', '.github/workflows/linux-agent.yml']
+    paths:
+      - 'agents/linux/**'
+      - '!agents/linux/hub-pointer/**'
+      - '!agents/linux/photo-brain/**'
+      - '!agents/linux/ambilight/**'
+      - '.github/workflows/linux-agent.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -14,6 +28,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agents/linux
       - uses: actions/setup-node@v4
         with:
           node-version: 22

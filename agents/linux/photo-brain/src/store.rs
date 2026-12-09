@@ -361,18 +361,20 @@ impl Store {
         Ok(())
     }
 
+    /// Counts a failed download; returns the failures in a row.
     pub fn record_download_failure(&self, id: &str, error: &str) -> Result<i64> {
-        self.conn.execute(
-            "UPDATE pictures SET dl_failures = dl_failures + 1, last_error = ?2 WHERE id = ?1",
+        self.counted(
+            "UPDATE pictures SET dl_failures = dl_failures + 1, last_error = ?2 WHERE id = ?1
+             RETURNING dl_failures",
             params![id, error],
-        )?;
+        )
+    }
+
+    /// Runs an `UPDATE … RETURNING <count>`; 0 when the picture is unknown.
+    fn counted(&self, sql: &str, params: impl rusqlite::Params) -> Result<i64> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT dl_failures FROM pictures WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
+            .query_row(sql, params, |r| r.get(0))
             .optional()?
             .unwrap_or(0))
     }
@@ -468,22 +470,13 @@ impl Store {
     }
 
     pub fn record_analysis_failure(&self, id: &str, models: &ModelIds, error: &str) -> Result<i64> {
-        let key = models_key(models);
-        self.conn.execute(
+        self.counted(
             "UPDATE pictures SET
                an_failures = CASE WHEN an_failed_models IS ?2 THEN an_failures + 1 ELSE 1 END,
-               an_failed_models = ?2, last_error = ?3 WHERE id = ?1",
-            params![id, key, error],
-        )?;
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT an_failures FROM pictures WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0))
+               an_failed_models = ?2, last_error = ?3 WHERE id = ?1
+             RETURNING an_failures",
+            params![id, models_key(models), error],
+        )
     }
 
     fn read_analysis(row: &rusqlite::Row<'_>, at: usize) -> Result<Option<StoredAnalysis>> {
@@ -600,25 +593,26 @@ impl Store {
     }
 
     pub fn counts(&self, models: Option<&ModelIds>) -> Result<Counts> {
-        let key = models.map(models_key);
-        let one = |sql: &str| -> Result<u64> {
+        let one = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<u64> {
             Ok(self
                 .conn
-                .query_row(sql, params![key], |r| r.get::<_, Option<i64>>(0))?
+                .query_row(sql, params, |r| r.get::<_, Option<i64>>(0))?
                 .unwrap_or(0) as u64)
         };
         Ok(Counts {
-            listed: one("SELECT COUNT(*) FROM pictures WHERE listed = 1 AND (?1 IS NULL OR 1)")?,
-            stored: one("SELECT COUNT(*) FROM pictures WHERE file IS NOT NULL AND (?1 IS NULL OR 1)")?,
-            stored_bytes: one("SELECT SUM(file_bytes) FROM pictures WHERE file IS NOT NULL AND (?1 IS NULL OR 1)")?,
+            listed: one("SELECT COUNT(*) FROM pictures WHERE listed = 1", &[])?,
+            stored: one("SELECT COUNT(*) FROM pictures WHERE file IS NOT NULL", &[])?,
+            stored_bytes: one("SELECT SUM(file_bytes) FROM pictures WHERE file IS NOT NULL", &[])?,
             analysed: one(
                 "SELECT COUNT(*) FROM pictures p JOIN analyses a ON a.id = p.id AND a.version = p.version
                  WHERE p.listed = 1 AND (?1 IS NULL OR a.models = ?1)",
+                &[&models.map(models_key)],
             )?,
-            skipped: one(&format!(
-                "SELECT COUNT(*) FROM pictures WHERE listed = 1 AND (dl_failures >= {MAX_FAILURES} OR an_failures >= {MAX_FAILURES}) AND (?1 IS NULL OR 1)"
-            ))?,
-            gone: one("SELECT COUNT(*) FROM pictures WHERE gone_at IS NOT NULL AND (?1 IS NULL OR 1)")?,
+            skipped: one(
+                "SELECT COUNT(*) FROM pictures WHERE listed = 1 AND (dl_failures >= ?1 OR an_failures >= ?1)",
+                &[&MAX_FAILURES],
+            )?,
+            gone: one("SELECT COUNT(*) FROM pictures WHERE gone_at IS NOT NULL", &[])?,
         })
     }
 

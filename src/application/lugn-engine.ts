@@ -1,3 +1,4 @@
+import { dialTurnReason } from '../core/command-reasons.js';
 import { randomUUID } from 'node:crypto';
 import { type MusicVolumeSettings } from '../core/music-volume-settings.js';
 import {
@@ -51,6 +52,7 @@ import {
 import type { Clock, TimerHandle } from '../core/clock.js';
 import {
   lightingFeedbackMatches,
+  lightingFeedbackMismatch,
   lightingIntentMatches,
   mergeLightingValues,
   withLightingColor,
@@ -107,6 +109,7 @@ import {
   WindowLightingSchema,
   seasonActive,
   windowBrightnessAt,
+  windowQuietAt,
   type WindowLighting,
 } from '../core/window-lighting.js';
 
@@ -136,6 +139,17 @@ export type EngineOptions = {
   /** Policy volume changes on a playing player fade by default; false sends them at once. */
   musicAutomaticFades?: boolean;
   convergenceTimeoutMs?: number;
+  /**
+   * Fade of the wireless dial's brightness turns (`dialTurnReason`), in ms;
+   * 0 sends them `immediate`. Default 100.
+   */
+  dialTurnFadeMs?: number;
+  /**
+   * Lamp reports publish at once when nothing has been published for this
+   * long (ms); reports within it are published together when it ends. 0
+   * publishes every report at once. Default 0.
+   */
+  reportPublicationIntervalMs?: number;
   retryDelayMs?: number;
   continuityMs?: number;
   roomSessionContinuityMs?: number;
@@ -225,6 +239,8 @@ const runtimeHistoryLimit = 256;
 export class LugnEngine {
   private readonly windowLighting: WindowLighting | undefined;
   private sunElevation: number | undefined;
+  /** Whether the sun is rising, when Home Assistant or the last two readings say. */
+  private sunRising: boolean | undefined;
   /** Govee intents the season owns; scene and manual intents are never listed. */
   private readonly seasonalIntents = new WeakMap<
     object,
@@ -237,11 +253,20 @@ export class LugnEngine {
     { state: boolean; settled: boolean; attempts: number; attemptedAt: number }
   >();
 
-  async handleSunElevation(elevation: number | null): Promise<void> {
+  async handleSunElevation(
+    elevation: number | null,
+    rising?: boolean,
+  ): Promise<void> {
     // Brief HA outages retain the last known daylight state. At startup no
     // reading means off until HA supplies a usable sun elevation.
     if (elevation === null || !Number.isFinite(elevation)) return;
     const firstReading = this.sunElevation === undefined;
+    // Without the sun entity's own direction, the last change tells it.
+    this.sunRising =
+      rising ??
+      (this.sunElevation !== undefined && elevation !== this.sunElevation
+        ? elevation > this.sunElevation
+        : this.sunRising);
     this.sunElevation = elevation;
     await this.reconcileWindowLighting(firstReading);
   }
@@ -320,6 +345,10 @@ export class LugnEngine {
       this.state.lighting.currentScene !== 'scene.sleep' &&
       this.sunElevation !== undefined &&
       this.sunElevation <= settings.maxSunElevation &&
+      !windowQuietAt(settings, this.clock.now(), {
+        elevation: this.sunElevation,
+        rising: this.sunRising,
+      }) &&
       (settings.presenceMode === 'always' ||
         (settings.presenceMode === 'home'
           ? this.state.presence.home.state !== 'away'
@@ -551,6 +580,24 @@ export class LugnEngine {
     this.goveeRotationTimers.delete(target);
   }
 
+  /** The rotation step `controlId` still owns a lit, unheld light. */
+  private goveeRotationCurrent(
+    target: string,
+    govee: NonNullable<DeviceLightingState['govee']>,
+    controlId: string,
+    permitted: ExecutionGuard,
+  ): boolean {
+    const device = this.requireDevice(target);
+    return (
+      permitted() &&
+      device.govee === govee &&
+      govee.controlId === controlId &&
+      !device.externalControl &&
+      device.effectiveDesired.power === true &&
+      !this.holds.blocks('lighting.activation', target)
+    );
+  }
+
   /** Timers are session state; durable intent alone never grants illumination. */
   private scheduleGoveeRotation(
     target: string,
@@ -562,17 +609,8 @@ export class LugnEngine {
     const rotation = govee.intent.rotation;
     const controlId = govee.controlId;
     if (!rotation || !controlId || !permitted()) return;
-    const current = () => {
-      const device = this.requireDevice(target);
-      return (
-        permitted() &&
-        device.govee === govee &&
-        govee.controlId === controlId &&
-        !device.externalControl &&
-        device.effectiveDesired.power === true &&
-        !this.holds.blocks('lighting.activation', target)
-      );
-    };
+    const current = () =>
+      this.goveeRotationCurrent(target, govee, controlId, permitted);
     const timer = this.clock.setTimeout(() => {
       if (this.goveeRotationTimers.get(target) !== timer) return;
       this.goveeRotationTimers.delete(target);
@@ -601,17 +639,8 @@ export class LugnEngine {
     govee.controlId = controlId;
     govee.activeEffect = effect;
     govee.status = 'pending';
-    const current = () => {
-      const device = this.requireDevice(target);
-      return (
-        permitted() &&
-        device.govee === govee &&
-        govee.controlId === controlId &&
-        !device.externalControl &&
-        device.effectiveDesired.power === true &&
-        !this.holds.blocks('lighting.activation', target)
-      );
-    };
+    const current = () =>
+      this.goveeRotationCurrent(target, govee, controlId, permitted);
     // Register before dispatch/publication can yield to an external handoff.
     const promise = Promise.resolve().then(async () => {
       if (!current()) return;
@@ -759,6 +788,48 @@ export class LugnEngine {
     else delete device.govee;
   }
 
+  /**
+   * True when the vendor static colour reset would repeat the one Lugn last
+   * delivered: no effect, handoff, explicit static preset or mismatching
+   * report since, and both ceiling zones known to be lit. Each reset is a
+   * cloud call in the lamp's queue, so a dial turn must not send one a step.
+   */
+  private goveeStaticColorDelivered(
+    target: string,
+    color: GoveeStaticColor,
+  ): boolean {
+    if (this.goveeTransitionTargets.has(target)) return false;
+    if (this.goveeStaticColors.get(target) !== JSON.stringify(color))
+      return false;
+    if (!this.adapter.goveeCapabilities?.[target]?.zones) return true;
+    const zones = this.goveeZoneMasks.get(target);
+    return zones?.main === true && zones.ring === true;
+  }
+
+  /**
+   * A report whose colour differs from the delivered vendor static colour
+   * (another app, a vendor scene that Matter happens to show) makes it
+   * unknown, so the next positive command resets the vendor mode again.
+   */
+  private forgetMismatchedGoveeStaticColor(
+    observation: LightingObservation,
+  ): void {
+    const delivered = this.goveeStaticColors.get(observation.target);
+    if (delivered === undefined) return;
+    const color = JSON.parse(delivered) as GoveeStaticColor;
+    const { rgb, colorTemperature } = observation.values;
+    if (
+      (rgb !== undefined && !lightingFeedbackMatches('rgb', color.rgb, rgb)) ||
+      (colorTemperature !== undefined &&
+        !lightingFeedbackMatches(
+          'colorTemperature',
+          color.colorTemperature,
+          colorTemperature,
+        ))
+    )
+      this.goveeStaticColors.delete(observation.target);
+  }
+
   /** The requested white/RGB for a vendor static mode; the adapter clamps Kelvin. */
   private goveeStaticColor(
     target: string,
@@ -797,6 +868,7 @@ export class LugnEngine {
   private musicVolumeEnableIntentRevision = 0;
   private readonly lastMusicDecisionContexts = new Map<string, string>();
   private readonly convergenceTimeoutMs: number;
+  private readonly dialTurnFadeMs: number;
   private readonly retryDelayMs: number;
   private readonly continuityMs: number;
   private readonly switchFeedbackTimeoutMs: number;
@@ -860,6 +932,8 @@ export class LugnEngine {
     {
       routineId: string;
       targets: ReadonlySet<string>;
+      /** The scene the morning hands the room back to at its end. */
+      returnScene: string | undefined;
       isCurrent: ExecutionGuard;
     }
   >();
@@ -871,10 +945,25 @@ export class LugnEngine {
   private readonly pendingPublicationDomains = new Set<
     StateUpdate['domains'][number]
   >();
+  private readonly reportPublicationIntervalMs: number;
+  /** Monotonic time of the last state publication. */
+  private lastPublishedAt = Number.NEGATIVE_INFINITY;
+  private reportPublicationTimer: TimerHandle | undefined;
   private readonly intentByRevision = new Map<number, IntentProvenance>();
   private readonly fastPathEventByCommand = new Map<string, string>();
   private readonly acceptedLightingCommandIds = new Set<string>();
   private readonly inFlightLightingCommandIds = new Set<string>();
+  // Pending commands whose adapter could not confirm delivery, with the
+  // values observed before they were issued. A later report of exactly those
+  // values shows the light never changed, which counts as a recovery.
+  private readonly undeliveredLightingCommands = new Map<
+    string,
+    { deliveryKey: string; observedBefore: LightingValues }
+  >();
+  // Delivery keys that already used that recovery; cleared when feedback
+  // confirms a command for the light, so an endpoint that keeps failing cannot
+  // grant unlimited retries.
+  private readonly undeliveredRecoveryKeys = new Set<string>();
   private readonly lightingTransportsInFlight = new Map<string, string>();
   private readonly fastPathMonotonicOrigins = new Map<string, number>();
   private readonly fastPathTimeoutTimers = new Map<string, TimerHandle>();
@@ -902,6 +991,8 @@ export class LugnEngine {
     options: EngineOptions = {},
   ) {
     this.convergenceTimeoutMs = options.convergenceTimeoutMs ?? 60_000;
+    this.dialTurnFadeMs = options.dialTurnFadeMs ?? 100;
+    this.reportPublicationIntervalMs = options.reportPublicationIntervalMs ?? 0;
     this.retryDelayMs = options.retryDelayMs ?? 2_000;
     this.holds = new AutomationHolds(clock);
     this.continuityMs = options.continuityMs ?? 20 * 60_000;
@@ -1594,8 +1685,11 @@ export class LugnEngine {
     for (const hold of restoredIntent?.activationHolds ?? [])
       this.holds.restoreLightingActivation(hold);
     this.unsubscribers.push(
+      // A lamp's report and the reconciliation it starts (synchronous unless
+      // it sends something) publish once together, and reports in quick
+      // succession share one publication (`reportPublicationIntervalMs`).
       this.adapter.subscribe((observation) =>
-        this.handleObservation(observation),
+        this.batchReportPublications(() => this.handleObservation(observation)),
       ),
       this.switchAdapter.subscribe((observation) =>
         this.handleSwitchObservation(observation),
@@ -1653,12 +1747,8 @@ export class LugnEngine {
     if (!observation.available) return undefined;
     const source = observation.values.source;
     const commands = this.musicController.state.commands;
-    let command: MusicCommandRecord | undefined;
-
-    // Bolt optimization: Iterating backward avoids O(N) allocation overhead compared to [...arr].reverse().find()
-    for (let i = commands.length - 1; i >= 0; i--) {
-      const item = commands[i]!;
-      if (
+    const command = commands.findLast(
+      (item) =>
         item.target === observation.target &&
         !['failed', 'superseded'].includes(item.status) &&
         observation.observedAt >= item.issuedAt &&
@@ -1675,13 +1765,8 @@ export class LugnEngine {
               source?.toLowerCase() ===
                 (item.requested.value === 'spotify_dj'
                   ? 'spotify'
-                  : 'optical'))))
-      ) {
-        command = item;
-        break;
-      }
-    }
-
+                  : 'optical')))),
+    );
     if (command) {
       this.attributedMusicSourceCommands.add(command.id);
       for (const id of this.attributedMusicSourceCommands)
@@ -1693,6 +1778,16 @@ export class LugnEngine {
 
   automaticMusicPlaybackAllowed(target: string): boolean {
     return this.musicAutomation.automaticPlaybackAllowed(target);
+  }
+
+  /** Whether a running wake that started at `since` may start its music. */
+  wakeMusicAllowed(target: string, since: number): boolean {
+    return this.musicAutomation.wakePlaybackAllowed(target, since);
+  }
+
+  /** Lets the wake's play replace a Pause made before the wake started. */
+  releaseWakeMusicPause(target: string, since: number): void {
+    this.musicAutomation.releasePauseBefore(target, since);
   }
 
   private assertExecution(isCurrent?: ExecutionGuard): void {
@@ -2292,18 +2387,33 @@ export class LugnEngine {
         ...(this.windowLighting ? [this.windowLighting.target] : []),
       ]))
         this.noteIntervention({ domain: 'lighting', target });
-    if (
-      !isHumanActor(actor) &&
-      Object.entries(scene.lighting).some(
+    const heldTargets = Object.entries(scene.lighting)
+      .filter(
         ([target, values]) =>
           Object.keys(values).length > 0 &&
           values.power !== false &&
           this.holds.blocks('lighting.activation', target),
       )
-    )
-      throw new Error(
-        'Automatic lighting is held by explicit human off intent',
-      );
+      .map(([target]) => target);
+    if (!isHumanActor(actor) && heldTargets.length > 0) {
+      // A confirmed morning hands the room back to its chosen scene; the night's Släck ends there.
+      const grant = requestId
+        ? this.bedtimeMorningLighting.get(requestId)
+        : undefined;
+      if (
+        !grant ||
+        grant.returnScene !== sceneId ||
+        actor.type !== 'routine' ||
+        actor.id !== grant.routineId ||
+        !isCurrent?.() ||
+        !grant.isCurrent()
+      )
+        throw new Error(
+          'Automatic lighting is held by explicit human off intent',
+        );
+      for (const target of heldTargets)
+        this.holds.clear('lighting.activation', target);
+    }
     for (const target of Object.keys(scene.lighting))
       this.invalidateLightingTarget(target);
     const restoredTargets =
@@ -2362,10 +2472,18 @@ export class LugnEngine {
     source = 'capability',
     requestId?: string,
     isCurrent?: ExecutionGuard,
+    options?: { awaitReconcile?: boolean },
   ): Promise<number> {
     const sceneId = this.state.lighting.currentScene;
     if (!sceneId) throw new Error('There is no active scene to reapply');
-    return this.activateScene(sceneId, actor, source, requestId, isCurrent);
+    return this.activateScene(
+      sceneId,
+      actor,
+      source,
+      requestId,
+      isCurrent,
+      options,
+    );
   }
 
   /**
@@ -2440,9 +2558,15 @@ export class LugnEngine {
     requestId: string,
     routineId: string,
     targets: ReadonlySet<string>,
+    returnScene: string | undefined,
     isCurrent: ExecutionGuard,
   ): () => void {
-    const grant = { routineId, targets: new Set(targets), isCurrent };
+    const grant = {
+      routineId,
+      targets: new Set(targets),
+      returnScene,
+      isCurrent,
+    };
     this.bedtimeMorningLighting.set(requestId, grant);
     return () => {
       if (this.bedtimeMorningLighting.get(requestId) === grant)
@@ -2767,6 +2891,8 @@ export class LugnEngine {
     },
     isCurrent?: ExecutionGuard,
     temperatureScope: 'target' | 'scene' = 'scene',
+    /** Called once the change is committed and its dispatches have started. */
+    committed?: () => void,
   ): Promise<void> {
     this.assertExecution(isCurrent);
     values = this.clampLightingTemperature(
@@ -3036,7 +3162,7 @@ export class LugnEngine {
       }
     }
     this.publish(['lighting', 'commands', 'diagnostics']);
-    await Promise.all(
+    const dispatches = Promise.all(
       [...updates].map(([lightingTarget, targetValues]) =>
         !this.shouldRemainPhysicallyEmpty() ||
         targetValues.power === false ||
@@ -3063,6 +3189,70 @@ export class LugnEngine {
           : Promise.resolve(),
       ),
     );
+    committed?.();
+    await dispatches;
+  }
+
+  /**
+   * Several `setLighting` changes with one publication for all their commits
+   * and dispatch starts, instead of a few per light: a publication clones and
+   * validates the state and runs every subscriber, so on the Pi a change to
+   * seven lights one by one held the event loop for most of a second. The
+   * batch ends as soon as every change has committed (or failed); lamp
+   * feedback publishes as usual. During prelight the changes run one by one,
+   * since finishing prelight may wait for lamps.
+   */
+  async setLightingMany(
+    changes: ReadonlyArray<{ target: string; values: LightingValues }>,
+    provenance: {
+      actor: Actor;
+      source?: string;
+      reason?: string;
+      requestId?: string;
+    },
+    isCurrent?: ExecutionGuard,
+  ): Promise<void> {
+    for (const { target } of changes) this.requireDevice(target);
+    if (this.prelightActive || this.prelightFinishPromise) {
+      await Promise.all(
+        changes.map(({ target, values }) =>
+          this.setLighting(target, values, provenance, isCurrent),
+        ),
+      );
+      return;
+    }
+    this.publicationBatchDepth += 1;
+    let waiting = changes.length;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.publicationBatchDepth -= 1;
+      this.flushPublicationBatch();
+    };
+    if (waiting === 0) release();
+    const results = changes.map(({ target, values }) => {
+      let counted = false;
+      const settle = () => {
+        if (counted) return;
+        counted = true;
+        if (--waiting === 0) release();
+      };
+      return this.setLighting(
+        target,
+        values,
+        provenance,
+        isCurrent,
+        'scene',
+        settle,
+      ).finally(settle);
+    });
+    const outcomes = await Promise.allSettled(results);
+    const failure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult =>
+        outcome.status === 'rejected',
+    );
+    if (failure) throw failure.reason;
   }
 
   async adjustBrightness(
@@ -3961,6 +4151,9 @@ export class LugnEngine {
 
   dispose(): void {
     this.disposed = true;
+    if (this.reportPublicationTimer !== undefined)
+      this.clock.clearTimeout(this.reportPublicationTimer);
+    this.reportPublicationTimer = undefined;
     for (const device of Object.values(this.state.lighting.devices))
       delete device.goveeStaticControlId;
     for (const target of this.goveeRotationTimers.keys())
@@ -4427,6 +4620,7 @@ export class LugnEngine {
     )
       return;
     const deliveryKey = this.lightingDeliveryKey(revision, target);
+    const observedBefore = { ...this.requireDevice(target).observed };
     const deliveryAttempt =
       (this.lightingDeliveryAttempts.get(deliveryKey) ?? 0) + 1;
     this.lightingDeliveryAttempts.set(deliveryKey, deliveryAttempt);
@@ -4446,6 +4640,7 @@ export class LugnEngine {
         this.lightingFeedbackTimers.delete(command.id);
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
+        this.undeliveredLightingCommands.delete(command.id);
         if (
           !this.ledger.cancel(
             command.id,
@@ -4538,10 +4733,13 @@ export class LugnEngine {
         this.requireDevice(target).effectiveDesired.power === true &&
         isCurrent()
       ) {
-        staticColor = this.goveeStaticColor(target, values);
-        staticControlId = randomUUID();
-        this.requireDevice(target).goveeStaticControlId = staticControlId;
-        this.publish(['lighting']);
+        const color = this.goveeStaticColor(target, values);
+        if (!this.goveeStaticColorDelivered(target, color)) {
+          staticColor = color;
+          staticControlId = randomUUID();
+          this.requireDevice(target).goveeStaticControlId = staticControlId;
+          this.publish(['lighting']);
+        }
       }
       const goveeZonesOnly = Boolean(
         govee?.intent.zones && !govee.intent.effect && !govee.intent.rotation,
@@ -4580,8 +4778,15 @@ export class LugnEngine {
           id: command.id,
           target,
           values,
-          // A preview is only useful if it is there before the person is.
-          ...(reason === prelightCommandReason ? { immediate: true } : {}),
+          // A preview is only useful if it is there before the person is. A
+          // dial turn fades about one change interval, so its steps blend
+          // while the lamp keeps up with the knob (0: no fade).
+          ...(reason === prelightCommandReason ||
+          (reason === dialTurnReason && this.dialTurnFadeMs === 0)
+            ? { immediate: true }
+            : reason === dialTurnReason
+              ? { transitionMs: this.dialTurnFadeMs }
+              : {}),
           // Existing adapters retain their command shape; only the Govee composite consumes guards.
           ...(this.adapter.goveeCapabilities ? { isCurrent } : {}),
           ...(staticControlId && staticColor
@@ -4679,9 +4884,14 @@ export class LugnEngine {
       retryMode = 'confirmed_empty_off';
     if (dispatchFailed && isLightingDeliveryUnknownError(dispatchError)) {
       this.acceptedLightingCommandIds.delete(command.id);
-      if (command.status === 'pending')
+      if (command.status === 'pending') {
         command.diagnosticReason =
           'Lighting adapter did not confirm delivery; the requested state may still have taken effect';
+        this.undeliveredLightingCommands.set(command.id, {
+          deliveryKey,
+          observedBefore,
+        });
+      }
       const currentIntent = this.isCurrentLightingDeliveryIntent(
         command,
         retryMode,
@@ -4814,9 +5024,11 @@ export class LugnEngine {
   private handleObservation(observation: LightingObservation): void {
     const device = this.state.lighting.devices[observation.target];
     if (!device) return;
+    this.forgetMismatchedGoveeStaticColor(observation);
     if (observation.commandId) {
       this.inFlightLightingCommandIds.delete(observation.commandId);
       this.acceptedLightingCommandIds.delete(observation.commandId);
+      this.undeliveredLightingCommands.delete(observation.commandId);
     }
     if (observation.availability === 'unavailable') {
       // A new outage after a long-running healthy scene needs its own bounded
@@ -4900,13 +5112,22 @@ export class LugnEngine {
           })
         : [],
     );
+    const unchangedAfterUndelivered =
+      pendingHaProperties.size > 0 &&
+      this.reportsUnchangedAfterUndelivered(observation);
     const recovered =
       device.availability !== 'available' &&
       !(
         device.availability === 'degraded' &&
-        (pendingHaProperties.size > 0 ||
+        ((pendingHaProperties.size > 0 && !unchangedAfterUndelivered) ||
           this.enforcedLightingTargets.has(observation.target))
       );
+    if (recovered && unchangedAfterUndelivered) {
+      const latest = this.undeliveredLightingCommands.get(
+        this.latestCommandId(observation.target) ?? '',
+      );
+      if (latest) this.undeliveredRecoveryKeys.add(latest.deliveryKey);
+    }
     // Partial feedback for our final attempt is not an independent recovery
     // event: it must not grant another three deliveries or remove degradation.
     if (device.availability !== 'degraded' || recovered)
@@ -4971,6 +5192,21 @@ export class LugnEngine {
       if (command) {
         this.inFlightLightingCommandIds.delete(command.id);
         this.acceptedLightingCommandIds.delete(command.id);
+        // A value the light already had before the command proves nothing.
+        const undelivered = this.undeliveredLightingCommands.get(command.id);
+        if (
+          undelivered &&
+          !lightingFeedbackMatches(
+            property,
+            undelivered.observedBefore[property],
+            value,
+          )
+        )
+          this.undeliveredLightingCommands.delete(command.id);
+        if (command.status === 'confirmed')
+          this.undeliveredRecoveryKeys.delete(
+            this.lightingDeliveryKey(command.revision, observation.target),
+          );
       }
       const supersededCommand =
         !command &&
@@ -5583,6 +5819,10 @@ export class LugnEngine {
       this.publishUpdate(domains);
       return;
     }
+    // Domains held back by a report window go out with this publication.
+    for (const domain of this.pendingPublicationDomains)
+      if (!domains.includes(domain)) domains.push(domain);
+    this.pendingPublicationDomains.clear();
     // Decide from the originating domains, before lighting ownership adds intent.
     // Lighting-only publishes must not recompute music policies or history.
     const refreshMusic =
@@ -5631,6 +5871,9 @@ export class LugnEngine {
     for (const commandId of this.acceptedLightingCommandIds)
       if (!pendingLightingIds.has(commandId))
         this.acceptedLightingCommandIds.delete(commandId);
+    for (const commandId of this.undeliveredLightingCommands.keys())
+      if (!pendingLightingIds.has(commandId))
+        this.undeliveredLightingCommands.delete(commandId);
     for (const [commandId, timer] of this.lightingFeedbackTimers) {
       if (!pendingLightingIds.has(commandId)) {
         this.clock.clearTimeout(timer);
@@ -5696,19 +5939,64 @@ export class LugnEngine {
       return work();
     } finally {
       this.publicationBatchDepth -= 1;
-      if (
-        this.publicationBatchDepth === 0 &&
-        this.pendingPublicationDomains.size > 0
-      ) {
-        const domains = [...this.pendingPublicationDomains];
-        // A subscriber can synchronously publish again during the flush.
-        this.pendingPublicationDomains.clear();
-        this.publish(domains);
-      }
+      this.flushPublicationBatch();
+    }
+  }
+
+  /**
+   * Like `batchPublications`, for lamp reports: their publication goes out at
+   * once unless the state was published less than
+   * `reportPublicationIntervalMs` ago; then it waits for the interval to end
+   * and carries every report that arrived meanwhile. Each publication clones
+   * and validates the lighting, command and diagnostic history and wakes every
+   * subscriber, which on the Pi costs more than a lamp's whole round trip.
+   * Only the publication waits: the engine has already acted on the report.
+   */
+  private batchReportPublications<T>(work: () => T): T {
+    this.publicationBatchDepth += 1;
+    try {
+      return work();
+    } finally {
+      this.publicationBatchDepth -= 1;
+      this.flushReportPublications();
+    }
+  }
+
+  private flushReportPublications(): void {
+    if (
+      this.publicationBatchDepth > 0 ||
+      this.pendingPublicationDomains.size === 0
+    )
+      return;
+    const wait =
+      this.lastPublishedAt +
+      this.reportPublicationIntervalMs -
+      this.clock.monotonicNow();
+    if (wait <= 0 || this.disposed) {
+      this.flushPublicationBatch();
+      return;
+    }
+    if (this.reportPublicationTimer !== undefined) return;
+    this.reportPublicationTimer = this.clock.setTimeout(() => {
+      this.reportPublicationTimer = undefined;
+      if (!this.disposed) this.flushPublicationBatch();
+    }, wait);
+  }
+
+  private flushPublicationBatch(): void {
+    if (
+      this.publicationBatchDepth === 0 &&
+      this.pendingPublicationDomains.size > 0
+    ) {
+      const domains = [...this.pendingPublicationDomains];
+      // A subscriber can synchronously publish again during the flush.
+      this.pendingPublicationDomains.clear();
+      this.publish(domains);
     }
   }
 
   private publishUpdate(domains: StateUpdate['domains']): void {
+    this.lastPublishedAt = this.clock.monotonicNow();
     this.state.revision += 1;
     this.state.updatedAt = this.clock.now();
     const patch: StateUpdate['patch'] = {};
@@ -5823,8 +6111,12 @@ export class LugnEngine {
     this.lightingEnforcementTimer = this.clock.setTimeout(() => {
       this.lightingEnforcementTimer = undefined;
       this.scheduleLightingEnforcement();
-      // A season can start, end or need a retry without any sun or room event.
-      if (this.windowLighting?.seasonal && !this.prelightActive)
+      // A season can start, end or need a retry, and quiet hours can begin,
+      // without any sun or room event.
+      if (
+        (this.windowLighting?.seasonal || this.windowLighting?.quiet) &&
+        !this.prelightActive
+      )
         void this.reconcileWindowLighting();
       void this.enforceLighting();
     }, lightingEnforcementIntervalMs);
@@ -5845,15 +6137,7 @@ export class LugnEngine {
         !this.targetIntentCanRunWhileEmpty(revision, target);
       if (!emptyOff && !this.canReconcileLightingTarget(target)) continue;
       const desired = emptyOff ? { power: false } : device.effectiveDesired;
-      const mismatch = LightingProperties.some((property) => {
-        if (desired.power === false && property !== 'power') return false;
-        const value = desired[property];
-        return (
-          value !== undefined &&
-          !lightingFeedbackMatches(property, value, device.observed[property])
-        );
-      });
-      if (!mismatch) continue;
+      if (!lightingFeedbackMismatch(desired, device.observed)) continue;
       // Never overlap a transport call or interrupt a still-active retry batch.
       const pending = this.ledger.records.filter(
         (command) => command.target === target && command.status === 'pending',
@@ -5933,6 +6217,8 @@ export class LugnEngine {
     if (target === undefined) {
       this.lightingDeliveryAttempts.clear();
       this.exhaustedLightingDeliveryKeys.clear();
+      // A room-wide attempt is fresh; a per-light recovery keeps the limit.
+      this.undeliveredRecoveryKeys.clear();
       return;
     }
     for (const key of this.lightingDeliveryAttempts.keys()) {
@@ -5942,6 +6228,51 @@ export class LugnEngine {
       if (key.endsWith(`:${target}`))
         this.exhaustedLightingDeliveryKeys.delete(key);
     }
+  }
+
+  /**
+   * True when the latest command for the light could not be confirmed as
+   * delivered and the report shows every property that command would change
+   * still at its value from before the command: the light never moved, so
+   * the report is not partial feedback. Granted once per delivery key until
+   * feedback confirms a command for the light.
+   */
+  private reportsUnchangedAfterUndelivered(
+    observation: LightingObservation,
+  ): boolean {
+    const commandId = this.latestCommandId(observation.target);
+    if (commandId === undefined) return false;
+    const undelivered = this.undeliveredLightingCommands.get(commandId);
+    if (
+      !undelivered ||
+      this.undeliveredRecoveryKeys.has(undelivered.deliveryKey)
+    )
+      return false;
+    const command = this.ledger.records.find(
+      (record) => record.id === commandId,
+    );
+    if (!command || command.status !== 'pending') return false;
+    let reportedUnchanged = false;
+    for (const property of LightingProperties) {
+      const desired = command.desired[property];
+      const reported = observation.values[property];
+      const before = undelivered.observedBefore[property];
+      if (desired === undefined || reported === undefined) continue;
+      if (
+        before !== undefined &&
+        lightingFeedbackMatches(property, desired, before)
+      )
+        continue;
+      if (before === undefined) return false;
+      if (!lightingFeedbackMatches(property, before, reported)) {
+        // The light has moved since this command, by the command itself or by
+        // someone's hand: a later return to the old value is not "unchanged".
+        this.undeliveredLightingCommands.delete(commandId);
+        return false;
+      }
+      reportedUnchanged = true;
+    }
+    return reportedUnchanged;
   }
 
   private markLightingDeliveryExhausted(
@@ -5996,6 +6327,25 @@ export class LugnEngine {
   }
 
   private hasRetryableLightingMismatch(revision: number): boolean {
+    return this.hasUndeliveredLightingMismatch(
+      revision,
+      (availability) =>
+        availability !== 'unavailable' && availability !== 'degraded',
+    );
+  }
+
+  private hasUnavailableLightingMismatch(revision: number): boolean {
+    return this.hasUndeliveredLightingMismatch(
+      revision,
+      (availability) => availability === 'unavailable',
+    );
+  }
+
+  /** A reconcilable target in `counts` still mismatches with attempts left. */
+  private hasUndeliveredLightingMismatch(
+    revision: number,
+    counts: (availability: DeviceLightingState['availability']) => boolean,
+  ): boolean {
     if (
       revision !== this.state.lighting.sceneRevision ||
       (this.shouldRemainPhysicallyEmpty() &&
@@ -6014,19 +6364,9 @@ export class LugnEngine {
         !this.targetIntentCanRunWhileEmpty(revision, target)
       )
         continue;
-      const hasMismatch = LightingProperties.some((property) => {
-        if (device.effectiveDesired.power === false && property !== 'power')
-          return false;
-        const desired = device.effectiveDesired[property];
-        return (
-          desired !== undefined &&
-          !lightingFeedbackMatches(property, desired, device.observed[property])
-        );
-      });
       if (
-        !hasMismatch ||
-        device.availability === 'unavailable' ||
-        device.availability === 'degraded'
+        !counts(device.availability) ||
+        !lightingFeedbackMismatch(device.effectiveDesired, device.observed)
       )
         continue;
       const key = this.lightingDeliveryKey(revision, target);
@@ -6052,19 +6392,7 @@ export class LugnEngine {
           (this.lightingDeliveryAttempts.get(key) ?? 0) <
             maxLightingDeliveryAttempts &&
           device.availability !== 'degraded' &&
-          LightingProperties.some((property) => {
-            if (device.effectiveDesired.power === false && property !== 'power')
-              return false;
-            const desired = device.effectiveDesired[property];
-            return (
-              desired !== undefined &&
-              !lightingFeedbackMatches(
-                property,
-                desired,
-                device.observed[property],
-              )
-            );
-          })
+          lightingFeedbackMismatch(device.effectiveDesired, device.observed)
         );
       })
       .map(([target]) => {
@@ -6075,44 +6403,6 @@ export class LugnEngine {
         return this.convergenceTimeoutMs - (this.clock.now() - startedAt);
       });
     return Math.max(0, remaining.length ? Math.min(...remaining) : 0);
-  }
-
-  private hasUnavailableLightingMismatch(revision: number): boolean {
-    if (
-      revision !== this.state.lighting.sceneRevision ||
-      (this.shouldRemainPhysicallyEmpty() &&
-        !this.sceneIntentCanRunWhileEmpty(revision) &&
-        !this.windowCanRunWhileEmpty() &&
-        this.manualLightingWhileEmpty.size === 0)
-    )
-      return false;
-    for (const [target, device] of Object.entries(
-      this.state.lighting.devices,
-    )) {
-      if (!this.canReconcileLightingTarget(target)) continue;
-      if (this.hasEnforcedLightingTransport(target)) continue;
-      if (
-        this.shouldRemainPhysicallyEmpty() &&
-        !this.targetIntentCanRunWhileEmpty(revision, target)
-      )
-        continue;
-      if (device.availability !== 'unavailable') continue;
-      const hasMismatch = LightingProperties.some((property) => {
-        if (device.effectiveDesired.power === false && property !== 'power')
-          return false;
-        const desired = device.effectiveDesired[property];
-        return (
-          desired !== undefined &&
-          !lightingFeedbackMatches(property, desired, device.observed[property])
-        );
-      });
-      if (!hasMismatch) continue;
-      const key = this.lightingDeliveryKey(revision, target);
-      const attempts = this.lightingDeliveryAttempts.get(key) ?? 0;
-      if (attempts < maxLightingDeliveryAttempts) return true;
-      this.markLightingDeliveryExhausted(key, target, attempts);
-    }
-    return false;
   }
 
   private isCurrentLightingDeliveryIntent(

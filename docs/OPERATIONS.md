@@ -1,5 +1,28 @@
 # Running Lugn
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Requirements and configuration](#requirements-and-configuration) — Node version, required environment, optional mappings
+- [Interactive first-run setup](#interactive-first-run-setup) — `npm run onboard` commissioning wizard
+- [Lugn Nest Hub dashboards](#lugn-nest-hub-dashboards) — display server on port 8788, Hub tokens, `display` config
+- [Desktop pointer on a Hub](#desktop-pointer-on-a-hub) — `pointerBridge` and `lugn-hub-pointer`
+- [Build and start](#build-and-start) — `npm ci`, build, start
+- [Lighting intent persistence](#lighting-intent-persistence) — state file location and what a restart restores
+- [Discover Home Assistant mappings](#discover-home-assistant-mappings) — `npm run ha:discover`
+- [Read-only commissioning preflight](#read-only-commissioning-preflight) — `npm run preflight` before first start
+- [Keep Lugn running with systemd](#keep-lugn-running-with-systemd) — user-service installer, lingering, stopping
+- [Room control panel](#room-control-panel) — LAN access through the Caddy proxy in `deploy/`, trust and TLS
+- [HTTP API](#http-api) — bearer token and route access rules
+- [Control panel authentication](#control-panel-authentication) — Clerk sign-in and token-login modes
+- [Home Assistant buttons](#home-assistant-buttons) — semantic button mappings
+- [Optional music players](#optional-music-players) — `homeAssistant.music` player and source mapping
+- [Presence and prelight](#presence-and-prelight) — STL27L MQTT adapter settings
+- [Home and room presence](#home-and-room-presence) — room occupancy versus Home Assistant home presence
+- [Operational boundaries](#operational-boundaries) — what Lugn will and will not touch
+- [Runtime history and restarts](#runtime-history-and-restarts) — in-memory history limits and what a restart drops
+
 Lugn runs as a local Node.js service. The runtime controls configured Home
 Assistant lights over the Home Assistant WebSocket (REST while it reconnects),
 observes their state over the same WebSocket, and can consume normalized STL27L events from MQTT. It does not read
@@ -166,6 +189,11 @@ connects to it directly and draws a virtual cursor.
   `display-api/pointer-bridge`. Other Hubs get a 404 there and their page script
   does nothing.
 
+The display server also answers the screen ambilight's
+`GET /api/lamp15/ambilight` when `lamp15.ambilight` is configured (outside the
+Hub paths, with its own bearer token): see the lamp15 section of
+`docs/LIGHTING.md`.
+
 ## Build and start
 
 From the repository root, after setting the environment variables:
@@ -318,13 +346,17 @@ A process that is still running 5 seconds after `stopped` is ended, with a
 warning such as:
 
 ```text
-[lugn] still running 5 s after stopping (TCPSocketWrap); exiting
+[lugn] still running 5 s after stopping (PipeWrap, PipeWrap, TCPSocketWrap); open connections to <address>:8123; exiting
 ```
 
 This is expected when Home Assistant or the presence sensor stopped answering,
 because Node.js cannot terminate a WebSocket whose peer never answers the
 close. If it appears while both respond, something was left running: the names
-in the parentheses are what Node.js still held. `State 'stop-sigterm' timed
+in the parentheses are what Node.js still held, and every open TCP connection
+is named by its peer address. The two `PipeWrap` entries are the service's
+standard output and error and are harmless. Requests the photo frame has open
+to iCloud (an album read or a picture download) are aborted when Lugn stops,
+so they do not hold the process. `State 'stop-sigterm' timed
 out` in the journal means Lugn never reached `stopped` or the fallback did not
 run, and systemd killed it.
 
@@ -611,8 +643,8 @@ Replace these examples with actual installation entities and source names.
 The Home Assistant integration must support the requested action. Lugn does
 not create a media integration. With a configured player, it applies the
 automatic rules in [Music](MUSIC.md): pause on confirmed empty, short-context
-resume or Spotify DJ preset 1 on a qualifying entry between 06:00 and 23:00, no
-automatic start/resume from 23:00 until 06:00 (Europe/Stockholm), and away-state suppression. The dashboard's
+resume or Spotify DJ preset 1 on a qualifying entry between 05:45 and 23:00, no
+automatic start/resume from 23:00 until 05:45 (Europe/Stockholm), and away-state suppression. The dashboard's
 playback and preset controls are explicit manual requests and remain enabled
 while away.
 
@@ -639,7 +671,9 @@ still needs observation at the device. A failed or timed-out command is not retr
 The optional MQTT adapter subscribes to `${baseTopic}/snapshot`,
 `${baseTopic}/availability`, and `${baseTopic}/preview`. It forwards retained
 metadata to the STL27L presence adapter, which uses live heartbeat freshness
-before accepting snapshot state. Configure `baseTopic` to the topic prefix
+before accepting snapshot state. Freshness is measured from local receipt on
+the monotonic clock, so a wall-clock (NTP) step neither extends nor cuts short
+the window. Configure `baseTopic` to the topic prefix
 published by the sensor service. A stale/unavailable sensor does not become
 `confirmed_empty`; preview only requests a bounded prelight and never changes
 occupancy.
@@ -655,10 +689,14 @@ preview remains active, and then yields to a confirmed presence or later
 explicit capability request. To disable prelight, use an empty
 `targets` object.
 
-Home Assistant's `/api/states` endpoint seeds initial observations at startup;
-the WebSocket subscription supplies later `state_changed` updates. This
-includes the configured home-presence entity. If the initial query fails, Lugn
-stays available and waits for WebSocket observations.
+Home Assistant's `/api/states` endpoint seeds initial observations at startup,
+queried once the WebSocket subscription is live (or over REST alone when it is
+not up within 2 seconds, drops, or its query fails); the subscription supplies
+later `state_changed` updates and every reconnect queries again. This includes
+the configured home-presence entity. If that REST query fails too, Lugn stays
+available and waits for WebSocket observations. Each query is given 5 seconds,
+so a Home Assistant that accepts connections but does not answer can delay
+`listening` by about 10 seconds.
 
 ## Home and room presence
 
