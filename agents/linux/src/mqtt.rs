@@ -97,10 +97,7 @@ impl Broker {
                     // unbounded work. Controller retries use the SAME command ID.
                     let _ = commands.try_send(control::Delivery::new(command, message.retain));
                 }
-            }
-        }
-        if let Event::Incoming(Packet::Publish(message)) = &event {
-            if message.topic == self.display_topic && message.qos == QoS::AtLeastOnce {
+            } else if message.topic == self.display_topic && message.qos == QoS::AtLeastOnce {
                 if let (Some(commands), Some(command)) =
                     (&self.display_commands, display::parse(&message.payload))
                 {
@@ -108,10 +105,7 @@ impl Broker {
                     // kept so the actor can reject retained deliveries.
                     let _ = commands.try_send(display::Delivery::new(command, message.retain));
                 }
-            }
-        }
-        if let Event::Incoming(Packet::Publish(message)) = &event {
-            if message.topic == self.optical_topic {
+            } else if message.topic == self.optical_topic {
                 // Retained or live, a valid settings message wins; an invalid one
                 // is ignored whole and the previous settings keep running.
                 if let (Some(handle), Some(remote)) = (
@@ -196,38 +190,27 @@ fn snapshot(
         observations,
     })
 }
-async fn changed_control(states: &mut Option<watch::Receiver<Vec<control::Player>>>) -> Result<()> {
-    match states {
-        Some(states) => {
-            states.changed().await?;
-            Ok(())
-        }
+/// The next change of an optional feed; never resolves when it is absent.
+async fn changed<T>(feed: &mut Option<watch::Receiver<T>>) -> Result<()> {
+    match feed {
+        Some(feed) => Ok(feed.changed().await?),
         None => std::future::pending().await,
     }
 }
-async fn changed_display(status: &mut Option<watch::Receiver<display::Status>>) -> Result<()> {
-    match status {
-        Some(status) => {
-            status.changed().await?;
-            Ok(())
-        }
+/// The next acknowledgment of an optional actor; never resolves when it is absent.
+async fn next_ack<T>(acks: Option<&mut tokio::sync::mpsc::Receiver<T>>) -> Option<T> {
+    match acks {
+        Some(acks) => acks.recv().await,
         None => std::future::pending().await,
     }
 }
-async fn changed_optical(status: &mut Option<watch::Receiver<optical::Status>>) -> Result<()> {
-    match status {
-        Some(status) => {
-            status.changed().await?;
-            Ok(())
-        }
-        None => std::future::pending().await,
-    }
-}
-async fn next_display_ack(runtime: &mut Option<display::Runtime>) -> Option<display::Ack> {
-    match runtime {
-        Some(runtime) => runtime.acks.recv().await,
-        None => std::future::pending().await,
-    }
+fn next_sequence(sequence: &mut u64, feed: &str) -> Result<u64> {
+    *sequence += 1;
+    ensure!(
+        *sequence <= 9_007_199_254_740_991,
+        "{feed} sequence exhausted"
+    );
+    Ok(*sequence)
 }
 async fn publish_display(
     b: &mut Broker,
@@ -237,28 +220,17 @@ async fn publish_display(
     status: &mut watch::Receiver<display::Status>,
     sequence: &mut u64,
 ) -> Result<()> {
-    *sequence += 1;
-    ensure!(
-        *sequence <= 9_007_199_254_740_991,
-        "display sequence exhausted"
-    );
-    let current = status.borrow_and_update().clone();
+    let sequence = next_sequence(sequence, "display")?;
     let state = display::State {
         schema_version: 1,
         device_id: context.device_id.clone(),
         session_id: context.session_id.clone(),
         connection_id: context.connection_id.clone(),
-        sequence: *sequence,
+        sequence,
         timestamp_ms: control::now_ms(),
         heartbeat_interval_ms: c.heartbeat_secs * 1000,
         backend,
-        power: current.power,
-        outputs: current.outputs,
-        power_changed_at_ms: current.power_changed_at_ms,
-        input_idle: current.input_idle,
-        input_idle_since_ms: current.input_idle_since_ms,
-        idle_blockers: current.idle_blockers,
-        last_command: current.last_command,
+        status: status.borrow_and_update().clone(),
     };
     b.publish(c.topic("display/state"), serde_json::to_vec(&state)?, true)
         .await
@@ -269,27 +241,16 @@ async fn publish_optical(
     status: &mut watch::Receiver<optical::Status>,
     sequence: &mut u64,
 ) -> Result<()> {
-    *sequence += 1;
-    ensure!(
-        *sequence <= 9_007_199_254_740_991,
-        "optical sequence exhausted"
-    );
     let state = optical::State {
         schema_version: 1,
         device_id: c.device_id.clone(),
-        sequence: *sequence,
+        sequence: next_sequence(sequence, "optical")?,
         timestamp_ms: control::now_ms(),
         heartbeat_interval_ms: c.heartbeat_secs * 1000,
         status: status.borrow_and_update().clone(),
     };
     b.publish(c.topic("optical/state"), serde_json::to_vec(&state)?, true)
         .await
-}
-async fn next_control_ack(runtime: &mut Option<control::Runtime>) -> Option<control::Ack> {
-    match runtime {
-        Some(runtime) => runtime.acks.recv().await,
-        None => std::future::pending().await,
-    }
 }
 async fn publish_control(
     b: &mut Broker,
@@ -298,17 +259,13 @@ async fn publish_control(
     states: &mut watch::Receiver<Vec<control::Player>>,
     sequence: &mut u64,
 ) -> Result<()> {
-    *sequence += 1;
-    ensure!(
-        *sequence <= 9_007_199_254_740_991,
-        "control sequence exhausted"
-    );
+    let sequence = next_sequence(sequence, "control")?;
     let state = control::State {
         schema_version: 1,
         device_id: context.device_id.clone(),
         session_id: context.session_id.clone(),
         connection_id: context.connection_id.clone(),
-        sequence: *sequence,
+        sequence,
         timestamp_ms: control::now_ms(),
         heartbeat_interval_ms: c.heartbeat_secs * 1000,
         players: states.borrow_and_update().clone(),
@@ -385,10 +342,8 @@ async fn connected(
     }
     // Settings from Lugn need an authenticated broker; without the subscription
     // (or credentials) the agent keeps its own file's settings.
-    let optical_credentials = c.mqtt_username.as_deref().is_some_and(|v| !v.is_empty())
-        && c.mqtt_password.as_deref().is_some_and(|v| !v.is_empty());
     if let Some(handle) = &wiring.optical {
-        if c.optical_remote_settings && optical_credentials {
+        if c.optical_remote_settings && c.has_credentials() {
             if b.subscribe_control(c.topic("optical/settings")).await? {
                 b.optical_remote = Some(handle.clone());
             } else {
@@ -447,13 +402,13 @@ async fn connected(
         let work = tokio::select! {
             result = states.changed() => { result?; Work::Observation("change") },
             _ = tokio::time::sleep_until(deadline) => Work::Observation("heartbeat"),
-            result = changed_control(&mut control_states) => { result?; Work::Control },
+            result = changed(&mut control_states) => { result?; Work::Control },
             _ = tokio::time::sleep_until(control_deadline), if runtime.is_some() => Work::Control,
-            ack = next_control_ack(&mut runtime) => { match ack { Some(ack) => Work::Ack(Box::new(ack)), None => anyhow::bail!("control actor stopped") } },
-            result = changed_display(&mut display_status) => { result?; Work::Display },
+            ack = next_ack(runtime.as_mut().map(|r| &mut r.acks)) => { match ack { Some(ack) => Work::Ack(Box::new(ack)), None => anyhow::bail!("control actor stopped") } },
+            result = changed(&mut display_status) => { result?; Work::Display },
             _ = tokio::time::sleep_until(display_deadline), if display.is_some() => Work::Display,
-            ack = next_display_ack(&mut display) => { match ack { Some(ack) => Work::DisplayAck(Box::new(ack)), None => anyhow::bail!("display actor stopped") } },
-            result = changed_optical(&mut optical_status) => { result?; Work::Optical },
+            ack = next_ack(display.as_mut().map(|r| &mut r.acks)) => { match ack { Some(ack) => Work::DisplayAck(Box::new(ack)), None => anyhow::bail!("display actor stopped") } },
+            result = changed(&mut optical_status) => { result?; Work::Optical },
             _ = tokio::time::sleep_until(optical_deadline), if optical_status.is_some() => Work::Optical,
             result = b.poll() => { result?; continue; }
         };

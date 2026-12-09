@@ -3,11 +3,18 @@ import { CameraError } from '../core/cameras.js';
 import type { CameraMediaProvider } from './camera-media.js';
 import type { PhotoLibrary } from './photo-library.js';
 import {
+  HttpRequestError as DisplayRequestError,
+  isJsonRequest,
+  readJsonRequestBody,
+  safeIssues,
+  sendJson,
+} from './http-json.js';
+import {
   ComputerNowPlayingSelector,
   type ComputerNowPlaying,
   type ComputerAudioRoute,
 } from '../application/computer-now-playing.js';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import {
@@ -19,7 +26,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { gzip } from 'node:zlib';
+import { constants as zlibConstants, createGzip, gzip } from 'node:zlib';
 import { z, ZodError } from 'zod';
 import {
   CapabilityInputError,
@@ -97,6 +104,8 @@ const PROBE_PHASES = [
   'error',
   // An interrupted connection to Lugn, reported once it is back.
   'link',
+  // How fast the dial overlay drew (dial-overlay.js), at most once a minute.
+  'dial',
 ] as const;
 /** Small, shallow JSON: a phase is a few dozen numbers and short strings. */
 function isSmallJson(value: unknown, depth = 0): boolean {
@@ -134,6 +143,16 @@ const PROBE_REPORTS_PER_MINUTE = 30;
 /** A stream that takes nothing for this long is closed; the page gives up on a
  * silent stream after the same time. */
 const STREAM_STALL_LIMIT_MS = 15_000;
+/**
+ * How long after a dial event the state stream paces snapshots instead of
+ * pushing every intermediate lamp report, and the longest a snapshot waits
+ * during a continuous spin. Keeps the Hub's weak CPU free to paint the dial
+ * overlay while the knob is moving.
+ */
+const DIAL_SNAPSHOT_QUIET_MS = 250;
+const DIAL_SNAPSHOT_MAX_DEFER_MS = 500;
+/** Keepalive comment cadence on the dedicated dial SSE stream. */
+const DIAL_STREAM_KEEPALIVE_MS = 25_000;
 const DisplaySceneRequestSchema = z
   .object({ sceneId: z.string().min(1).max(128) })
   .strict();
@@ -193,6 +212,11 @@ export type LugnDisplayServerOptions = {
   /** What each Hub shows, decided from the situation (docs/HUB-RULES.md). */
   hubRules?: readonly HubRule[];
   hubGreetings?: GreetingsConfig;
+  /**
+   * The Hubs Duo peeks in on (docs/DUOLINGO.md): null for all of them. A Hub
+   * outside the list gets no `duolingo` in its payload.
+   */
+  duolingoHubs?: readonly string[] | null;
   /** Home Assistant's weather and sun; omitted when none is configured. */
   weatherProvider?: () => WeatherSnapshot;
   /** Resource statistics from each desktop that is reporting them. */
@@ -234,6 +258,19 @@ export type LugnDisplayServerOptions = {
   hubSettings?: HubSettingsService;
   /** A Hub's scene choice was accepted by the room. */
   onHubScene?: (role: LugnDisplayHub['role'], sceneId: string) => void;
+  /**
+   * The screen ambilight's question, `GET /api/lamp15/ambilight` with
+   * `Authorization: Bearer <token>`. Without it the path does not exist.
+   */
+  ambilight?: {
+    token: string;
+    current(): {
+      ambilight: 'off' | 'cinema' | 'gaming';
+      reason: string;
+      /** The LB100 under the desk; absent when it is not configured for it. */
+      under?: { mode: string; host: string } | null;
+    };
+  };
 };
 
 function playerTrack(player: {
@@ -291,12 +328,18 @@ function displayResourceCategory(
     case '/hub-policy.js':
     case '/presence-chip.css':
     case '/presence-chip.js':
+    case '/duo-peek.css':
+    case '/duo-peek.js':
+    case '/dial-overlay.css':
+    case '/dial-overlay.js':
     case '/greeting-page.css':
     case '/greeting-page.js':
     case '/computer-page.css':
     case '/computer-page.js':
     case '/settings-page.css':
     case '/settings-page.js':
+    case '/wake-page.css':
+    case '/wake-page.js':
     case '/cameras-page.css':
     case '/cameras-page.js':
     case '/hub-probe.js':
@@ -316,6 +359,20 @@ export class LugnDisplayServer {
   private readonly lastHubPollAt = new Map<string, number>();
   private readonly observedDisplayRequests = new Set<string>();
   private readonly eventStreams = new Map<ServerResponse, string>();
+  private readonly dialStreams = new Map<ServerResponse, string>();
+  /** Writes a `dial` event on one open Hub stream. */
+  private readonly dedicatedDialWriters = new Map<
+    string,
+    Set<(json: string, done?: () => void) => 'written' | 'held' | 'closed'>
+  >();
+  /** Fallback `dial` writers on `/display-api/events` for Hubs without `/dial-events`. */
+  private readonly fallbackDialWriters = new Map<
+    string,
+    Set<(json: string, done?: () => void) => 'written' | 'held' | 'closed'>
+  >();
+  private nextDialSeq = 0;
+  /** Wall time until which state snapshots coalesce rather than racing dial frames. */
+  private dialActiveUntil = 0;
   private nextDeliveryRevision = 0;
   private readonly instanceId = randomUUID();
   /** Agent WebSocket origin per Hub, added to that Hub's CSP connect-src. */
@@ -359,6 +416,57 @@ export class LugnDisplayServer {
       throw new Error(
         'Display server needs an explicit allowed host when binding a wildcard address',
       );
+  }
+
+  /**
+   * Shows the lamp15 dial on every live Hub at once: a small `dial` event on
+   * each open state stream, ahead of any snapshot (see docs/UI.md). `at` is
+   * the server time, so a Hub can drop a view that arrives late. `written`
+   * hears, once every stream that could take the event has handed it to its
+   * socket, how many did and how many hold it for a slow Hub.
+   */
+  showDial(
+    view: object,
+    written?: (outcome: { streams: number; held: number }) => void,
+  ): void {
+    const now = Date.now();
+    this.dialActiveUntil = now + DIAL_SNAPSHOT_QUIET_MS;
+    const json = JSON.stringify({
+      ...view,
+      at: now,
+      seq: ++this.nextDialSeq,
+      sid: this.instanceId.slice(0, 8),
+    });
+    let streams = 0;
+    let held = 0;
+    // One for this loop, so nothing reports before every stream is asked.
+    let pending = 1;
+    const settle = (): void => {
+      pending -= 1;
+      if (pending === 0) written?.({ streams, held });
+    };
+    const hubs = new Set<string>([
+      ...this.dedicatedDialWriters.keys(),
+      ...this.fallbackDialWriters.keys(),
+    ]);
+    for (const hubId of hubs) {
+      const dedicated = this.dedicatedDialWriters.get(hubId);
+      const targets =
+        dedicated && dedicated.size > 0
+          ? dedicated
+          : this.fallbackDialWriters.get(hubId);
+      if (!targets) continue;
+      for (const write of targets) {
+        pending += 1;
+        const outcome = write(json, settle);
+        if (outcome === 'written') streams += 1;
+        else {
+          if (outcome === 'held') held += 1;
+          settle();
+        }
+      }
+    }
+    settle();
   }
 
   async start(): Promise<void> {
@@ -405,6 +513,7 @@ export class LugnDisplayServer {
     const server = this.server;
     this.server = undefined;
     for (const response of this.eventStreams.keys()) response.destroy();
+    for (const response of this.dialStreams.keys()) response.destroy();
     if (!server?.listening) return;
     const closed = new Promise<void>((resolvePromise, rejectPromise) => {
       server.close((error) =>
@@ -427,6 +536,35 @@ export class LugnDisplayServer {
     return this.lastHubPollAt.get(hubId);
   }
 
+  /**
+   * The only route outside a Hub's secret path: a bearer token, compared in
+   * constant time, and an answer that says nothing but the preset and why.
+   */
+  private answerAmbilight(
+    request: IncomingMessage,
+    response: ServerResponse,
+    ambilight: NonNullable<LugnDisplayServerOptions['ambilight']>,
+  ): void {
+    const header = request.headers.authorization ?? '';
+    const supplied = /^Bearer (\S+)$/i.exec(header)?.[1] ?? '';
+    if (!tokensEqual(supplied, ambilight.token)) {
+      response.setHeader('www-authenticate', 'Bearer');
+      sendJson(response, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (request.method !== 'GET') {
+      response.setHeader('allow', 'GET');
+      sendJson(response, 405, { error: 'method_not_allowed' });
+      return;
+    }
+    const answer = ambilight.current();
+    sendJson(response, 200, {
+      ambilight: answer.ambilight,
+      reason: answer.reason,
+      ...(answer.under === undefined ? {} : { under: answer.under }),
+    });
+  }
+
   private async handleRequest(
     request: IncomingMessage,
     response: ServerResponse,
@@ -441,6 +579,11 @@ export class LugnDisplayServer {
       const url = new URL(request.url ?? '/', `http://${host}`);
       if (url.search !== '') {
         sendJson(response, 400, { error: 'query_parameters_not_allowed' });
+        return;
+      }
+
+      if (url.pathname === AMBILIGHT_PATH && this.options.ambilight) {
+        this.answerAmbilight(request, response, this.options.ambilight);
         return;
       }
 
@@ -475,6 +618,7 @@ export class LugnDisplayServer {
         request.method === 'POST' &&
         (hubRequest.route === '/display-api/routine' ||
           hubRequest.route === '/display-api/bedtime' ||
+          hubRequest.route === '/display-api/duolingo' ||
           hubRequest.route === '/display-api/suggestion')
       ) {
         if (!isJsonRequest(request)) {
@@ -494,7 +638,9 @@ export class LugnDisplayServer {
               ? 'routines/action'
               : hubRequest.route === '/display-api/bedtime'
                 ? 'routines/bedtime'
-                : 'intelligence/suggestion',
+                : hubRequest.route === '/display-api/duolingo'
+                  ? 'duolingo/action'
+                  : 'intelligence/suggestion',
             body,
             hubProvenance(hubRequest.hub),
           );
@@ -680,6 +826,17 @@ export class LugnDisplayServer {
           return;
         }
         this.startEventStream(request, response, hubRequest.hub);
+        return;
+      }
+      if (
+        request.method === 'GET' &&
+        hubRequest.route === '/display-api/dial-events'
+      ) {
+        if (request.headers.origin && !this.validatedOrigin(request, host)) {
+          sendJson(response, 403, { error: 'invalid_origin' });
+          return;
+        }
+        this.startDialEventStream(request, response, hubRequest.hub);
         return;
       }
       if (
@@ -950,7 +1107,7 @@ export class LugnDisplayServer {
         if (matchesHub) {
           this.lastHubPollAt.set(hubRequest.hub.id, Date.now());
         }
-        sendJson(response, 200, this.snapshot(hubRequest.hub));
+        await sendJsonPacked(request, response, this.snapshot(hubRequest.hub));
         return;
       }
       if (
@@ -1330,6 +1487,17 @@ export class LugnDisplayServer {
     void this.options.lyrics.lookup(track).catch(() => undefined);
   }
 
+  /** The experience snapshot, without Duo for a Hub he does not visit. */
+  private experienceFor(hub: LugnDisplayHub) {
+    const snapshot = this.options.experience?.snapshot();
+    const hubs = this.options.duolingoHubs;
+    if (!snapshot || !('duolingo' in snapshot) || !hubs) return snapshot;
+    if (hubs.includes(hub.id)) return snapshot;
+    const rest = { ...snapshot };
+    delete rest.duolingo;
+    return rest;
+  }
+
   private snapshot(hub: LugnDisplayHub) {
     const state = this.options.stateProvider();
     const computers = this.computerNowPlaying.snapshot(state);
@@ -1338,7 +1506,7 @@ export class LugnDisplayServer {
       ...(this.options.cameraMedia
         ? { cameraDashboard: this.cameraSnapshot(hub) }
         : {}),
-      ...this.options.experience?.snapshot(),
+      ...this.experienceFor(hub),
       computerNowPlaying: computers,
       nowPlaying: this.nowPlaying(
         state,
@@ -1408,44 +1576,102 @@ export class LugnDisplayServer {
       sendJson(response, 503, { error: 'stream_unavailable' });
       return;
     }
+    // Consecutive snapshots are nearly identical, so one deflate context for
+    // the whole stream shrinks them to a few hundred bytes each. Level 1 keeps
+    // compression fast on a Pi while preserving dictionary reuse across
+    // snapshots; every message is flushed on its own so the page decodes it at
+    // once.
+    const packer = acceptsGzip(request)
+      ? createGzip({ flush: zlibConstants.Z_SYNC_FLUSH, level: 1 })
+      : undefined;
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
+      ...(packer ? { 'content-encoding': 'gzip' } : {}),
+      vary: 'accept-encoding',
     });
+    packer?.pipe(response);
+    // Small messages such as the dial's leave at once, not after an ACK.
+    request.socket.setNoDelay(true);
     this.eventStreams.set(response, hub.id);
     // A publish that changes nothing the page shows (only counters and
     // evaluation clocks) is not sent; the heartbeat always is.
     let lastKey: string | undefined;
     const openedAt = Date.now();
     let closedBy: 'client' | 'stalled' | 'error' = 'client';
+    packer?.once('error', () => {
+      closedBy = 'error';
+      response.destroy();
+    });
     // A slow kiosk gets no history: while its last message is still on the way
     // nothing is queued, and the newest snapshot follows once it has caught up.
+    // On a compressed stream a message is on its way until both the
+    // compressor and the response have passed it on.
+    const sink = packer ?? response;
+    const blocked = () =>
+      packer?.writableNeedDrain
+        ? packer
+        : response.writableNeedDrain
+          ? response
+          : undefined;
     let stall: NodeJS.Timeout | undefined;
+    let draining = false;
     let held: 'update' | 'heartbeat' | undefined;
+    // Only the newest dial view waits for a slow Hub; it goes before news.
+    let heldDial: string | undefined;
     const caughtUp = (): void => {
+      draining = false;
+      // The compressor drained into a response that is still full.
+      if (blocked()) {
+        awaitDrain();
+        return;
+      }
       clearTimeout(stall);
       stall = undefined;
+      const dial = heldDial;
+      heldDial = undefined;
+      if (dial !== undefined) sendDial(dial);
+      if (blocked()) {
+        awaitDrain();
+        return;
+      }
       const next = held;
       held = undefined;
       if (next) send(next === 'heartbeat');
     };
     // The limit runs from the write that blocked, not from the next news.
     const awaitDrain = (): void => {
-      if (stall) return;
-      response.once('drain', caughtUp);
-      stall = setTimeout(() => {
+      stall ??= setTimeout(() => {
         closedBy = 'stalled';
         response.destroy();
       }, STREAM_STALL_LIMIT_MS);
+      if (draining) return;
+      draining = true;
+      (blocked() ?? sink).once('drain', caughtUp);
     };
-    const write = (message: string): void => {
-      if (!response.write(message)) awaitDrain();
+    const write = (message: string, done?: () => void): void => {
+      if (!sink.write(message, done && (() => done()))) awaitDrain();
+    };
+    // Written at once, compressed with a sync flush like every message: the
+    // write's callback runs once the bytes are on their way to the socket.
+    const sendDial = (
+      json: string,
+      done?: () => void,
+    ): 'written' | 'held' | 'closed' => {
+      if (response.destroyed || packer?.destroyed) return 'closed';
+      if (blocked()) {
+        heldDial = json;
+        awaitDrain();
+        return 'held';
+      }
+      write(`event: dial\ndata: ${json}\n\n`, done);
+      return 'written';
     };
     const send = (heartbeat = false): void => {
-      if (response.destroyed) return;
-      if (response.writableNeedDrain) {
+      if (response.destroyed || packer?.destroyed) return;
+      if (blocked()) {
         if (heartbeat) held = 'heartbeat';
         else held ??= 'update';
         awaitDrain();
@@ -1481,12 +1707,47 @@ export class LugnDisplayServer {
       }
     };
     let pendingUpdate: NodeJS.Immediate | undefined;
+    let deferredUpdate: NodeJS.Timeout | undefined;
+    let deferredSince = 0;
+    const flushScheduled = (): void => {
+      pendingUpdate = undefined;
+      if (deferredUpdate) {
+        clearTimeout(deferredUpdate);
+        deferredUpdate = undefined;
+      }
+      const now = Date.now();
+      const quietIn = this.dialActiveUntil - now;
+      if (quietIn > 0) {
+        if (deferredSince === 0) deferredSince = now;
+        const maxWait = DIAL_SNAPSHOT_MAX_DEFER_MS - (now - deferredSince);
+        if (maxWait > 0) {
+          deferredUpdate = setTimeout(
+            flushScheduled,
+            Math.min(quietIn, maxWait),
+          );
+          return;
+        }
+      }
+      deferredSince = 0;
+      send();
+    };
     const scheduleSend = (): void => {
-      if (pendingUpdate) return;
-      pendingUpdate = setImmediate(() => {
-        pendingUpdate = undefined;
-        send();
-      });
+      if (pendingUpdate || deferredUpdate) return;
+      const now = Date.now();
+      const quietIn = this.dialActiveUntil - now;
+      if (quietIn > 0) {
+        if (deferredSince === 0) deferredSince = now;
+        const maxWait = DIAL_SNAPSHOT_MAX_DEFER_MS - (now - deferredSince);
+        if (maxWait > 0) {
+          deferredUpdate = setTimeout(
+            flushScheduled,
+            Math.min(quietIn, maxWait),
+          );
+          return;
+        }
+      }
+      deferredSince = 0;
+      pendingUpdate = setImmediate(flushScheduled);
     };
     const unsubscribe = stream.subscribe(scheduleSend);
     const unsubscribeArtwork =
@@ -1499,7 +1760,15 @@ export class LugnDisplayServer {
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
     const unsubscribePrinter = this.options.printer?.subscribe(scheduleSend);
     const heartbeat = setInterval(() => send(true), 5_000);
+    let hubFallbacks = this.fallbackDialWriters.get(hub.id);
+    if (!hubFallbacks) {
+      hubFallbacks = new Set();
+      this.fallbackDialWriters.set(hub.id, hubFallbacks);
+    }
+    hubFallbacks.add(sendDial);
     response.once('close', () => {
+      hubFallbacks.delete(sendDial);
+      if (hubFallbacks.size === 0) this.fallbackDialWriters.delete(hub.id);
       unsubscribe();
       unsubscribeArtwork?.();
       unsubscribeCovers?.();
@@ -1509,7 +1778,9 @@ export class LugnDisplayServer {
       unsubscribePrinter?.();
       clearInterval(heartbeat);
       clearTimeout(stall);
+      packer?.destroy();
       if (pendingUpdate) clearImmediate(pendingUpdate);
+      if (deferredUpdate) clearTimeout(deferredUpdate);
       this.eventStreams.delete(response);
       // A server stop closes every stream; only the others are worth a line.
       if (this.server)
@@ -1519,6 +1790,93 @@ export class LugnDisplayServer {
     });
     // Reconnect always sends current truth, including after a revision history gap.
     send();
+  }
+
+  /**
+   * Dedicated, uncompressed SSE stream for wireless dial events. Writes
+   * directly to the TCP socket with TCP_NODELAY (no gzip, no libuv threadpool,
+   * no queueing behind state snapshots).
+   */
+  private startDialEventStream(
+    request: IncomingMessage,
+    response: ServerResponse,
+    hub: LugnDisplayHub,
+  ): void {
+    if (
+      [...this.dialStreams.values()].filter((id) => id === hub.id).length >= 2
+    ) {
+      sendJson(response, 503, { error: 'stream_unavailable' });
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    request.socket.setNoDelay(true);
+    this.dialStreams.set(response, hub.id);
+    let stall: NodeJS.Timeout | undefined;
+    let draining = false;
+    let heldDial: string | undefined;
+    const caughtUp = (): void => {
+      draining = false;
+      if (response.writableNeedDrain) {
+        awaitDrain();
+        return;
+      }
+      clearTimeout(stall);
+      stall = undefined;
+      const dial = heldDial;
+      heldDial = undefined;
+      if (dial !== undefined) sendDial(dial);
+    };
+    const awaitDrain = (): void => {
+      stall ??= setTimeout(() => {
+        response.destroy();
+      }, STREAM_STALL_LIMIT_MS);
+      if (draining) return;
+      draining = true;
+      response.once('drain', caughtUp);
+    };
+    const sendDial = (
+      json: string,
+      done?: () => void,
+    ): 'written' | 'held' | 'closed' => {
+      if (response.destroyed) return 'closed';
+      if (response.writableNeedDrain) {
+        heldDial = json;
+        awaitDrain();
+        return 'held';
+      }
+      if (
+        !response.write(
+          `event: dial\ndata: ${json}\n\n`,
+          done && (() => done()),
+        )
+      )
+        awaitDrain();
+      return 'written';
+    };
+    // Flush headers at once so EventSource opens immediately.
+    if (!response.write(': ready\n\n')) awaitDrain();
+    const keepalive = setInterval(() => {
+      if (response.destroyed || response.writableNeedDrain) return;
+      if (!response.write(': keepalive\n\n')) awaitDrain();
+    }, DIAL_STREAM_KEEPALIVE_MS);
+    let hubWriters = this.dedicatedDialWriters.get(hub.id);
+    if (!hubWriters) {
+      hubWriters = new Set();
+      this.dedicatedDialWriters.set(hub.id, hubWriters);
+    }
+    hubWriters.add(sendDial);
+    response.once('close', () => {
+      hubWriters.delete(sendDial);
+      if (hubWriters.size === 0) this.dedicatedDialWriters.delete(hub.id);
+      clearInterval(keepalive);
+      clearTimeout(stall);
+      this.dialStreams.delete(response);
+    });
   }
 
   private logFirstDisplayRequest(
@@ -1549,28 +1907,50 @@ export class LugnDisplayServer {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
-    let body: Buffer;
+    let source: Buffer;
+    try {
+      source = await readFile(file);
+    } catch {
+      sendJson(response, 503, { error: 'display_assets_unavailable' });
+      return;
+    }
+    if (filename === 'display.js')
+      source = Buffer.concat([
+        Buffer.from(lightingFeedbackBrowserScript),
+        source,
+      ]);
     // A reload fetches every file; as text they shrink to under a third.
     const compressed = acceptsGzip(request);
+    // A reload asks again every time; an unchanged file is not resent, and
+    // answering that costs a hash of the file, not its compression.
+    const tag = `"${createHash('sha256').update(source).digest('base64url').slice(0, 22)}${compressed ? '-gz' : ''}"`;
+    const headers = {
+      'cache-control': 'no-cache',
+      etag: tag,
+      vary: 'accept-encoding',
+      'x-content-type-options': 'nosniff',
+    };
+    if (
+      request.headers['if-none-match']
+        ?.split(',')
+        .some((candidate) => candidate.trim() === tag)
+    ) {
+      response.writeHead(304, headers);
+      response.end();
+      return;
+    }
+    let body = source;
     try {
-      body = await readFile(file);
-      if (filename === 'display.js')
-        body = Buffer.concat([
-          Buffer.from(lightingFeedbackBrowserScript),
-          body,
-        ]);
-      if (compressed) body = await this.packAsset(filename, body);
+      if (compressed) body = await this.packAsset(filename, source);
     } catch {
       sendJson(response, 503, { error: 'display_assets_unavailable' });
       return;
     }
     response.writeHead(200, {
-      'cache-control': 'no-store',
+      ...headers,
       'content-length': body.byteLength,
       'content-type': contentType,
       ...(compressed ? { 'content-encoding': 'gzip' } : {}),
-      vary: 'accept-encoding',
-      'x-content-type-options': 'nosniff',
     });
     response.end(body);
   }
@@ -1886,15 +2266,6 @@ function normalizeClientAddress(address: string): string {
   return address.replace(/^::ffff:/i, '').toLowerCase();
 }
 
-class DisplayRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
-
 function validateOptions(options: LugnDisplayServerOptions): void {
   if (
     !Number.isInteger(options.port) ||
@@ -1970,34 +2341,20 @@ function buildAcceptedHosts(options: LugnDisplayServerOptions): Set<string> {
 }
 
 function normalizeAllowedHost(value: string, port: number): string | undefined {
-  try {
-    if (
-      value.length === 0 ||
-      value.trim() !== value ||
-      value.includes('/') ||
-      value.includes('@')
-    )
-      return undefined;
-    const parsed = new URL(`http://${value}`);
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.pathname !== '/' ||
-      parsed.search ||
-      parsed.hash ||
-      isWildcardHost(parsed.hostname)
-    )
-      return undefined;
-    if (parsed.port && Number(parsed.port) !== port) return undefined;
-    return parsed.port
-      ? parsed.host.toLowerCase()
-      : `${parsed.host.toLowerCase()}:${port}`;
-  } catch {
-    return undefined;
-  }
+  const parsed = parseBareHost(value);
+  if (!parsed || isWildcardHost(parsed.hostname)) return undefined;
+  if (parsed.port && Number(parsed.port) !== port) return undefined;
+  return parsed.port
+    ? parsed.host.toLowerCase()
+    : `${parsed.host.toLowerCase()}:${port}`;
 }
 
 function normalizeHostHeader(value: string): string | undefined {
+  return parseBareHost(value)?.host.toLowerCase();
+}
+
+/** `host[:port]` alone: no credentials, path, query or fragment. */
+function parseBareHost(value: string): URL | undefined {
   try {
     if (
       value.length === 0 ||
@@ -2015,7 +2372,7 @@ function normalizeHostHeader(value: string): string | undefined {
       parsed.hash
     )
       return undefined;
-    return parsed.host.toLowerCase();
+    return parsed;
   } catch {
     return undefined;
   }
@@ -2026,6 +2383,15 @@ function isWildcardHost(host: string): boolean {
   return (
     normalized === '0.0.0.0' || normalized === '::' || normalized === '::0'
   );
+}
+
+const AMBILIGHT_PATH = '/api/lamp15/ambilight';
+
+/** Constant time also in the length: both sides are hashed first. */
+function tokensEqual(supplied: string, configured: string): boolean {
+  const left = createHash('sha256').update(supplied, 'utf8').digest();
+  const right = createHash('sha256').update(configured, 'utf8').digest();
+  return timingSafeEqual(left, right) && supplied.length > 0;
 }
 
 function secretsEqual(supplied: string, configured: string): boolean {
@@ -2055,12 +2421,18 @@ type UiAssetName =
   | 'hub-policy.js'
   | 'presence-chip.css'
   | 'presence-chip.js'
+  | 'duo-peek.css'
+  | 'duo-peek.js'
+  | 'dial-overlay.css'
+  | 'dial-overlay.js'
   | 'greeting-page.css'
   | 'greeting-page.js'
   | 'computer-page.css'
   | 'computer-page.js'
   | 'settings-page.css'
   | 'settings-page.js'
+  | 'wake-page.css'
+  | 'wake-page.js'
   | 'cameras-page.css'
   | 'cameras-page.js'
   | 'hub-probe.js';
@@ -2092,6 +2464,19 @@ const PAGE_ASSETS: ReadonlyMap<
     '/presence-chip.js',
     { file: 'presence-chip.js', type: 'text/javascript; charset=utf-8' },
   ],
+  ['/duo-peek.css', { file: 'duo-peek.css', type: 'text/css; charset=utf-8' }],
+  [
+    '/duo-peek.js',
+    { file: 'duo-peek.js', type: 'text/javascript; charset=utf-8' },
+  ],
+  [
+    '/dial-overlay.css',
+    { file: 'dial-overlay.css', type: 'text/css; charset=utf-8' },
+  ],
+  [
+    '/dial-overlay.js',
+    { file: 'dial-overlay.js', type: 'text/javascript; charset=utf-8' },
+  ],
   [
     '/greeting-page.css',
     { file: 'greeting-page.css', type: 'text/css; charset=utf-8' },
@@ -2115,6 +2500,14 @@ const PAGE_ASSETS: ReadonlyMap<
   [
     '/settings-page.js',
     { file: 'settings-page.js', type: 'text/javascript; charset=utf-8' },
+  ],
+  [
+    '/wake-page.css',
+    { file: 'wake-page.css', type: 'text/css; charset=utf-8' },
+  ],
+  [
+    '/wake-page.js',
+    { file: 'wake-page.js', type: 'text/javascript; charset=utf-8' },
   ],
   [
     '/cameras-page.css',
@@ -2181,7 +2574,7 @@ function findUiAsset(filename: UiAssetName): string | undefined {
 }
 
 /** `gzip` listed in Accept-Encoding and not refused with `q=0`. */
-function acceptsGzip(request: IncomingMessage): boolean {
+export function acceptsGzip(request: IncomingMessage): boolean {
   const header = request.headers['accept-encoding'];
   if (typeof header !== 'string') return false;
   return header.split(',').some((entry) => {
@@ -2193,38 +2586,8 @@ function acceptsGzip(request: IncomingMessage): boolean {
   });
 }
 
-function isJsonRequest(request: IncomingMessage): boolean {
-  const contentType = request.headers['content-type'];
-  return (
-    typeof contentType === 'string' &&
-    contentType.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
-  );
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let byteLength = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    byteLength += buffer.byteLength;
-    if (byteLength > MAX_REQUEST_BYTES)
-      throw new DisplayRequestError(413, 'request_too_large');
-    chunks.push(buffer);
-  }
-  if (byteLength === 0)
-    throw new DisplayRequestError(400, 'empty_request_body');
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-  } catch {
-    throw new DisplayRequestError(400, 'invalid_json');
-  }
-}
-
-function safeIssues(error: ZodError): Array<{ path: string; message: string }> {
-  return error.issues.map((issue) => ({
-    path: issue.path.map(String).join('.'),
-    message: issue.message,
-  }));
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return readJsonRequestBody(request, MAX_REQUEST_BYTES);
 }
 
 function setSecurityHeaders(
@@ -2252,17 +2615,27 @@ function setSecurityHeaders(
   response.setHeader('x-content-type-options', 'nosniff');
 }
 
-function sendJson(
+/**
+ * A full snapshot is tens of kilobytes of JSON and shrinks to about a quarter;
+ * it is sent compressed to a client that accepts it (fetch unpacks it).
+ */
+async function sendJsonPacked(
+  request: IncomingMessage,
   response: ServerResponse,
-  statusCode: number,
   value: unknown,
-): void {
+): Promise<void> {
+  if (!acceptsGzip(request)) {
+    sendJson(response, 200, value);
+    return;
+  }
+  const body = await gzipAsset(JSON.stringify(value));
   if (response.destroyed || response.headersSent) return;
-  const body = JSON.stringify(value);
-  response.writeHead(statusCode, {
+  response.writeHead(200, {
     'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
+    'content-encoding': 'gzip',
+    'content-length': body.byteLength,
     'content-type': 'application/json; charset=utf-8',
+    vary: 'accept-encoding',
     'x-content-type-options': 'nosniff',
   });
   response.end(body);

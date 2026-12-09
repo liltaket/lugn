@@ -8,6 +8,7 @@ import {
   type CameraViewer,
 } from '../core/cameras.js';
 import { systemClock, type Clock } from '../core/clock.js';
+import { fetchImage } from './artwork-service.js';
 
 /** Upstream fetches at once: for single views, and for an open grid. */
 const SINGLE_FETCHES = 2;
@@ -204,76 +205,22 @@ export class CameraMediaProvider {
           once: true,
         });
       });
-      const fetchImage = async (): Promise<CameraImage> => {
-        const response = await this.transport(
+      const asset = await Promise.race([
+        fetchImage(
+          this.transport,
           `${this.base}/api/camera_proxy/${this.entities.get(cameraId)}?width=640&height=360`,
           {
-            method: 'GET',
-            redirect: 'manual',
             signal: controller.signal,
-            headers: {
-              Authorization: `Bearer ${this.token}`,
-              Accept: 'image/jpeg',
-            },
+            types: ['image/jpeg'],
+            maxBytes: 1024 * 1024,
+            headers: { Authorization: `Bearer ${this.token}` },
           },
-        );
-        try {
-          if (
-            response.status !== 200 ||
-            response.redirected ||
-            response.headers
-              .get('content-type')
-              ?.split(';')[0]
-              ?.trim()
-              .toLowerCase() !== 'image/jpeg' ||
-            !response.body
-          )
-            throw new Error('Camera image unavailable');
-          const length = response.headers.get('content-length');
-          if (
-            length !== null &&
-            (!/^\d+$/.test(length) || Number(length) > 1024 * 1024)
-          )
-            throw new Error('Camera image too large');
-          const reader = response.body.getReader();
-          const cancelReader = () => {
-            void reader.cancel().catch(() => {});
-          };
-          controller.signal.addEventListener('abort', cancelReader, {
-            once: true,
-          });
-          const chunks: Uint8Array[] = [];
-          let bytes = 0;
-          try {
-            while (true) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              bytes += value.byteLength;
-              if (bytes > 1024 * 1024)
-                throw new Error('Camera image too large');
-              chunks.push(value);
-            }
-          } finally {
-            controller.signal.removeEventListener('abort', cancelReader);
-            void reader.cancel().catch(() => {});
-            reader.releaseLock();
-          }
-          const body = Buffer.concat(chunks, bytes);
-          if (body[0] !== 255 || body[1] !== 216 || body[2] !== 255)
-            throw new Error('Invalid JPEG');
-          return {
-            body,
-            contentType: 'image/jpeg',
-            observedAt: this.clock.now(),
-          };
-        } finally {
-          if (!response.body?.locked)
-            void response.body?.cancel().catch(() => {});
-        }
-      };
-      const image = await Promise.race([fetchImage(), aborted]);
-      if (controller.signal.aborted || this.disposed)
+        ),
+        aborted,
+      ]);
+      if (!asset || controller.signal.aborted || this.disposed)
         throw new CameraError(503, 'camera_image_unavailable');
+      const image = { ...asset, observedAt: this.clock.now() };
       this.cache.set(cameraId, image);
       this.cachedAt.set(cameraId, this.clock.monotonicNow());
       // The configured allowlist bounds entries; additionally retain <=4MiB.

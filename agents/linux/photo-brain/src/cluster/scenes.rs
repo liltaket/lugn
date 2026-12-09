@@ -15,7 +15,7 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 
-use super::score::dot;
+use crate::vector::dot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -181,37 +181,34 @@ impl Vocabulary {
             && (a.contains(&b) || b.contains(&a))
     }
 
-    /// The best three labels above the cosine floor, with probabilities.
-    pub fn classify(&self, embedding: &[f32], min_cosine: f32) -> Vec<(String, f32)> {
+    /// The cosine of `embedding` to every label's vector, in label order
+    /// (empty when the lengths differ).
+    pub fn cosines(&self, embedding: &[f32]) -> Vec<f32> {
         if embedding.len() != self.dim {
             return Vec::new();
         }
-        let cosines: Vec<f32> = self
-            .vectors
+        self.vectors
             .chunks_exact(self.dim)
             .map(|v| dot(v, embedding))
-            .collect();
-        let p: Vec<f32> = match self.kind {
-            Kind::Softmax => {
-                let logits: Vec<f32> = cosines.iter().map(|c| self.logit_scale * c).collect();
-                let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let odds: Vec<f32> = logits.iter().map(|l| (l - top).exp()).collect();
-                let total: f32 = odds.iter().sum();
-                odds.iter().map(|o| o / total).collect()
-            }
-            // SigLIP's own per-label sigmoid is small even when right (a clear
-            // beach is about 0.01), so it is useless as a confidence. What is
-            // reported is "which of these": a softmax over the logits (the
-            // bias cancels). Whether it is any of them at all is the cosine
-            // floor's job.
-            Kind::Sigmoid => {
-                let logits: Vec<f32> = cosines.iter().map(|c| self.logit_scale * c).collect();
-                let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let odds: Vec<f32> = logits.iter().map(|l| (l - top).exp()).collect();
-                let total: f32 = odds.iter().sum();
-                odds.iter().map(|o| o / total).collect()
-            }
-        };
+            .collect()
+    }
+
+    /// The best three labels above the cosine floor, with probabilities.
+    pub fn classify(&self, embedding: &[f32], min_cosine: f32) -> Vec<(String, f32)> {
+        let cosines = self.cosines(embedding);
+        if cosines.is_empty() {
+            return Vec::new();
+        }
+        // Both kinds report a softmax over the logits. SigLIP's own per-label
+        // sigmoid is small even when right (a clear beach is about 0.01), so it
+        // is useless as a confidence: what is reported is "which of these" (the
+        // bias cancels). Whether it is any of them at all is the cosine floor's
+        // job.
+        let logits: Vec<f32> = cosines.iter().map(|c| self.logit_scale * c).collect();
+        let top = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let odds: Vec<f32> = logits.iter().map(|l| (l - top).exp()).collect();
+        let total: f32 = odds.iter().sum();
+        let p: Vec<f32> = odds.iter().map(|o| o / total).collect();
         let mut ranked: Vec<usize> = (0..self.keys.len())
             .filter(|&i| cosines[i] >= min_cosine)
             .collect();

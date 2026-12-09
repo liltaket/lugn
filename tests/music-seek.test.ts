@@ -1,15 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import {
   CapabilityInputError,
   CapabilityRegistry,
 } from '../src/application/capabilities.js';
 import type { ComputerPlaybackControl } from '../src/application/computer-playback-controller.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
 import type { MusicCommandRecord } from '../src/core/schemas.js';
+import { musicRoom, ROOM as target } from './support/music.js';
 
-const target = 'music.room';
 const human = {
   actor: { type: 'user' as const },
   source: 'dashboard',
@@ -20,12 +17,8 @@ function setup({
   source = 'Spotify',
   computer,
 }: { source?: string; computer?: ComputerPlaybackControl } = {}) {
-  const clock = new FakeClock(Date.parse('2026-10-04T12:00:00+02:00'));
-  const adapter = new SimulatedMusicAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { [target]: ['Spotify', 'Optical'] }, adapter },
+  const { clock, adapter, engine } = musicRoom({
+    targets: { [target]: ['Spotify', 'Optical'] },
     musicAutomaticFades: false,
     computerAudioInputs: { [target]: { source: 'Optical' } },
     ...(computer ? { computerPlayback: computer } : {}),

@@ -37,6 +37,18 @@
       "pm25": "sensor.alpstuga_air_quality_monitor_pm25"
     }
   },
+  "lb100": {
+    "target": "lighting.cleverio_bar",
+    "host": "192.0.2.137"
+  },
+  "musicReactive": {
+    "senders": [],
+    "speakerDelayMs": 0,
+    "defaults": { "lighting.cleverio_bar": "puls" },
+    "lamps": {
+      "lighting.cleverio_bar": { "intensity": 1, "maxBoost": 0.4 }
+    }
+  },
   "mqtt": {
     "url": "mqtt://homeassistant.local:1883",
     "usernameEnv": "MQTT_USERNAME",

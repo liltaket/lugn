@@ -57,3 +57,11 @@ optical_level_db = -55
 # Only with MQTT credentials; the broker ACL needs subscribe on optical/settings
 # and publish on optical/state.
 optical_remote_settings = true
+
+# Browser and window context (protocol/BROWSER.md). Opt in: needs the Lugn
+# browser extension and the native messaging host (scripts/install.sh --browser).
+# Categories, site keys and player state only; never URLs, titles or history.
+browser_enabled = false
+# Which windows are visible, and how much of the screen each one covers
+# (application IDs and percentages only, no captions).
+visible_windows_enabled = false

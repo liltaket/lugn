@@ -43,7 +43,9 @@ publication. It is neither elapsed time nor a per-input-event timestamp.
 connection publishes startup; subsequent connections publish reconnect, using
 the **current** snapshot. Changes while offline are coalesced, never replayed.
 Heartbeat renews the publication timestamp and sequence even if inputs do not
-change. Pending changes during a slow PUBACK are coalesced into the latest state.
+change. The publisher must re-send the retained state at least once per
+`heartbeat_interval_ms`, so the retained snapshot is never older than one
+interval while the publisher runs; consumers rely on this at subscription. Pending changes during a slow PUBACK are coalesced into the latest state.
 Events accompany only live `change` snapshots; startup/reconnect/heartbeat do not
 emit events. Consumers must not depend on receiving every transition.
 
@@ -57,9 +59,15 @@ MQTT failure detection, not an immediate physical power/network event.
 The publisher queues online before state, but consumers must tolerate either
 arrival order across subscriptions. On a new online session, invalidate previous
 state. Offline for an older session must not invalidate a newer online session.
-On broker reconnect invalidate local liveness; wait for a new **non-retained**,
-fresh state and matching online availability. Retained state alone never proves
-liveness, even if recent. Availability itself may be retained.
+On broker reconnect invalidate local liveness; wait for a fresh state and
+matching online availability. Availability itself may be retained. A retained
+state may stand in for a live one only when the consumer holds no state yet, its
+session has not gone offline, it advances the session's sequence, and it is no
+older than its own `heartbeat_interval_ms` plus the future-skew allowance: a
+running publisher republishes at least once per heartbeat. This holds at
+startup and after a consumer reconnect alike: an unseen, recent retained state
+counts, while one already received is not reused. Older retained state is a
+cache only and never proves liveness.
 
 Recommended consumer rules:
 
@@ -107,7 +115,7 @@ Playback status is Playing/Paused/Stopped or null. `content_type` is explicit xe
 not inferred from URL, title or browser identity.
 
 `inference` is advisory, separate from observations. Precedence:
-locked/idle → idle; configured active game app ID or `steam_app_` resource class
+locked/idle → idle; configured active game app ID or a game resource class (`steam_app_*`, `*.x86_64`, `*.exe`, `gamescope`)
 → gaming; configured video/music app ID plus playback evidence → video/music;
 playing MPRIS explicit video/audio content type → video/music; focused app →
 desktop; otherwise unknown. Fullscreen alone does not establish video/gaming.
@@ -118,3 +126,12 @@ and inline JPEG base64 ≤32768 characters; media ≤64, artists per player ≤6
 audio applications/roles ≤128 each; aggregate serialized media and audio each
 ≤96 KiB. Full
 snapshots remain below 256 KiB. Truncation limits telemetry, not desktop behavior.
+
+## Browser and window context (optional, additive)
+
+Two optional observation fields, `browser` and `visible_applications`, carry the
+state of the browser's active tabs (from the Lugn browser extension, through a
+native messaging host and a private Unix socket) and which windows are visible on
+screen. They are off by default, never contain URLs or titles, and old consumers
+ignore them. See [BROWSER.md](BROWSER.md) for the wire format, bounds and privacy
+rules.

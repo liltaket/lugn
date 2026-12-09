@@ -6,6 +6,15 @@ rust-version = "1.85"
 publish = false
 license-file = "../../LICENSE"
 
+# The extension's native messaging host: std only, one small blocking process.
+[[bin]]
+name = "lugn-browser-host"
+path = "src/bin/lugn-browser-host.rs"
+
+[[bin]]
+name = "lugn-linux-agent"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

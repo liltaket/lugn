@@ -1,46 +1,29 @@
-import { createServer } from 'node:net';
-import { request, type IncomingMessage } from 'node:http';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { getDefaultHighWaterMark } from 'node:stream';
+import { createGunzip } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
 import type { MusicPlaybackPolicySnapshot } from '../src/application/music-automation.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnDisplayServer } from '../src/runtime/display-server.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
   unknownComputerReadings,
   type ComputerObservation,
 } from '../src/core/computer.js';
-
-const token = 'a'.repeat(32);
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-async function freePort(): Promise<number> {
-  const portFinder = createServer();
-  await new Promise<void>((resolve) =>
-    portFinder.listen(0, '127.0.0.1', resolve),
-  );
-  const address = portFinder.address();
-  if (!address || typeof address === 'string') throw new Error('No test port');
-  await new Promise<void>((resolve) => portFinder.close(() => resolve()));
-  return address.port;
-}
+import {
+  bedToken as token,
+  cleanups,
+  startDisplayServer,
+} from './support/hub-server.js';
 
 async function setup(streaming = true, music = false, computerAudio = false) {
-  const port = await freePort();
   const engine = new LugnEngine(
     new FakeClock(Date.parse('2026-10-04T12:00:00+02:00')),
     music ? { music: { targets: { 'music.room': [] } } } : {},
   );
   let musicObservationConnected = true;
-  const server = new LugnDisplayServer({
-    host: '127.0.0.1',
-    port,
-    hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-    capabilities: new CapabilityRegistry(engine),
-    scenes: [...engine.scenes.values()],
+  let snapshotFails = false;
+  const { server, base } = await startDisplayServer(engine, {
     scenesProvider: () => [...engine.scenes.values()],
     ...(computerAudio
       ? {
@@ -62,13 +45,6 @@ async function setup(streaming = true, music = false, computerAudio = false) {
         }
       : {}),
   });
-  let snapshotFails = false;
-  await server.start();
-  cleanups.push(async () => {
-    await server.stop();
-    engine.dispose();
-  });
-  const base = `http://127.0.0.1:${port}/k/${token}/display-api`;
   const open = async (headers: Record<string, string> = {}) => {
     const abort = new AbortController();
     const response = await fetch(`${base}/events`, {
@@ -126,10 +102,10 @@ async function setup(streaming = true, music = false, computerAudio = false) {
 
 describe('secret-path Hub state stream', () => {
   /** A Hub that has stopped reading, with Lugn still having news for it. */
-  async function slowHub() {
-    const { base, engine } = await setup(true, true);
+  async function slowHub(headers: Record<string, string> = {}) {
+    const { base, engine, server } = await setup(true, true);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const get = request(`${base}/events`, resolve);
+      const get = request(`${base}/events`, { headers }, resolve);
       get.on('error', reject);
       get.end();
     });
@@ -154,7 +130,14 @@ describe('secret-path Hub state stream', () => {
       for (let i = 0; i < 150; i += 1)
         await publish(`${i}-${'x'.repeat(100_000)}`);
     };
-    return { response, publish, flood };
+    /** The server's end of the stream. */
+    const served = () =>
+      [
+        ...(
+          server as unknown as { eventStreams: Map<ServerResponse, string> }
+        ).eventStreams.keys(),
+      ][0]!;
+    return { response, publish, flood, served };
   }
 
   it('holds news back from a slow Hub and then sends the latest on the same stream', async () => {
@@ -201,6 +184,91 @@ describe('secret-path Hub state stream', () => {
       log.mockRestore();
     }
   });
+
+  it('closes a compressed stream that takes nothing for too long', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { response, publish } = await slowHub({
+        'accept-encoding': 'gzip',
+      });
+      expect(response.headers['content-encoding']).toBe('gzip');
+      // Random text does not compress, so it fills the socket buffers too.
+      await publish(randomBytes(6_000_000).toString('base64'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining('display stream closed hub=bed by=stalled'),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('keeps the stall limit from the blocking write when the compressor drains into a full response', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { publish, served } = await slowHub({ 'accept-encoding': 'gzip' });
+      const socket = served();
+      // Leave the socket holding bytes, short of full: corked, so nothing
+      // leaves it however fast the Hub's side would read.
+      socket.cork();
+      socket.write(Buffer.alloc(4096));
+      expect(socket.writableNeedDrain).toBe(false);
+      // Larger than the compressor takes at once but small enough to pass
+      // through it: the compressor drains, the response is left full.
+      await publish(
+        randomBytes(getDefaultHighWaterMark(false)).toString('base64'),
+      );
+      // The compressor works off the main thread.
+      for (let i = 0; !socket.writableNeedDrain && i < 10_000; i += 1)
+        await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 20; i += 1)
+        await new Promise((resolve) => setImmediate(resolve));
+      expect(socket.writableNeedDrain).toBe(true);
+      // News keeps coming while nothing drains.
+      for (const step of [4_000, 4_000, 4_000]) {
+        await vi.advanceTimersByTimeAsync(step);
+        await publish(`news after ${step}`);
+      }
+      expect(log).not.toHaveBeenCalledWith(
+        expect.stringContaining('display stream closed'),
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'display stream closed hub=bed by=stalled after=15s',
+          ),
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('holds news back from a slow Hub on a compressed stream and then sends the latest', async () => {
+    const { response, publish } = await slowHub({ 'accept-encoding': 'gzip' });
+    // Repeats lie beyond the deflate window, so each message stays as large.
+    const noise = randomBytes(150_000).toString('base64');
+    for (let i = 0; i < 40; i += 1) await publish(`${i}-${noise}`);
+    let received = '';
+    await new Promise<void>((resolve, reject) => {
+      const unpacked = response.pipe(createGunzip());
+      unpacked.setEncoding('utf8');
+      unpacked.on('data', (chunk: string) => {
+        received += chunk;
+        if (received.includes('"39-') && received.endsWith('\n\n')) resolve();
+      });
+      response.on('close', () => reject(new Error('Stream was closed')));
+    });
+    expect(response.destroyed).toBe(false);
+    expect(received.match(/^data: /gm)!.length).toBeLessThan(40);
+  }, 20_000);
 
   it('closes a stream that takes nothing for too long, and says why', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -256,6 +324,34 @@ describe('secret-path Hub state stream', () => {
         .personCount,
     ).toBe(4);
   });
+  it('does not send a player re-observing the same values', async () => {
+    const { open, engine } = await setup(true, true);
+    const room = engine.state.music.devices['music.room']!;
+    room.availability = 'available';
+    room.observedAt = 1_000;
+    const stream = await open();
+    await stream.next();
+    const quiet = (ms: number) =>
+      new Promise<'quiet'>((resolve) => setTimeout(() => resolve('quiet'), ms));
+    const publish = () => {
+      engine.state.revision += 1;
+      engine.stream.publish({
+        revision: engine.state.revision,
+        at: engine.state.updatedAt,
+        domains: ['music'],
+        patch: {},
+      });
+    };
+    room.observedAt = 3_000;
+    publish();
+    const pending = stream.next();
+    expect(await Promise.race([pending, quiet(150)])).toBe('quiet');
+    room.observed.title = 'Another song';
+    publish();
+    expect(
+      (await pending).state.music.devices['music.room']!.observed.title,
+    ).toBe('Another song');
+  });
   it('sends the heartbeat with the latest revision after a suppressed publish', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -285,14 +381,7 @@ describe('secret-path Hub state stream', () => {
   it('serves computerStats on demand without embedding it in state snapshots', async () => {
     const engine = new LugnEngine(new FakeClock(1_000_000));
     let cpuPercent = 12;
-    const port = await freePort();
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port,
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    const { base } = await startDisplayServer(engine, {
       stateStream: engine.stream,
       computerStatsProvider: () => ({
         workstation: {
@@ -300,12 +389,6 @@ describe('secret-path Hub state stream', () => {
         } as never,
       }),
     });
-    await server.start();
-    cleanups.push(async () => {
-      await server.stop();
-      engine.dispose();
-    });
-    const base = `http://127.0.0.1:${port}/k/${token}/display-api`;
     const state = (await (await fetch(`${base}/state`)).json()) as Record<
       string,
       unknown
@@ -565,6 +648,110 @@ describe('secret-path Hub state stream', () => {
   });
 });
 
+describe('compressed Hub state stream', () => {
+  /** node:http leaves the body as it came over the wire. */
+  async function raw(base: string, headers: Record<string, string>) {
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const get = request(`${base}/events`, { headers }, resolve);
+      get.on('error', reject);
+      get.end();
+    });
+    cleanups.push(async () => {
+      response.destroy();
+    });
+    return response;
+  }
+
+  /** Reads whole events as the bytes arrive, decoding them on the way. */
+  function events(response: IncomingMessage, packed: boolean) {
+    const chunks: Buffer[] = [];
+    response.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const decoded = packed ? response.pipe(createGunzip()) : response;
+    const text = new TextDecoder();
+    let buffer = '';
+    const waiting: Array<() => void> = [];
+    decoded.on('data', (chunk: Buffer) => {
+      buffer += text.decode(chunk, { stream: true });
+      for (const wake of waiting.splice(0)) wake();
+    });
+    return {
+      /** The raw bytes so far. */
+      wire: () => Buffer.concat(chunks),
+      next: async () => {
+        while (!buffer.includes('\n\n'))
+          await new Promise<void>((resolve) => waiting.push(resolve));
+        const end = buffer.indexOf('\n\n');
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return JSON.parse(
+          frame
+            .split('\n')
+            .find((line) => line.startsWith('data: '))!
+            .slice(6),
+        ) as { heartbeat?: boolean; state: { revision: number } } & Record<
+          string,
+          unknown
+        >;
+      },
+    };
+  }
+
+  it('flushes every event and heartbeat so each decodes before the next is written', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { base, engine } = await setup();
+      const response = await raw(base, { 'accept-encoding': 'gzip, deflate' });
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(response.headers['content-type']).toContain('text/event-stream');
+      const stream = events(response, true);
+      // Nothing else is published, so the first event decodes on its own.
+      const first = await stream.next();
+      expect(first.state.revision).toBe(engine.state.revision);
+      // A sync flush ends every message on the wire.
+      expect(stream.wire().subarray(-4)).toEqual(
+        Buffer.from([0x00, 0x00, 0xff, 0xff]),
+      );
+      const firstBytes = stream.wire().byteLength;
+      await engine.handlePresence({
+        type: 'presence.changed',
+        presence: 'occupied',
+        personCount: 2,
+      });
+      const update = await stream.next();
+      expect(
+        (update.state as unknown as { presence: { personCount: number } })
+          .presence.personCount,
+      ).toBe(2);
+      // The second snapshot reuses the first as its dictionary.
+      expect(stream.wire().byteLength - firstBytes).toBeLessThan(
+        firstBytes / 4,
+      );
+      vi.advanceTimersByTime(5_000);
+      const beat = await stream.next();
+      expect(beat.heartbeat).toBe(true);
+      expect(stream.wire().subarray(-4)).toEqual(
+        Buffer.from([0x00, 0x00, 0xff, 0xff]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays plain for a client that does not ask for gzip', async () => {
+    const { base, engine } = await setup();
+    for (const headers of [{}, { 'accept-encoding': 'gzip;q=0, br' }]) {
+      const response = await raw(base, headers);
+      expect(response.headers['content-encoding']).toBeUndefined();
+      const stream = events(response, false);
+      expect((await stream.next()).state.revision).toBe(engine.state.revision);
+      expect(stream.wire().toString().startsWith('id: ')).toBe(true);
+      response.destroy();
+      // The server lets go of the stream once the client has gone.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+});
+
 it('carries upstream observation trust independently of cached player availability', async () => {
   const s = await setup(true, true);
   const live = await fetch(`${s.base}/state`).then((r) => r.json());
@@ -582,24 +769,13 @@ describe('the display server and state publications', () => {
   it('reads a publication patch only for computer observations', async () => {
     const engine = new LugnEngine(new FakeClock(1_000_000));
     let listener: ((update: never) => void) | undefined;
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port: await freePort(),
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    await startDisplayServer(engine, {
       stateStream: {
         subscribe: (next: (update: never) => void) => {
           listener = next;
           return () => undefined;
         },
       } as never,
-    });
-    await server.start();
-    cleanups.push(async () => {
-      await server.stop();
-      engine.dispose();
     });
     // Reading it copies the whole patch, logs and command ledger included.
     const read = vi.fn(() => ({ computer: engine.state.computer }));
@@ -635,23 +811,10 @@ describe('the display server and state publications', () => {
       presence: 'occupied',
       personCount: 1,
     });
-    const port = await freePort();
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port,
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    const { origin } = await startDisplayServer(engine, {
       stateStream: engine.stream,
     });
-    await server.start();
-    cleanups.push(async () => {
-      releaseDispatch?.();
-      await server.stop();
-      engine.dispose();
-    });
-    const origin = `http://127.0.0.1:${port}`;
+    cleanups.push(() => releaseDispatch?.());
     const sceneUrl = `${origin}/k/${token}/display-api/scene`;
 
     // Without the snapshot header, the response keeps its compact shape and

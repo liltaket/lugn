@@ -43,6 +43,111 @@ export const ComputerMediaSchema = z.object({
   positionUpdatedAt: z.number().int().nonnegative().optional(),
 });
 
+const MillisecondsSchema = z.number().int().nonnegative().nullable();
+const SiteKeySchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,23}$/)
+  .nullable();
+const BrowserCategorySchema = z.enum([
+  'video',
+  'music',
+  'assistant',
+  'mail',
+  'learning',
+  'docs',
+  'code',
+  'social',
+  'search',
+  'news',
+  'shopping',
+  'other',
+]);
+export type BrowserCategory = z.infer<typeof BrowserCategorySchema>;
+const BrowserPageSchema = z.enum([
+  'watch',
+  'shorts',
+  'home',
+  'results',
+  'channel',
+  'playlist',
+  'live',
+  'other',
+]);
+const BrowserMediaStateSchema = z.enum([
+  'loading',
+  'playing',
+  'paused',
+  'buffering',
+  'ended',
+]);
+
+/**
+ * What the browser extension tells the desktop agent: closed labels only, never
+ * an address, title or page text. Times are epoch milliseconds on the
+ * desktop's clock, like `observedAt`.
+ */
+export const ComputerBrowserSchema = z.object({
+  name: z.string().regex(/^[a-z0-9_-]{1,24}$/),
+  /** When the agent last heard from the extension. */
+  updatedAt: z.number().int().nonnegative(),
+  focused: z.boolean(),
+  windows: z
+    .array(
+      z.object({
+        focused: z.boolean(),
+        focusedAt: MillisecondsSchema,
+        state: z.enum(['normal', 'maximized', 'fullscreen', 'minimized']),
+        tab: z
+          .object({
+            category: BrowserCategorySchema,
+            site: SiteKeySchema,
+            page: BrowserPageSchema.nullable(),
+            pageAt: MillisecondsSchema,
+            activatedAt: MillisecondsSchema,
+            audible: z.boolean(),
+            visible: z.boolean(),
+            media: z
+              .object({
+                state: BrowserMediaStateSchema,
+                stateAt: MillisecondsSchema,
+                changedAt: MillisecondsSchema,
+                fullscreen: z.boolean(),
+                ad: z.boolean(),
+                live: z.boolean(),
+                interactionAt: MillisecondsSchema,
+              })
+              .nullable(),
+          })
+          .nullable(),
+      }),
+    )
+    .max(8),
+  background: z
+    .array(
+      z.object({
+        category: BrowserCategorySchema,
+        site: SiteKeySchema,
+        state: BrowserMediaStateSchema.nullable(),
+        audible: z.boolean(),
+      }),
+    )
+    .max(6),
+});
+export type ComputerBrowser = z.infer<typeof ComputerBrowserSchema>;
+
+/** A window that is on screen, with how much of its output it visibly covers. */
+export const ComputerVisibleApplicationSchema = z.object({
+  id: TextSchema.nullable(),
+  resourceClass: TextSchema.nullable(),
+  fullscreen: z.boolean(),
+  active: z.boolean(),
+  /** Visible share of its screen, 0-100 in steps of 5. */
+  sharePercent: z.number().int().min(0).max(100),
+});
+export type ComputerVisibleApplication = z.infer<
+  typeof ComputerVisibleApplicationSchema
+>;
+
 /** Readings describe the computer, never physical room occupancy or user intent. */
 export const ComputerReadingsSchema = z.object({
   networkOnline: z.boolean().nullable(),
@@ -60,6 +165,13 @@ export const ComputerReadingsSchema = z.object({
     })
     .nullable(),
   media: z.array(ComputerMediaSchema).max(64).nullable(),
+  /** Present only when the agent collects it; absent means unknown. */
+  browser: ComputerBrowserSchema.nullable().optional(),
+  visibleApplications: z
+    .array(ComputerVisibleApplicationSchema)
+    .max(16)
+    .nullable()
+    .optional(),
 });
 export type ComputerReadings = z.infer<typeof ComputerReadingsSchema>;
 

@@ -39,6 +39,16 @@ pub struct Media {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_at_ms: Option<u64>,
 }
+/// One window that is on the current desktop, not minimized, and shows at
+/// least 5 % of its output. `share_pct` is the visible part, rounded to 5.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VisibleApplication {
+    pub app_id: String,
+    pub resource_class: String,
+    pub fullscreen: bool,
+    pub active: bool,
+    pub share_pct: u8,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Observations {
     pub network_online: Option<bool>,
@@ -47,6 +57,11 @@ pub struct Observations {
     pub active_application: Option<Application>,
     pub audio: Option<Audio>,
     pub media: Option<Vec<Media>>,
+    /// Optional additive fields (BROWSER.md); omitted while unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<crate::browser::BrowserObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_applications: Option<Vec<VisibleApplication>>,
 }
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -56,6 +71,8 @@ pub enum Event {
     Application(Option<Application>),
     Audio(Option<Audio>),
     Media(Option<Vec<Media>>),
+    Browser(Option<crate::browser::BrowserObservation>),
+    VisibleApplications(Option<Vec<VisibleApplication>>),
 }
 impl Observations {
     pub fn apply(&mut self, event: Event) -> bool {
@@ -67,6 +84,8 @@ impl Observations {
             Event::Application(v) => self.active_application = v,
             Event::Audio(v) => self.audio = v,
             Event::Media(v) => self.media = v,
+            Event::Browser(v) => self.browser = v,
+            Event::VisibleApplications(v) => self.visible_applications = v,
         }
         *self != previous
     }
@@ -86,7 +105,7 @@ pub fn classify(
     let result = if s.locked == Some(true) || s.idle == Some(true) {
         ("idle", "locked_or_idle")
     } else if let Some(app) = &s.active_application {
-        if games.contains(&app.app_id) || app.resource_class.starts_with("steam_app_") {
+        if games.contains(&app.app_id) || is_game_class(&app.resource_class) {
             ("gaming", "application_rule")
         } else if video.contains(&app.app_id) && playing(s) {
             ("video", "application_rule_and_playback")
@@ -103,6 +122,32 @@ pub fn classify(
         basis: result.1.into(),
     }
 }
+/// Window classes that belong to games: Steam (`steam_app_<id>`, also set by
+/// Heroic and umu), native Unity/Unreal builds (`velocidrone.x86_64`), Wine and
+/// Proton executables (`gta5_enhanced.exe`) and gamescope. Lugn applies the same
+/// rules to the visible window list.
+pub fn is_game_class(resource_class: &str) -> bool {
+    let name = resource_class.trim().to_ascii_lowercase();
+    if name == "gamescope" {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("steam_app_") {
+        return !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    }
+    let stem = name
+        .strip_suffix(".x86_64")
+        .or_else(|| name.strip_suffix(".exe"));
+    stem.is_some_and(|stem| {
+        !stem.is_empty()
+            && stem.as_bytes()[0].is_ascii_alphanumeric()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
+}
 fn playing(s: &Observations) -> bool {
     s.audio.as_ref().is_some_and(|a| a.playing)
         || s.media.as_ref().is_some_and(|m| {
@@ -113,23 +158,17 @@ fn playing(s: &Observations) -> bool {
 fn media_class(s: &Observations) -> Option<(&'static str, &'static str)> {
     // Only explicit MPRIS content type, never titles or browser identity guesses.
     let players = s.media.as_ref()?;
-    if players.iter().any(|p| {
-        p.playback_status.as_deref() == Some("Playing")
-            && p.content_type
-                .as_deref()
-                .is_some_and(|t| t.starts_with("video/"))
-    }) {
-        return Some(("video", "mpris_content_type"));
-    }
-    if players.iter().any(|p| {
-        p.playback_status.as_deref() == Some("Playing")
-            && p.content_type
-                .as_deref()
-                .is_some_and(|t| t.starts_with("audio/"))
-    }) {
-        return Some(("music", "mpris_content_type"));
-    }
-    None
+    [("video/", "video"), ("audio/", "music")]
+        .into_iter()
+        .find(|(prefix, _)| {
+            players.iter().any(|p| {
+                p.playback_status.as_deref() == Some("Playing")
+                    && p.content_type
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with(prefix))
+            })
+        })
+        .map(|(_, activity)| (activity, "mpris_content_type"))
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Snapshot {
@@ -167,6 +206,7 @@ mod tests {
         for bytes in [
             include_str!("../protocol/state.example.json"),
             include_str!("../protocol/state-unknown.example.json"),
+            include_str!("../protocol/state-browser.example.json"),
         ] {
             let expected: serde_json::Value = serde_json::from_str(bytes).unwrap();
             let state: Snapshot = serde_json::from_str(bytes).unwrap();
@@ -191,6 +231,37 @@ mod tests {
             serde_json::to_value(a).unwrap(),
             serde_json::from_str::<serde_json::Value>(bytes).unwrap()
         );
+    }
+    #[test]
+    fn game_window_classes_are_recognised_beyond_steam_ids() {
+        for class in [
+            "steam_app_123",
+            "steam_app_umu-3240220",
+            "velocidrone.x86_64",
+            "GTA5_Enhanced.exe",
+            "gamescope",
+        ] {
+            assert!(is_game_class(class), "{class}");
+            let s = Observations {
+                active_application: Some(Application {
+                    resource_class: class.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert_eq!(classify(&s, &[], &[], &[]).activity, "gaming", "{class}");
+        }
+        for class in [
+            "zen",
+            "heroic",
+            "com.t3tools.T3Code",
+            ".exe",
+            "steam_app_",
+            "x86_64",
+            "",
+        ] {
+            assert!(!is_game_class(class), "{class}");
+        }
     }
     #[test]
     fn explicit_media_types_and_app_rules_require_playback() {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ComputerNowPlayingSelector } from '../src/application/computer-now-playing.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
@@ -22,12 +22,17 @@ function player(player: string, overrides: Partial<Media> = {}): Media {
     ...overrides,
   };
 }
+const engines: LugnEngine[] = [];
+afterEach(() => {
+  for (const engine of engines.splice(0)) engine.dispose();
+});
 function setup() {
   const engine = new LugnEngine(new FakeClock(NOW), {
     scenes: [],
     deviceIds: [],
     music: { targets: { 'music.room': ['Optical In', 'Spotify'] } },
   });
+  engines.push(engine);
   engine.state.music.devices['music.room']!.observed.source = 'Optical In';
   const selector = new ComputerNowPlayingSelector({
     'music.room': { deviceId: 'kuffe', source: 'Optical In' },
@@ -83,7 +88,6 @@ describe('computer media presentation for observed Optical input', () => {
       application: 'spotify',
     });
     expect(engine.state.music.devices['music.room']!.observed.title).toBe('4');
-    engine.dispose();
   });
 
   it('uses the actual observed source, not pending Optical preset intent or title4', () => {
@@ -95,11 +99,10 @@ describe('computer media presentation for observed Optical input', () => {
     expect(selector.snapshot(engine.state)).toEqual({});
     engine.state.music.devices['music.room']!.observed.source = null;
     expect(selector.snapshot(engine.state)).toEqual({});
-    engine.dispose();
   });
 
   it('prefers a unique focused application using explicit DesktopEntry aliases, regardless of media ordering or fullscreen', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const observed = {
       ...unknownComputerReadings(),
       activeApplication: {
@@ -125,11 +128,10 @@ describe('computer media presentation for observed Optical input', () => {
       title: 'Video',
       reason: 'focused_application',
     });
-    engine.dispose();
   });
 
   it('corroborates only an unambiguous app name, never pairs independent audio roles to players', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const media = [
       player('spotify'),
       player('firefox', { desktopEntry: 'firefox_firefox' }),
@@ -147,11 +149,10 @@ describe('computer media presentation for observed Optical input', () => {
       title: 'spotify title',
       reason: 'audio_application',
     });
-    engine.dispose();
   });
 
   it('does not guess between two browser players or treat global audio.playing/fullscreen as a player identity', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const media = [
       player('browser1', { desktopEntry: 'firefox' }),
       player('browser2', { desktopEntry: 'firefox' }),
@@ -166,11 +167,10 @@ describe('computer media presentation for observed Optical input', () => {
       status: 'ambiguous',
       title: null,
     });
-    engine.dispose();
   });
 
   it('allows Playing silent video and unavailable audio observation instead of gating on PipeWire', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const media = [player('firefox')];
     expect(
       observe(media, {
@@ -182,11 +182,10 @@ describe('computer media presentation for observed Optical input', () => {
       }),
     ).toMatchObject({ status: 'playing' });
     expect(observe(media)).toMatchObject({ status: 'playing' });
-    engine.dispose();
   });
 
   it('prefers a newly resumed player and does not turn heartbeats or array order into recency', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const spotify = player('spotify'),
       pausedVideo = player('firefox', { playback: 'paused' });
     expect(observe([spotify, pausedVideo]).title).toBe(spotify.title);
@@ -197,11 +196,10 @@ describe('computer media presentation for observed Optical input', () => {
     });
     for (let i = 0; i < 3; i++)
       expect(observe([video, spotify]).title).toBe(video.title);
-    engine.dispose();
   });
 
   it('tracks useful title/artist/album changes, and stable winner wins equal timestamps', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const a = player('spotify'),
       b = player('firefox');
     expect(observe([a, b]).status).toBe('ambiguous');
@@ -215,11 +213,10 @@ describe('computer media presentation for observed Optical input', () => {
         { ...b, title: 'New video' },
       ]),
     ).toMatchObject({ title: 'Next song', reason: 'stable_selection' });
-    engine.dispose();
   });
 
   it('does not treat unknown playback recovering to Playing as a new start', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const spotify = player('spotify'),
       video = player('firefox');
     expect(observe([spotify, video]).status).toBe('ambiguous');
@@ -230,11 +227,10 @@ describe('computer media presentation for observed Optical input', () => {
       title: spotify.title,
       reason: 'stable_selection',
     });
-    engine.dispose();
   });
 
   it('preserves fingerprints through transient media:null without awarding recovery or identity enrichment recency', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const a = player('spotify'),
       b = player('firefox');
     expect(observe([a, b]).status).toBe('ambiguous');
@@ -247,11 +243,10 @@ describe('computer media presentation for observed Optical input', () => {
     expect(
       observe([{ ...a, identity: 'Spotify Premium', title: 'New song' }, b]),
     ).toMatchObject({ title: 'New song', reason: 'recent_track' });
-    engine.dispose();
   });
 
   it('does not treat first discovery, null-to-useful title enrichment, or reappearance as a new playback start', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     const a = player('spotify', { title: null }),
       b = player('firefox');
     observe([a, b]);
@@ -261,13 +256,12 @@ describe('computer media presentation for observed Optical input', () => {
     );
     observe([]);
     expect(observe([player('spotify'), b]).status).toBe('ambiguous');
-    engine.dispose();
   });
 
   it.each(['offline', 'stale', 'session'] as const)(
     'rebases recency and clears old selection on %s',
     (mode) => {
-      const { engine, observe } = setup();
+      const { observe } = setup();
       const a = player('spotify'),
         b = player('firefox');
       observe([a, b]);
@@ -288,12 +282,11 @@ describe('computer media presentation for observed Optical input', () => {
         observe([a, b], mode === 'session' ? { sessionId: 'session-2' } : {})
           .status,
       ).toBe('ambiguous');
-      engine.dispose();
     },
   );
 
   it('never shows paused, stopped, missing metadata or unknown media as now playing', () => {
-    const { engine, observe } = setup();
+    const { observe } = setup();
     expect(observe([player('spotify', { playback: 'paused' })]).status).toBe(
       'idle',
     );
@@ -302,7 +295,6 @@ describe('computer media presentation for observed Optical input', () => {
       'unavailable',
     );
     expect(observe(null).status).toBe('unavailable');
-    engine.dispose();
   });
 
   it('only uses the explicitly routed computer and bounds selection history to currently known players', () => {
@@ -319,6 +311,5 @@ describe('computer media presentation for observed Optical input', () => {
     expect(selector.snapshot(engine.state)['music.room']?.title).toBe(
       'spotify title',
     );
-    engine.dispose();
   });
 });

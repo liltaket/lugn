@@ -1,6 +1,7 @@
 mod artwork;
 mod audio;
 mod blockers;
+mod browser;
 mod config;
 mod control;
 mod control_mpris;
@@ -48,7 +49,17 @@ async fn main() -> Result<()> {
     tokio::spawn(audio::run(tx.clone()));
     tokio::spawn(dbus::session(tx.clone(), config.collect_artwork));
     tokio::spawn(dbus::network(tx.clone()));
-    tokio::spawn(kwin::run(tx));
+    let browser_socket = if config.browser_enabled {
+        let path = browser::socket_path(config.browser_socket.as_deref())?;
+        tokio::spawn(browser::run(
+            browser::Settings::new(path.clone()),
+            tx.clone(),
+        ));
+        Some(path)
+    } else {
+        None
+    };
+    tokio::spawn(kwin::run(tx, config.visible_windows_enabled));
     tokio::spawn(async move {
         let mut state = state::Observations::default();
         while let Some(event) = rx.recv().await {
@@ -68,5 +79,8 @@ async fn main() -> Result<()> {
     )
     .await;
     kwin::cleanup().await;
+    if let Some(path) = browser_socket {
+        browser::cleanup(&path);
+    }
     result
 }

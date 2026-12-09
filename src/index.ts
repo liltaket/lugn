@@ -4,7 +4,6 @@ export * from './adapters/home-assistant-lighting.js';
 export * from './adapters/home-assistant-switch.js';
 export * from './adapters/home-assistant-websocket.js';
 export * from './adapters/presence-event-ingress.js';
-export * from './adapters/stl27l-preview-mqtt.js';
 export * from './adapters/stl27l-mqtt-presence.js';
 export * from './adapters/computer-mqtt.js';
 export * from './adapters/plex.js';

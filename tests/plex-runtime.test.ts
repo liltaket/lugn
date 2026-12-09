@@ -95,6 +95,7 @@ function plexDependencies() {
         return Response.json(sessions);
       }) as typeof fetch,
       createPlexSocket: sockets.factory,
+      homeAssistantSubscribeWaitMs: 0,
     },
   };
 }

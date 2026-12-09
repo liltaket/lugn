@@ -1,5 +1,4 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +15,7 @@ import { LugnHttpServer } from '../src/runtime/http-server.js';
 import { LightingIntentStore } from '../src/runtime/lighting-intent-store.js';
 import { ScenePresetStore } from '../src/runtime/scene-preset-store.js';
 import { startRuntime } from '../src/runtime/main.js';
+import { freePort } from './support/net.js';
 
 const deviceIds = ['lighting.ceiling', 'lighting.wled'];
 const baseScenes = withRoomPresets([], deviceIds);
@@ -33,16 +33,22 @@ afterEach(async () => {
   );
 });
 
-async function fixture(filePath?: string) {
+async function fixture(
+  filePath?: string,
+  options: { startAt?: number; continuityMs?: number } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'lugn-scenes-'));
   directories.push(directory);
-  const clock = new FakeClock();
+  const clock = new FakeClock(options.startAt);
   const adapter = new SimulatedLightingAdapter(clock);
   const engine = new LugnEngine(clock, {
     deviceIds,
     scenes: baseScenes,
     adapter,
     defaultSceneId: 'scene.everyday_light',
+    ...(options.continuityMs === undefined
+      ? {}
+      : { continuityMs: options.continuityMs }),
   });
   engines.push(engine);
   const path = filePath ?? join(directory, 'presets.json');
@@ -53,27 +59,69 @@ async function fixture(filePath?: string) {
   });
   return { directory, path, clock, adapter, engine, store };
 }
+
+/** Writes a lighting intent file the way the intent store saves it. */
+async function writeIntent(filePath: string, snapshot: unknown) {
+  await writeFile(filePath, JSON.stringify({ version: 1, snapshot }));
+}
+
+/** Starts the real runtime against fake Home Assistant, restoring `statePath`. */
+async function startPresetRuntime(
+  directory: string,
+  statePath: string,
+  requests: string[] = [],
+) {
+  const configPath = join(directory, 'runtime.json');
+  vi.stubEnv('LUGN_TEST_PRESET_HA_TOKEN', 'test-token');
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      http: { host: '127.0.0.1', port: await freePort() },
+      homeAssistant: {
+        baseUrl: 'http://home-assistant.invalid:8123',
+        tokenEnv: 'LUGN_TEST_PRESET_HA_TOKEN',
+        entities: {
+          'lighting.ceiling': 'light.ceiling',
+          'lighting.wled': 'light.wled',
+        },
+      },
+      scenes: [],
+    }),
+  );
+  return startRuntime(configPath, {
+    lightingIntentPath: statePath,
+    homeAssistantFetch: async (url) => {
+      requests.push(String(url));
+      return new Response('[]', { status: 200 });
+    },
+    homeAssistantSubscribeWaitMs: 0,
+    createHomeAssistantSocket: () => ({
+      addEventListener() {},
+      send() {},
+      close() {},
+    }),
+  });
+}
+/** A lamp on at `brightness` % in white light. */
+const lit = (brightness: number, colorTemperature = 2700) => ({
+  power: true,
+  brightness,
+  colorTemperature,
+});
 const input = {
   name: 'Min kväll',
   lighting: {
     'lighting.ceiling': { power: false, brightness: 0 },
-    'lighting.wled': { power: true, brightness: 23, colorTemperature: 2700 },
+    'lighting.wled': lit(23),
   },
 };
 
 describe('persistent dashboard presets', () => {
   it('keeps a deleted active all-off preset off across prelight, expiry and restart', async () => {
-    const { store } = await fixture();
-    const clock = new FakeClock(Date.parse('2026-10-04T12:00:00+02:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      deviceIds,
-      scenes: baseScenes,
-      adapter,
-      defaultSceneId: 'scene.everyday_light',
+    const { store, clock, adapter, engine } = await fixture(undefined, {
+      startAt: Date.parse('2026-10-04T12:00:00+02:00'),
       continuityMs: 1000,
     });
-    engines.push(engine);
     const off = await store.create(engine, {
       name: 'Min natt',
       lighting: Object.fromEntries(
@@ -131,45 +179,11 @@ describe('persistent dashboard presets', () => {
       await engine.activateScene(created.id, { type: 'user' });
       // Keep an older intent snapshot to exercise the crash window after saving
       // a tombstone but before lighting intent persistence catches up.
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          version: 1,
-          snapshot: engine.getLightingIntentSnapshot(),
-        }),
-      );
+      await writeIntent(statePath, engine.getLightingIntentSnapshot());
       if (deleted) await store.delete(engine, created.id, created);
       await writeFile(`${statePath}.scenes.json`, await readFile(path));
-      const configPath = join(directory, 'runtime.json');
-      vi.stubEnv('LUGN_TEST_PRESET_HA_TOKEN', 'test-token');
-      await writeFile(
-        configPath,
-        JSON.stringify({
-          http: { host: '127.0.0.1', port: await findAvailablePort() },
-          homeAssistant: {
-            baseUrl: 'http://home-assistant.invalid:8123',
-            tokenEnv: 'LUGN_TEST_PRESET_HA_TOKEN',
-            entities: {
-              'lighting.ceiling': 'light.ceiling',
-              'lighting.wled': 'light.wled',
-            },
-          },
-          scenes: [],
-        }),
-      );
       const requests: string[] = [];
-      const runtime = await startRuntime(configPath, {
-        lightingIntentPath: statePath,
-        homeAssistantFetch: async (url) => {
-          requests.push(String(url));
-          return new Response('[]', { status: 200 });
-        },
-        createHomeAssistantSocket: () => ({
-          addEventListener() {},
-          send() {},
-          close() {},
-        }),
-      });
+      const runtime = await startPresetRuntime(directory, statePath, requests);
       try {
         expect(runtime.engine.scenes.has(created.id)).toBe(!deleted);
         expect(
@@ -224,16 +238,8 @@ describe('persistent dashboard presets', () => {
       ...everyday,
       lighting: {
         ...everyday.lighting,
-        'lighting.ceiling': {
-          power: true,
-          brightness: 55,
-          colorTemperature: 2700,
-        },
-        'lighting.wled': {
-          power: true,
-          brightness: 31,
-          colorTemperature: 2700,
-        },
+        'lighting.ceiling': lit(55),
+        'lighting.wled': lit(31),
       },
       govee: { 'lighting.ceiling': { zones: { main: false, ring: true } } },
     };
@@ -242,7 +248,7 @@ describe('persistent dashboard presets', () => {
     const statePath = join(directory, 'restored.json');
     const snapshot = engine.getLightingIntentSnapshot();
     snapshot.appliedScene = oldPreset;
-    await writeFile(statePath, JSON.stringify({ version: 1, snapshot }));
+    await writeIntent(statePath, snapshot);
     await writeFile(
       `${statePath}.scenes.json`,
       JSON.stringify({
@@ -251,32 +257,7 @@ describe('persistent dashboard presets', () => {
         deletedSceneIds: [],
       }),
     );
-    const configPath = join(directory, 'runtime.json');
-    vi.stubEnv('LUGN_TEST_PRESET_HA_TOKEN', 'test-token');
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        http: { host: '127.0.0.1', port: await findAvailablePort() },
-        homeAssistant: {
-          baseUrl: 'http://home-assistant.invalid:8123',
-          tokenEnv: 'LUGN_TEST_PRESET_HA_TOKEN',
-          entities: {
-            'lighting.ceiling': 'light.ceiling',
-            'lighting.wled': 'light.wled',
-          },
-        },
-        scenes: [],
-      }),
-    );
-    const runtime = await startRuntime(configPath, {
-      lightingIntentPath: statePath,
-      homeAssistantFetch: async () => new Response('[]', { status: 200 }),
-      createHomeAssistantSocket: () => ({
-        addEventListener() {},
-        send() {},
-        close() {},
-      }),
-    });
+    const runtime = await startPresetRuntime(directory, statePath);
     try {
       const restored = runtime.engine.getLightingIntentSnapshot();
       expect(restored.currentScene).toBe(oldPreset.id);
@@ -325,16 +306,8 @@ describe('persistent dashboard presets', () => {
       id: 'scene.everyday_light',
       name: 'Vardagsljus',
       lighting: {
-        'lighting.ceiling': {
-          power: true,
-          brightness: 55,
-          colorTemperature: 3000,
-        },
-        'lighting.wled': {
-          power: true,
-          brightness: 40,
-          colorTemperature: 3000,
-        },
+        'lighting.ceiling': lit(55, 3000),
+        'lighting.wled': lit(40, 3000),
       },
       govee: { 'lighting.ceiling': { zones: { main: false, ring: true } } },
     };
@@ -399,11 +372,7 @@ describe('persistent dashboard presets', () => {
       ...input,
       name: 'Ändrad',
       lighting: {
-        'lighting.wled': {
-          power: true,
-          brightness: 79,
-          colorTemperature: 4000,
-        },
+        'lighting.wled': lit(79, 4000),
       },
       expectedScene: created,
     });
@@ -495,23 +464,11 @@ describe('persistent dashboard presets', () => {
     const created = await store.create(engine, input);
     intents.setKnownSceneIds([...engine.scenes.keys()]);
     await engine.activateScene(created.id, { type: 'user' });
-    await writeFile(
-      filePath,
-      JSON.stringify({
-        version: 1,
-        snapshot: engine.getLightingIntentSnapshot(),
-      }),
-    );
+    await writeIntent(filePath, engine.getLightingIntentSnapshot());
     expect((await intents.load())?.currentScene).toBe(created.id);
     await store.delete(engine, created.id, created);
     intents.setKnownSceneIds([...engine.scenes.keys()]);
-    await writeFile(
-      filePath,
-      JSON.stringify({
-        version: 1,
-        snapshot: engine.getLightingIntentSnapshot(),
-      }),
-    );
+    await writeIntent(filePath, engine.getLightingIntentSnapshot());
     const restored = await intents.load();
     expect(restored?.currentScene).toBeNull();
     expect(
@@ -550,9 +507,177 @@ describe('persistent dashboard presets', () => {
     ]);
   });
 
+  it('keeps saved presets when one names a light that is no longer configured', async () => {
+    const { path } = await fixture();
+    const kept = {
+      id: 'scene.custom_kept',
+      name: 'Kvar',
+      lighting: {
+        'lighting.ceiling': lit(40),
+        'lighting.wled': lit(30),
+      },
+    };
+    const partly = {
+      id: 'scene.custom_partly',
+      name: 'Läslampa',
+      lighting: {
+        'lighting.wled': lit(50),
+        'lighting.reading': lit(70),
+      },
+      govee: { 'lighting.reading': { zones: { main: true, ring: false } } },
+    };
+    const gone = {
+      id: 'scene.custom_gone',
+      name: 'Bara läslampan',
+      lighting: {
+        'lighting.reading': lit(10),
+      },
+    };
+    const text = `${JSON.stringify({
+      version: 1,
+      scenes: [kept, partly, gone],
+      deletedSceneIds: [],
+    })}\n`;
+    await writeFile(path, text);
+    const warnings: string[] = [];
+    const store = new ScenePresetStore({
+      filePath: path,
+      deviceIds,
+      onWarning: (message) => warnings.push(message),
+    });
+    const loaded = await store.load(baseScenes);
+    // Only the unknown light is left out; every other preset is kept.
+    expect(loaded.find((scene) => scene.id === kept.id)).toEqual(kept);
+    expect(loaded.find((scene) => scene.id === partly.id)).toEqual({
+      id: partly.id,
+      name: partly.name,
+      lighting: { 'lighting.wled': partly.lighting['lighting.wled'] },
+    });
+    // A preset with no configured light left is not offered.
+    expect(loaded.some((scene) => scene.id === gone.id)).toBe(false);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('Läslampa');
+    expect(warnings[0]).toContain('lighting.reading');
+    expect(warnings[1]).toContain('Bara läslampan');
+    // Loading does not rewrite the file.
+    expect(await readFile(path, 'utf8')).toBe(text);
+
+    // Saving still works and keeps the left-out light for when it returns.
+    const engine = new LugnEngine(new FakeClock(), {
+      deviceIds,
+      scenes: loaded,
+      adapter: new SimulatedLightingAdapter(new FakeClock()),
+    });
+    engines.push(engine);
+    const created = await store.create(engine, input);
+    const saved = JSON.parse(await readFile(path, 'utf8')) as {
+      scenes: LightingScene[];
+    };
+    expect(saved.scenes.map((scene) => scene.id)).toEqual([
+      kept.id,
+      partly.id,
+      gone.id,
+      created.id,
+    ]);
+    expect(saved.scenes[1]).toEqual(partly);
+    const restored = await new ScenePresetStore({
+      filePath: path,
+      deviceIds: [...deviceIds, 'lighting.reading'],
+    }).load(withRoomPresets([], [...deviceIds, 'lighting.reading']));
+    expect(restored.find((scene) => scene.id === partly.id)).toEqual(partly);
+    expect(restored.find((scene) => scene.id === gone.id)).toEqual(gone);
+  });
+
+  it('still ignores a file whose entry for an unconfigured light is invalid', async () => {
+    const { path } = await fixture();
+    const text = `${JSON.stringify({
+      version: 1,
+      scenes: [
+        {
+          id: 'scene.custom_broken',
+          name: 'Trasig',
+          lighting: {
+            'lighting.wled': lit(50),
+            'lighting.reading': {},
+          },
+        },
+      ],
+      deletedSceneIds: [],
+    })}\n`;
+    await writeFile(path, text);
+    for (const ids of [deviceIds, [...deviceIds, 'lighting.reading']]) {
+      const warnings: string[] = [];
+      const store = new ScenePresetStore({
+        filePath: path,
+        deviceIds: ids,
+        onWarning: (message) => warnings.push(message),
+      });
+      // The same answer whether the light is configured or not.
+      expect(await store.load(withRoomPresets([], ids))).toEqual(
+        withRoomPresets([], ids),
+      );
+      expect(warnings).toEqual([
+        'Lugn saved scene presets could not be read; using configured presets.',
+      ]);
+    }
+    expect(await readFile(path, 'utf8')).toBe(text);
+  });
+
+  it('restores an active saved preset when another preset names a removed light', async () => {
+    const { directory, path } = await fixture();
+    const active = {
+      id: 'scene.custom_active',
+      name: 'Kväll',
+      lighting: {
+        'lighting.ceiling': { power: false },
+        'lighting.wled': lit(23),
+      },
+    };
+    const stale = {
+      id: 'scene.custom_stale',
+      name: 'Gammal',
+      lighting: {
+        'lighting.wled': lit(50),
+        'lighting.reading': lit(70),
+      },
+    };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        scenes: [active, stale],
+        deletedSceneIds: [],
+      }),
+    );
+    // The intent saved while the active preset was on.
+    const engine = new LugnEngine(new FakeClock(), {
+      deviceIds,
+      scenes: [...baseScenes, active],
+      adapter: new SimulatedLightingAdapter(new FakeClock()),
+    });
+    engines.push(engine);
+    await engine.activateScene(active.id, { type: 'user' });
+    const intentPath = join(directory, 'intent.json');
+    await writeIntent(intentPath, engine.getLightingIntentSnapshot());
+    // Restart: the presets are loaded first, then the intent against them.
+    const scenes = await new ScenePresetStore({
+      filePath: path,
+      deviceIds,
+    }).load(baseScenes);
+    const restored = await new LightingIntentStore({
+      filePath: intentPath,
+      expectedDeviceIds: deviceIds,
+      knownSceneIds: scenes.map((scene) => scene.id),
+    }).load();
+    expect(restored?.currentScene).toBe(active.id);
+    expect(
+      restored?.devices['lighting.wled']?.effectiveDesired.brightness,
+    ).toBe(23);
+  });
+
   it('requires UI session, same origin, CSRF and validated fields for all CRUD routes', async () => {
     const { store, engine, adapter } = await fixture();
-    const port = await findAvailablePort();
+    const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
     const server = new LugnHttpServer({
       host: '127.0.0.1',
@@ -602,40 +727,20 @@ describe('persistent dashboard presets', () => {
         { expectedScene: engine.scenes.get('scene.soft_light') },
       ],
     ] as const) {
-      expect((await write(path, method, body, { Cookie: '' })).status).toBe(
-        401,
-      );
-      expect(
-        (await write(path, method, body, { Origin: 'http://evil.example' }))
-          .status,
-      ).toBe(403);
-      expect(
-        (await write(path, method, body, { 'X-Lugn-CSRF': '' })).status,
-      ).toBe(403);
-      expect(
-        (await write(path, method, body, { 'Content-Type': 'text/plain' }))
-          .status,
-      ).toBe(415);
+      for (const [extra, status] of [
+        [{ Cookie: '' }, 401],
+        [{ Origin: 'http://evil.example' }, 403],
+        [{ 'X-Lugn-CSRF': '' }, 403],
+        [{ 'Content-Type': 'text/plain' }, 415],
+      ] as const)
+        expect((await write(path, method, body, extra)).status).toBe(status);
     }
-    expect(
-      (
-        await write('/ui/api/scenes', 'POST', {
-          ...input,
-          lighting: { 'lighting.wled': { brightness: 101 } },
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (await write('/ui/api/scenes', 'POST', { ...input, extra: true })).status,
-    ).toBe(400);
-    expect(
-      (
-        await write('/ui/api/scenes', 'POST', {
-          ...input,
-          lighting: { 'lighting.wled': {} },
-        })
-      ).status,
-    ).toBe(400);
+    for (const invalid of [
+      { ...input, lighting: { 'lighting.wled': { brightness: 101 } } },
+      { ...input, extra: true },
+      { ...input, lighting: { 'lighting.wled': {} } },
+    ])
+      expect((await write('/ui/api/scenes', 'POST', invalid)).status).toBe(400);
     const create = await write('/ui/api/scenes', 'POST', input);
     expect(create.status).toBe(201);
     const scene = definition(
@@ -703,14 +808,6 @@ describe('persistent dashboard presets', () => {
 
 function definition(scene: LightingScene): LightingScene {
   return { id: scene.id, name: scene.name, lighting: scene.lighting };
-}
-
-async function findAvailablePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
 }
 
 it('round-trips RGB presets and detects concurrent color-only edits', async () => {

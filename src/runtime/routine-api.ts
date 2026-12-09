@@ -51,22 +51,14 @@ export class RoutineApi implements ExperienceApi {
           return await this.routines.bedtimeAction(body, invocation);
         case 'routines/save': {
           const input = SaveRoutineSchema.parse(body);
-          if (
-            input.definition.bedtime ||
-            this.store
-              .snapshot()
-              .definitions.find((d) => d.id === input.definition.id)?.bedtime
-          )
+          if (input.definition.bedtime || this.bedtimeOwns(input.definition.id))
             throw new RoutineError(409, 'bedtime_definition_owned');
           await this.store.save(input.definition, input.expectedGeneration);
           return this.routines.snapshot();
         }
         case 'routines/delete': {
           const input = DeleteRoutineSchema.parse(body);
-          if (
-            this.store.snapshot().definitions.find((d) => d.id === input.id)
-              ?.bedtime
-          )
+          if (this.bedtimeOwns(input.id))
             throw new RoutineError(409, 'bedtime_definition_owned');
           await this.store.delete(input.id, input.expectedGeneration);
           return this.routines.snapshot();
@@ -85,5 +77,11 @@ export class RoutineApi implements ExperienceApi {
         throw new ExperienceRequestError(error.status, error.code);
       throw error;
     }
+  }
+
+  /** A bedtime definition is changed only through `routines/bedtime`. */
+  private bedtimeOwns(id: string): boolean {
+    return !!this.store.snapshot().definitions.find((d) => d.id === id)
+      ?.bedtime;
   }
 }

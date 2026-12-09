@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
+import { stateChangedReader } from './home-assistant-common.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import {
   classifyPower,
@@ -17,18 +19,7 @@ const StateSchema = z.object({
     .passthrough()
     .optional(),
 });
-const EventDataSchema = z.object({
-  entity_id: z.string(),
-  new_state: StateSchema.nullable(),
-});
-const EventSchema = z.object({
-  event_type: z.literal('state_changed'),
-  data: EventDataSchema,
-});
-const EnvelopeSchema = z.object({
-  type: z.literal('event'),
-  event: EventSchema,
-});
+const readStateChanged = stateChangedReader(z.string(), StateSchema);
 
 /**
  * Turns a Home Assistant power sensor (a smart plug between the wall and the
@@ -65,6 +56,7 @@ export class HomeAssistantPowerSensorAdapter {
   }
 
   acceptState(payload: unknown): boolean {
+    if (stateEntityId(payload) !== this.options.entityId) return false;
     const parsed = StateSchema.safeParse(payload);
     if (!parsed.success || parsed.data.entity_id !== this.options.entityId)
       return false;
@@ -107,23 +99,11 @@ export class HomeAssistantPowerSensorAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
-    const envelope = EnvelopeSchema.safeParse(payload);
-    const event = EventSchema.safeParse(payload);
-    const data = EventDataSchema.safeParse(
-      envelope.success
-        ? envelope.data.event.data
-        : event.success
-          ? event.data.data
-          : payload,
+    const state = readStateChanged(
+      payload,
+      (id) => id === this.options.entityId,
     );
-    if (!data.success || data.data.entity_id !== this.options.entityId)
-      return false;
-    return this.acceptState(
-      data.data.new_state ?? {
-        entity_id: data.data.entity_id,
-        state: 'unavailable',
-      },
-    );
+    return state !== undefined && this.acceptState(state);
   }
 
   /** Forget the reading, for example when Home Assistant disconnects. */

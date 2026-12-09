@@ -36,6 +36,8 @@ const sceneCapability = {
 };
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
+const client = (fetch: typeof globalThis.fetch) =>
+  new GoveePlatformClient({ apiKey: 'secret-example', fetch });
 
 describe('official Govee platform schemas', () => {
   it('preserves scene object and integer values without guessing IDs', () => {
@@ -146,13 +148,9 @@ describe('official Govee platform schemas', () => {
 describe('Govee platform HTTP client', () => {
   it('authenticates at the fixed official origin and sends exact scene value with UUID', async () => {
     const request = vi.fn<typeof fetch>(async () => response({ code: 200 }));
-    const client = new GoveePlatformClient({
-      apiKey: 'secret-example',
-      fetch: request,
-    });
     const control = platformScenes([sceneCapability]).get('Forest')!.control;
     const guard = vi.fn();
-    await client.control(identity, control, guard);
+    await client(request).control(identity, control, guard);
     expect(guard).toHaveBeenCalledOnce();
     const [url, init] = request.mock.calls[0]!;
     expect(url).toBe(
@@ -166,35 +164,26 @@ describe('Govee platform HTTP client', () => {
     });
   });
   it.each([
-    response({ code: 401, message: 'secret-example' }),
-    response({ code: 200 }, 429),
-    response({ code: 200, payload: {} }),
+    () => response({ code: 401, message: 'secret-example' }),
+    () => response({ code: 200 }, 429),
+    () => response({ code: 200, payload: {} }),
   ])(
     'rejects API, HTTP, and invalid-payload failures without exposing body/key',
     async (result) => {
-      const client = new GoveePlatformClient({
-        apiKey: 'secret-example',
-        fetch: async () => result,
-      });
-      await expect(client.state(identity)).rejects.toThrow(/Govee/);
-      try {
-        await new GoveePlatformClient({
-          apiKey: 'secret-example',
-          fetch: async () => response({ code: 401, message: 'secret-example' }),
-        }).devices();
-      } catch (error) {
-        expect(String(error)).not.toContain('secret-example');
-      }
+      await expect(
+        client(async () => result()).state(identity),
+      ).rejects.toThrow(/Govee/);
+      const error = await client(async () => result())
+        .devices()
+        .catch((reason: unknown) => reason);
+      expect(String(error)).toMatch(/Govee/);
+      expect(String(error)).not.toContain('secret-example');
     },
   );
   it('does not call fetch for an expired mutation session', async () => {
     const request = vi.fn<typeof fetch>();
-    const client = new GoveePlatformClient({
-      apiKey: 'secret-example',
-      fetch: request,
-    });
     await expect(
-      client.control(
+      client(request).control(
         identity,
         { type: toggle.type, instance: toggle.instance, value: 1 },
         () => {
@@ -205,50 +194,43 @@ describe('Govee platform HTTP client', () => {
     expect(request).not.toHaveBeenCalled();
   });
   it('bounds response size and accepts metadata without parameters for unrelated event capabilities', async () => {
-    const client = new GoveePlatformClient({
-      apiKey: 'secret-example',
-      fetch: async () =>
-        response({
-          code: 200,
-          data: [
-            {
-              ...identity,
-              capabilities: [
-                { type: 'devices.capabilities.event', instance: 'alarm' },
-              ],
-            },
-          ],
-        }),
-    });
-    expect((await client.devices())[0]?.capabilities[0]?.parameters).toEqual(
+    const metadata = client(async () =>
+      response({
+        code: 200,
+        data: [
+          {
+            ...identity,
+            capabilities: [
+              { type: 'devices.capabilities.event', instance: 'alarm' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect((await metadata.devices())[0]?.capabilities[0]?.parameters).toEqual(
       {},
     );
-    const huge = new GoveePlatformClient({
-      apiKey: 'secret-example',
-      fetch: async () => new Response(' '.repeat(2_000_001)),
-    });
+    const huge = client(async () => new Response(' '.repeat(2_000_001)));
     await expect(huge.devices()).rejects.toThrow('request failed');
   });
 });
 
 describe('mixed physical and virtual Govee accounts', () => {
   it('ignores unrelated virtual groups without dropping valid configured lamps', async () => {
-    const client = new GoveePlatformClient({
-      apiKey: 'fixture-key',
-      fetch: async () =>
-        response({
-          code: 200,
-          data: [
-            { sku: 'BaseGroup', device: '12345678', capabilities: [toggle] },
-            {
-              sku: 'DreamViewScenic',
-              device: '11223344',
-              capabilities: [toggle],
-            },
-            device,
-          ],
-        }),
-    });
-    expect(await client.devices()).toEqual([device]);
+    const accounts = client(async () =>
+      response({
+        code: 200,
+        data: [
+          { sku: 'BaseGroup', device: '12345678', capabilities: [toggle] },
+          {
+            sku: 'DreamViewScenic',
+            device: '11223344',
+            capabilities: [toggle],
+          },
+          device,
+        ],
+      }),
+    );
+    expect(await accounts.devices()).toEqual([device]);
   });
 });

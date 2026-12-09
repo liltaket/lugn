@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lighting.js';
-import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
   LightingIntentSnapshotSchema,
   LightingValuesSchema,
+  type LightingIntentSnapshot,
   type LightingScene,
 } from '../src/core/schemas.js';
 import { lightingFeedbackMatches } from '../src/core/lighting-feedback.js';
+import { flush } from './support/async.js';
+import { haLightState, simulatedRoom } from './support/lighting.js';
 
 const target = 'lighting.desk';
 const user = { type: 'user' as const };
@@ -27,17 +29,23 @@ function white(id = 'scene.everyday_light', power = true): LightingScene {
   };
 }
 function setup(scenes = [party, white()]) {
-  const clock = new FakeClock(1000);
-  const adapter = new SimulatedLightingAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    adapter,
+  const room = simulatedRoom({ deviceIds: [target], scenes }, 1000);
+  const device = () => room.engine.state.lighting.devices[target]!;
+  return { ...room, device };
+}
+/** The engine's lighting intent after a JSON save and validated load. */
+const savedIntent = (engine: LugnEngine) =>
+  LightingIntentSnapshotSchema.parse(
+    JSON.parse(JSON.stringify(engine.getLightingIntentSnapshot())),
+  );
+/** A fresh engine (no adapter) that restores a saved lighting intent. */
+function restore(scenes: LightingScene[], snapshot: LightingIntentSnapshot) {
+  const engine = new LugnEngine(new FakeClock(2000), {
     deviceIds: [target],
     scenes,
+    restoredLightingIntent: snapshot,
   });
-  return { clock, adapter, engine };
-}
-async function flush() {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  return { engine, device: () => engine.state.lighting.devices[target]! };
 }
 
 describe('explicit RGB lighting modes', () => {
@@ -59,7 +67,7 @@ describe('explicit RGB lighting modes', () => {
   it.each(['scene.soft_light', 'scene.everyday_light', 'scene.focus_light'])(
     'restores white and removes all RGB intent when leaving Party for %s',
     async (id) => {
-      const { engine, adapter } = setup([party, white(id)]);
+      const { engine, adapter, device } = setup([party, white(id)]);
       await engine.activateScene(party.id, user);
       expect(engine.state.commands.at(-1)?.status).toBe('confirmed');
       await engine.activateScene(id, user);
@@ -67,17 +75,17 @@ describe('explicit RGB lighting modes', () => {
         brightness: 55,
         colorTemperature: 3000,
       });
-      const device = engine.state.lighting.devices[target]!;
-      expect(device.effectiveDesired.rgb).toBeUndefined();
-      expect(device.baselineDesired.rgb).toBeUndefined();
-      expect(device.observed.rgb).toBeUndefined();
-      expect(device.ownership.rgb).toBeUndefined();
+      const desk = device();
+      expect(desk.effectiveDesired.rgb).toBeUndefined();
+      expect(desk.baselineDesired.rgb).toBeUndefined();
+      expect(desk.observed.rgb).toBeUndefined();
+      expect(desk.ownership.rgb).toBeUndefined();
       engine.dispose();
     },
   );
 
   it('restores explicit white when a lamp excluded by the white scene is manually enabled', async () => {
-    const { engine, adapter } = setup([
+    const { engine, adapter, device } = setup([
       party,
       white('scene.soft_light', false),
     ]);
@@ -88,7 +96,7 @@ describe('explicit RGB lighting modes', () => {
       power: true,
       colorTemperature: 3000,
     });
-    expect(engine.state.lighting.devices[target]?.effectiveDesired).toEqual({
+    expect(device().effectiveDesired).toEqual({
       power: true,
       colorTemperature: 3000,
     });
@@ -114,40 +122,26 @@ describe('explicit RGB lighting modes', () => {
   });
 
   it('gives manual RGB and CCT changes priority and carries the chosen mode on brightness corrections', async () => {
-    const { engine, adapter } = setup();
+    const { engine, adapter, device } = setup();
     await engine.activateScene(white().id, user);
     await engine.setLighting(target, { rgb: [12, 34, 56] }, { actor: user });
-    expect(
-      engine.state.lighting.devices[target]?.effectiveDesired.colorTemperature,
-    ).toBeUndefined();
+    expect(device().effectiveDesired.colorTemperature).toBeUndefined();
     await engine.setLighting(target, { brightness: 30 }, { actor: user });
     adapter.externalChange(target, { brightness: 20 });
     await flush();
-    expect(engine.state.lighting.devices[target]?.effectiveDesired.rgb).toEqual(
-      [12, 34, 56],
-    );
+    expect(device().effectiveDesired.rgb).toEqual([12, 34, 56]);
     await engine.setLighting(
       target,
       { colorTemperature: 4000 },
       { actor: user },
     );
-    expect(
-      engine.state.lighting.devices[target]?.effectiveDesired.rgb,
-    ).toBeUndefined();
-    expect(
-      engine.state.lighting.devices[target]?.ownership.rgb,
-    ).toBeUndefined();
-    expect(
-      engine.state.lighting.devices[target]?.effectiveDesired.colorTemperature,
-    ).toBe(4000);
+    expect(device().effectiveDesired.rgb).toBeUndefined();
+    expect(device().ownership.rgb).toBeUndefined();
+    expect(device().effectiveDesired.colorTemperature).toBe(4000);
     adapter.externalChange(target, { rgb: [80, 90, 100] });
     await flush();
-    expect(engine.state.lighting.devices[target]?.effectiveDesired.rgb).toEqual(
-      [80, 90, 100],
-    );
-    expect(
-      engine.state.lighting.devices[target]?.effectiveDesired.colorTemperature,
-    ).toBeUndefined();
+    expect(device().effectiveDesired.rgb).toEqual([80, 90, 100]);
+    expect(device().effectiveDesired.colorTemperature).toBeUndefined();
     engine.dispose();
   });
 
@@ -184,15 +178,14 @@ describe('explicit RGB lighting modes', () => {
       };
       const { engine } = setup([initial]);
       await engine.activateScene(initial.id, user);
-      const restored = new LugnEngine(new FakeClock(2000), {
-        deviceIds: [target],
-        scenes: [replacement],
-        restoredLightingIntent: engine.getLightingIntentSnapshot(),
-      });
-      expect(restored.state.lighting.devices[target]?.effectiveDesired).toEqual(
+      const restored = restore(
+        [replacement],
+        engine.getLightingIntentSnapshot(),
+      );
+      expect(restored.device().effectiveDesired).toEqual(
         replacement.lighting[target],
       );
-      restored.dispose();
+      restored.engine.dispose();
       engine.dispose();
     },
   );
@@ -203,29 +196,18 @@ describe('explicit RGB lighting modes', () => {
       const { engine } = setup();
       await engine.activateScene(white().id, user);
       await engine.setLighting(target, { rgb: [12, 34, 56] }, { actor: user });
-      const snapshot = LightingIntentSnapshotSchema.parse(
-        JSON.parse(JSON.stringify(engine.getLightingIntentSnapshot())),
-      );
+      const snapshot = savedIntent(engine);
       const edited = white();
       if (edit) edited.lighting[target] = { power: true, rgb: [100, 20, 40] };
-      const restored = new LugnEngine(new FakeClock(2000), {
-        deviceIds: [target],
-        scenes: [party, edited],
-        restoredLightingIntent: snapshot,
-      });
+      const restored = restore([party, edited], snapshot);
+      expect(restored.device().effectiveDesired.rgb).toEqual([12, 34, 56]);
       expect(
-        restored.state.lighting.devices[target]?.effectiveDesired.rgb,
-      ).toEqual([12, 34, 56]);
-      expect(
-        restored.state.lighting.devices[target]?.effectiveDesired
-          .colorTemperature,
+        restored.device().effectiveDesired.colorTemperature,
       ).toBeUndefined();
-      expect(
-        restored.state.lighting.devices[target]?.baselineDesired,
-      ).toMatchObject(
+      expect(restored.device().baselineDesired).toMatchObject(
         edit ? { rgb: [100, 20, 40] } : { colorTemperature: 3000 },
       );
-      restored.dispose();
+      restored.engine.dispose();
       engine.dispose();
     },
   );
@@ -233,42 +215,23 @@ describe('explicit RGB lighting modes', () => {
   it('round-trips RGB ownership and scene through validated persisted intent', async () => {
     const { engine } = setup();
     await engine.activateScene(party.id, user);
-    const snapshot = LightingIntentSnapshotSchema.parse(
-      JSON.parse(JSON.stringify(engine.getLightingIntentSnapshot())),
-    );
-    const restored = new LugnEngine(new FakeClock(2000), {
-      deviceIds: [target],
-      scenes: [party, white()],
-      restoredLightingIntent: snapshot,
-    });
-    expect(
-      restored.state.lighting.devices[target]?.effectiveDesired.rgb,
-    ).toEqual([255, 30, 110]);
-    expect(
-      restored.state.lighting.devices[target]?.effectiveDesired
-        .colorTemperature,
-    ).toBeUndefined();
-    restored.dispose();
+    const snapshot = savedIntent(engine);
+    const restored = restore([party, white()], snapshot);
+    expect(restored.device().effectiveDesired.rgb).toEqual([255, 30, 110]);
+    expect(restored.device().effectiveDesired.colorTemperature).toBeUndefined();
+    restored.engine.dispose();
     engine.dispose();
   });
 });
 
-function haState(mode: string, supported = ['rgb', 'color_temp']) {
-  return {
-    entity_id: 'light.desk',
-    new_state: {
-      entity_id: 'light.desk',
-      state: 'on',
-      attributes: {
-        brightness: 140,
-        supported_color_modes: supported,
-        color_mode: mode,
-        rgb_color: [255, 30, 110],
-        color_temp_kelvin: 3000,
-      },
-    },
-  };
-}
+const haState = (mode: string, supported = ['rgb', 'color_temp']) =>
+  haLightState('light.desk', 'on', {
+    brightness: 140,
+    supported_color_modes: supported,
+    color_mode: mode,
+    rgb_color: [255, 30, 110],
+    color_temp_kelvin: 3000,
+  });
 function haSetup(wled = false) {
   const clock = new FakeClock(1000);
   const requests: RequestInit[] = [];

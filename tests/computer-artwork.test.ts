@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ComputerNowPlayingSelector } from '../src/application/computer-now-playing.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
@@ -7,14 +7,17 @@ import {
   type ComputerObservation,
 } from '../src/core/computer.js';
 import { HomeAssistantArtworkService } from '../src/runtime/artwork-service.js';
+import { deferred, flush } from './support/async.js';
 
 const target = 'music.room';
 const id = 'ab67616d0000b2737c6236a76fbcee4f1b8ace08';
 const prefix = '/ui/api/artwork/';
 const jpeg = Buffer.from([255, 216, 255, 224, 0, 0, 255, 217]);
-async function settle() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-}
+const settle = () => flush(40);
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
 function setup(
   enabled = true,
   transport: typeof fetch = async () =>
@@ -81,6 +84,10 @@ function setup(
     fetch,
     clock,
   );
+  cleanups.push(() => {
+    service.dispose();
+    engine.dispose();
+  });
   const snapshot = () => service.snapshot(state, prefix)[target]!;
   const token = () => snapshot().url!.split('/').at(-1)!;
   return {
@@ -95,10 +102,6 @@ function setup(
     token,
     distrust: () => {
       trusted = false;
-    },
-    dispose: () => {
-      service.dispose();
-      engine.dispose();
     },
   };
 }
@@ -131,7 +134,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
     expect(s.fetch).toHaveBeenCalledTimes(1);
     s.computer.observed.media![0]!.title = 'Another song';
     expect(await s.service.read(oldToken, s.state)).toBeNull();
-    s.dispose();
   });
 
   it('serves Firefox local thumbnails for the same selected player as its title, without fetching any URL', async () => {
@@ -157,7 +159,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
       contentType: 'image/jpeg',
     });
     expect(s.fetch).not.toHaveBeenCalled();
-    s.dispose();
   });
 
   it.each([
@@ -183,7 +184,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
     expect(s.snapshot().url).toBeNull();
     await settle();
     expect(s.fetch).not.toHaveBeenCalled();
-    s.dispose();
   });
 
   it('revokes current image tokens immediately on loss of freshness or source change', async () => {
@@ -196,7 +196,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
     s.computer.freshness = 'fresh';
     s.receiver.observed.source = 'Spotify';
     expect(await s.service.read(token, s.state)).toBeNull();
-    s.dispose();
   });
 
   it.each([
@@ -212,7 +211,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
     expect(s.snapshot().url).toBeNull();
     await settle();
     expect(s.fetch).not.toHaveBeenCalled();
-    s.dispose();
   });
 
   it('negative-caches rejected CDN redirects and times out slow responses without blocking snapshots', async () => {
@@ -230,7 +228,6 @@ describe('selected computer artwork on confirmed Optical route', () => {
     await settle();
     expect(s.fetch).toHaveBeenCalledTimes(1);
     expect(s.snapshot().url).toBeNull();
-    s.dispose();
     const slow = setup(true, () => new Promise(() => {}));
     slow.snapshot();
     await settle();
@@ -240,25 +237,19 @@ describe('selected computer artwork on confirmed Optical route', () => {
     await settle();
     expect(slow.fetch).toHaveBeenCalledTimes(1);
     expect(slow.snapshot().url).toBeNull();
-    slow.dispose();
   });
 
   it('allows bounded CDN connection setup beyond the local HA deadline', async () => {
-    let finish!: (response: Response) => void;
-    const s = setup(
-      true,
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const answer = deferred<Response>();
+    const s = setup(true, () => answer.promise);
     s.snapshot();
     await settle();
     s.clock.advanceBy(5_500);
-    finish(new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } }));
+    answer.resolve(
+      new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } }),
+    );
     await settle();
     expect(s.snapshot().status).toBe('available');
     expect(s.fetch).toHaveBeenCalledTimes(1);
-    s.dispose();
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { deferred, flush as settle } from './support/async.js';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,11 @@ import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import { FakeClock } from '../src/core/clock.js';
 import { defaultMusicVolumeSettings } from '../src/core/music-volume-settings.js';
 import {
+  defaultWakeSettings,
+  WakeSettingsSchema,
+  type WakeSettings,
+} from '../src/core/wake.js';
+import {
   createRoutineTemplates,
   tomorrowStockholm,
   type RoutineSnapshot,
@@ -32,12 +38,38 @@ const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
-async function flush() {
-  for (let i = 0; i < 50; i++) await Promise.resolve();
-}
+const flush = () => settle(50);
+/** The original one-off behavior: the light starts at the chosen time, no late start. */
+const legacyWake: WakeSettings = {
+  ...defaultWakeSettings,
+  light: { ...defaultWakeSettings.light, timing: 'start' },
+  music: { ...defaultWakeSettings.music, at: 'sunrise' },
+  rules: { requireOccupied: true, graceMinutes: 0 },
+};
+const baseScenes = [
+  {
+    id: 'scene.soft_light',
+    name: 'Soft',
+    lighting: {
+      'lighting.accent': { power: true, brightness: 20 },
+      'lighting.second': { power: true, brightness: 20 },
+      'lighting.strip1': { power: true, brightness: 20 },
+      'lighting.ceiling': { power: false },
+    },
+  },
+  {
+    id: 'scene.all_off',
+    name: 'Off',
+    lighting: {
+      'lighting.accent': { power: false },
+      'lighting.second': { power: false },
+    },
+  },
+];
 async function fixture(
   start = '2026-10-19T23:59:00+02:00',
   options: EngineOptions = {},
+  defaults: WakeSettings = legacyWake,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'bedtime-'));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
@@ -60,26 +92,7 @@ async function fixture(
       'lighting.ceiling',
     ],
     adapter: lighting,
-    scenes: [
-      {
-        id: 'scene.soft_light',
-        name: 'Soft',
-        lighting: {
-          'lighting.accent': { power: true, brightness: 20 },
-          'lighting.second': { power: true, brightness: 20 },
-          'lighting.strip1': { power: true, brightness: 20 },
-          'lighting.ceiling': { power: false },
-        },
-      },
-      {
-        id: 'scene.all_off',
-        name: 'Off',
-        lighting: {
-          'lighting.accent': { power: false },
-          'lighting.second': { power: false },
-        },
-      },
-    ],
+    scenes: baseScenes,
     music: {
       adapter: music,
       targets: { 'music.room': ['Spotify', 'Optical'] },
@@ -117,6 +130,7 @@ async function fixture(
       .filter(([, v]) => v.power !== false)
       .map(([id]) => id),
     musicTarget: 'music.room',
+    defaults,
   };
   let store = new RoutineStore(
     path,
@@ -173,10 +187,46 @@ async function fixture(
     wallOffset += ms;
     fake.advanceBy(1_000);
   };
+  const device = (id: string) => engine.state.lighting.devices[id]!;
+  /** Holds every store write until `release()`, exposing the pending write. */
+  const pauseWrites = () => {
+    const update = store.update.bind(store);
+    const gate = deferred();
+    let writing: ReturnType<typeof update> | undefined;
+    vi.spyOn(store, 'update').mockImplementation(
+      (...args) => (writing = gate.promise.then(() => update(...args))),
+    );
+    return {
+      release: () => gate.resolve(),
+      get writing() {
+        return writing;
+      },
+    };
+  };
   return {
     directory,
     path,
     clock,
+    device,
+    pauseWrites,
+    /** Släck: a human activates the all-off scene. */
+    slack: () =>
+      capabilities.invoke(
+        'lighting.activateScene',
+        { sceneId: 'scene.all_off' },
+        human,
+      ),
+    activationHolds: () =>
+      engine.state.intent.holds.filter(
+        (h) => h.scope === 'lighting.activation',
+      ),
+    lastRun: () => service.snapshot().runs.at(-1),
+    morningPlan: () =>
+      store.snapshot().definitions.find((d) => d.id === BEDTIME_MORNING_ID)!
+        .bedtime!.plan,
+    unavailable: (...ids: string[]) => {
+      for (const id of ids) device(id).availability = 'unavailable';
+    },
     engine,
     lighting,
     music,
@@ -347,10 +397,7 @@ describe('bedtime atomic API and ownership', () => {
   });
   it('refuses an unavailable-only start and never commandeers the ceiling', async () => {
     const f = await fixture();
-    f.engine.state.lighting.devices['lighting.accent']!.availability =
-      'unavailable';
-    f.engine.state.lighting.devices['lighting.second']!.availability =
-      'unavailable';
+    f.unavailable('lighting.accent', 'lighting.second');
     expect(f.service.snapshot().bedtime!.nightAvailable).toBe(false);
     await expect(f.request({ ...plan, action: 'start' })).rejects.toMatchObject(
       { code: 'bedtime_lights_unavailable' },
@@ -389,16 +436,8 @@ describe('one-off lifecycle and light fades', () => {
         'lighting.ceiling': { power: false },
       },
     });
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
-    expect(
-      f.engine.state.intent.holds.filter(
-        (h) => h.scope === 'lighting.activation',
-      ),
-    ).toHaveLength(3);
+    await f.slack();
+    expect(f.activationHolds()).toHaveLength(3);
     const invoke = vi.spyOn(f.capabilities, 'invoke');
     f.lighting.dispatched.length = 0;
     await f.advance((8 * 60 + 33) * 60_000, 60_000);
@@ -424,12 +463,14 @@ describe('one-off lifecycle and light fades', () => {
     ).toBe(true);
     await f.engine.reconcileScene();
     await f.advance(1_170_000);
-    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+    expect(f.lastRun()).toMatchObject({
       status: 'completed',
     });
-    expect(
-      f.engine.state.lighting.devices['lighting.accent']!.observed,
-    ).toMatchObject({ power: true, brightness: 40, colorTemperature: 3000 });
+    expect(f.device('lighting.accent').observed).toMatchObject({
+      power: true,
+      brightness: 40,
+      colorTemperature: 3000,
+    });
     expect(
       f.lighting.dispatched.every(
         (c) =>
@@ -437,11 +478,9 @@ describe('one-off lifecycle and light fades', () => {
           ['lighting.accent', 'lighting.second'].includes(c.target),
       ),
     ).toBe(true);
-    expect(
-      f.engine.state.intent.holds
-        .filter((h) => h.scope === 'lighting.activation')
-        .map((h) => h.target),
-    ).toEqual(['lighting.ceiling']);
+    expect(f.activationHolds().map((h) => h.target)).toEqual([
+      'lighting.ceiling',
+    ]);
     await expect(
       f.capabilities.invoke(
         'lighting.set',
@@ -456,48 +495,29 @@ describe('one-off lifecycle and light fades', () => {
     async (action) => {
       const f = await fixture();
       await f.request(plan);
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.all_off' },
-        human,
-      );
+      await f.slack();
       f.lighting.dispatched.length = 0;
       await f.advance(90_000);
       expect(f.lighting.dispatched.length).toBeGreaterThan(0);
-      if (action === 'off')
-        await f.capabilities.invoke(
-          'lighting.activateScene',
-          { sceneId: 'scene.all_off' },
-          human,
-        );
+      if (action === 'off') await f.slack();
       else f.service.action({ id: 'bedtime-morning', action }, human);
       const count = f.lighting.dispatched.length;
       await f.advance(90_000);
       await f.engine.reconcileScene();
       expect(f.lighting.dispatched).toHaveLength(count);
-      expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      expect(f.lastRun()).toMatchObject({
         status: 'cancelled',
       });
       if (action === 'off') {
-        expect(
-          f.engine.state.lighting.devices['lighting.accent']!.observed.power,
-        ).toBe(false);
-        expect(
-          f.engine.state.intent.holds.filter(
-            (h) => h.scope === 'lighting.activation',
-          ),
-        ).toHaveLength(2);
+        expect(f.device('lighting.accent').observed.power).toBe(false);
+        expect(f.activationHolds()).toHaveLength(2);
       }
     },
   );
   it('a snoozed consumed morning retains only its selected light authority', async () => {
     const f = await fixture();
     await f.request(plan);
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     await f.advance(60_000);
     f.service.action(
       { id: 'bedtime-morning', action: 'snooze', minutes: 1 },
@@ -520,21 +540,13 @@ describe('one-off lifecycle and light fades', () => {
   it('Släck while the engine yields before replacing a held target invalidates the morning grant', async () => {
     const f = await fixture();
     await f.request(plan);
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     f.lighting.dispatched.length = 0;
     const setLighting = f.engine.setLighting.bind(f.engine);
     let manualOff: Promise<unknown> | undefined;
     vi.spyOn(f.engine, 'setLighting').mockImplementationOnce((...args) => {
       const pending = setLighting(...args);
-      manualOff = f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.all_off' },
-        human,
-      );
+      manualOff = f.slack();
       return pending;
     });
     await f.advance(90_000);
@@ -544,27 +556,19 @@ describe('one-off lifecycle and light fades', () => {
     expect(f.lighting.dispatched.every((c) => c.values.power === false)).toBe(
       true,
     );
-    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+    expect(f.lastRun()).toMatchObject({
       status: 'cancelled',
     });
-    expect(
-      f.engine.state.intent.holds.filter(
-        (h) => h.scope === 'lighting.activation',
-      ),
-    ).toHaveLength(2);
+    expect(f.activationHolds()).toHaveLength(2);
   });
   it.each(['away', 'empty'] as const)(
     'an authorized morning still yields to %s before its first increment',
     async (context) => {
       const f = await fixture();
       await f.request(plan);
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.all_off' },
-        human,
-      );
+      await f.slack();
       await f.advance(60_000);
-      expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      expect(f.lastRun()).toMatchObject({
         status: 'running',
       });
       if (context === 'away') await f.engine.handleHomePresence('away');
@@ -576,25 +580,17 @@ describe('one-off lifecycle and light fades', () => {
       f.lighting.dispatched.length = 0;
       await f.advance(60_000);
       expect(f.lighting.dispatched).toEqual([]);
-      expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      expect(f.lastRun()).toMatchObject({
         status: 'cancelled',
       });
-      expect(
-        f.engine.state.intent.holds.filter(
-          (h) => h.scope === 'lighting.activation',
-        ),
-      ).toHaveLength(2);
+      expect(f.activationHolds()).toHaveLength(2);
     },
   );
   it('automatic morning light authority gives no authority over explicit Pause or quiet hours', async () => {
     const f = await fixture();
     await f.capabilities.invoke('music.pause', { target: 'music.room' }, human);
     await f.request({ ...plan, music: true });
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     const settings = f.engine.getMusicVolumeSettings();
     f.lighting.dispatched.length = 0;
     f.music.dispatched.length = 0;
@@ -611,7 +607,7 @@ describe('one-off lifecycle and light fades', () => {
         }),
       ]),
     );
-    expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+    expect(f.lastRun()).toMatchObject({
       status: 'running',
       warnings: [expect.stringContaining('blocked')],
     });
@@ -658,27 +654,19 @@ describe('one-off lifecycle and light fades', () => {
         },
         f.store.snapshot().generation,
       );
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.all_off' },
-        human,
-      );
+      await f.slack();
       f.lighting.dispatched.length = 0;
       await f.advance(60_000);
       expect(f.lighting.dispatched).toEqual([]);
-      expect(f.service.snapshot().runs.at(-1)).toMatchObject({
+      expect(f.lastRun()).toMatchObject({
         status: 'failed',
         reason: expect.stringContaining(
           'Automatic lighting is held by explicit human off intent',
         ),
       });
-      expect(
-        f.engine.state.intent.holds.filter(
-          (h) => h.scope === 'lighting.activation',
-        ),
-      ).toHaveLength(2);
+      expect(f.activationHolds()).toHaveLength(2);
       if (variant === 'wrong-owned-id')
-        expect(f.service.snapshot().runs.at(-1)!.warnings).toEqual([
+        expect(f.lastRun()!.warnings).toEqual([
           expect.stringContaining(
             'lighting.accent: Automatic lighting is held',
           ),
@@ -693,11 +681,7 @@ describe('one-off lifecycle and light fades', () => {
       requestId: 'one-morning',
     };
     await f.request(body);
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     await f.restart();
     f.lighting.dispatched.length = 0;
     await f.advance(90_000);
@@ -769,10 +753,7 @@ describe('one-off lifecycle and light fades', () => {
   it('reports an unavailable scheduled start as failed without queueing or retrying it', async () => {
     const f = await fixture();
     await f.request(plan);
-    f.engine.state.lighting.devices['lighting.accent']!.availability =
-      'unavailable';
-    f.engine.state.lighting.devices['lighting.second']!.availability =
-      'unavailable';
+    f.unavailable('lighting.accent', 'lighting.second');
     await f.advance(60_000);
     expect(f.service.snapshot().runs).toEqual([
       expect.objectContaining({
@@ -807,66 +788,37 @@ describe('one-off lifecycle and light fades', () => {
   it('manual lighting intent during the durable consumption write prevents any later routine commands', async () => {
     const f = await fixture();
     await f.request(plan);
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     f.lighting.dispatched.length = 0;
-    const update = f.store.update.bind(f.store);
-    let release!: () => void;
-    const paused = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let writing: ReturnType<typeof update> | undefined;
-    vi.spyOn(f.store, 'update').mockImplementation((...args) => {
-      writing = paused.then(() => update(...args));
-      return writing;
-    });
+    const writes = f.pauseWrites();
     f.rawAdvance(60_000);
     await flush();
-    expect(writing).toBeDefined();
+    expect(writes.writing).toBeDefined();
     await f.capabilities.invoke(
       'lighting.set',
       { target: 'lighting.accent', values: { power: false } },
       human,
     );
     const manualCount = f.lighting.dispatched.length;
-    release();
-    await writing;
+    writes.release();
+    await writes.writing;
     await flush();
     await f.advance(60_000);
     expect(f.service.snapshot().runs).toEqual([]);
     expect(f.lighting.dispatched).toHaveLength(manualCount);
-    expect(
-      f.store.snapshot().definitions.find((d) => d.id === 'bedtime-morning')!
-        .bedtime!.plan!.consumedAt,
-    ).toBeDefined();
+    expect(f.morningPlan()!.consumedAt).toBeDefined();
   });
   it.each(['service', 'api', 'skip'] as const)(
     'cancel/skip through %s during consumption suppresses the start and retains its durable receipt',
     async (path) => {
       const f = await fixture();
       await f.request(plan);
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.all_off' },
-        human,
-      );
+      await f.slack();
       f.lighting.dispatched.length = 0;
-      const update = f.store.update.bind(f.store);
-      let release!: () => void;
-      const paused = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let writing: ReturnType<typeof update> | undefined;
-      vi.spyOn(f.store, 'update').mockImplementation((...args) => {
-        writing = paused.then(() => update(...args));
-        return writing;
-      });
+      const writes = f.pauseWrites();
       f.rawAdvance(60_000);
       await flush();
-      expect(writing).toBeDefined();
+      expect(writes.writing).toBeDefined();
       const cancel = {
         id: 'bedtime-morning',
         action: path === 'skip' ? 'skip' : 'cancel',
@@ -874,46 +826,30 @@ describe('one-off lifecycle and light fades', () => {
       };
       if (path === 'service') f.service.action(cancel, human);
       else await f.api.request('routines/action', cancel, human);
-      release();
-      await writing;
+      writes.release();
+      await writes.writing;
       await flush();
       await f.advance(30_000);
       expect(f.service.snapshot().runs).toEqual([]);
       expect(f.lighting.dispatched).toEqual([]);
-      expect(
-        f.engine.state.intent.holds.filter(
-          (h) => h.scope === 'lighting.activation',
-        ),
-      ).toHaveLength(2);
-      expect(
-        f.store.snapshot().definitions.find((d) => d.id === 'bedtime-morning')!
-          .bedtime!.plan!.consumedAt,
-      ).toBeDefined();
+      expect(f.activationHolds()).toHaveLength(2);
+      expect(f.morningPlan()!.consumedAt).toBeDefined();
     },
   );
   it('cancelling another routine does not invalidate a pending morning occurrence', async () => {
     const f = await fixture();
     await f.request(plan);
-    const update = f.store.update.bind(f.store);
-    let release!: () => void;
-    const paused = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let writing: ReturnType<typeof update> | undefined;
-    vi.spyOn(f.store, 'update').mockImplementation((...args) => {
-      writing = paused.then(() => update(...args));
-      return writing;
-    });
+    const writes = f.pauseWrites();
     f.rawAdvance(60_000);
     await flush();
-    expect(writing).toBeDefined();
+    expect(writes.writing).toBeDefined();
     await f.api.request(
       'routines/action',
       { id: 'bedtime-night', action: 'cancel' },
       human,
     );
-    release();
-    await writing;
+    writes.release();
+    await writes.writing;
     await flush();
     await f.advance(30_000);
     expect(f.service.snapshot().runs).toEqual([
@@ -933,14 +869,7 @@ describe('one-off lifecycle and light fades', () => {
     'explicit bedtime persistence respects intervening intent scoped to %s',
     async (target) => {
       const f = await fixture();
-      const update = f.store.update.bind(f.store);
-      let release!: () => void;
-      const paused = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      vi.spyOn(f.store, 'update').mockImplementation((...args) =>
-        paused.then(() => update(...args)),
-      );
+      const writes = f.pauseWrites();
       const request = f.request({ ...plan, action: 'start' });
       await flush();
       if (target === 'music.room')
@@ -958,7 +887,7 @@ describe('one-off lifecycle and light fades', () => {
           human,
         );
       const manualCount = f.lighting.dispatched.length;
-      release();
+      writes.release();
       const result = await request;
       await flush();
       await f.advance(45_000);
@@ -972,10 +901,7 @@ describe('one-off lifecycle and light fades', () => {
       ).toHaveLength(relevant ? 0 : 1);
       if (relevant) expect(f.lighting.dispatched).toHaveLength(manualCount);
       else expect(f.lighting.dispatched.length).toBeGreaterThan(manualCount);
-      expect(
-        f.store.snapshot().definitions.find((d) => d.id === 'bedtime-morning')!
-          .bedtime!.plan,
-      ).toMatchObject({ music: false, mode: 'auto' });
+      expect(f.morningPlan()).toMatchObject({ music: false, mode: 'auto' });
     },
   );
   it.each(['bedtime-night', 'bedtime-morning'] as const)(
@@ -983,18 +909,11 @@ describe('one-off lifecycle and light fades', () => {
     async (id) => {
       const f = await fixture();
       await f.request(plan);
-      const update = f.store.update.bind(f.store);
-      let release!: () => void;
-      const paused = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      vi.spyOn(f.store, 'update').mockImplementation((...args) =>
-        paused.then(() => update(...args)),
-      );
+      const writes = f.pauseWrites();
       const request = f.request({ ...plan, action: 'start' });
       await flush();
       await f.api.request('routines/action', { id, action: 'cancel' }, human);
-      release();
+      writes.release();
       const result = await request;
       await flush();
       await f.advance(45_000);
@@ -1023,10 +942,7 @@ describe('one-off lifecycle and light fades', () => {
     ]);
     expect(f.service.snapshot().next).toEqual([]);
     expect(f.lighting.dispatched).toEqual([]);
-    expect(
-      f.store.snapshot().definitions.find((d) => d.id === 'bedtime-morning')!
-        .bedtime!.plan!.consumedAt,
-    ).toBeDefined();
+    expect(f.morningPlan()!.consumedAt).toBeDefined();
   });
   it('manual morning works before first setup and turns RGB into 3000K white at the first gradual increment', async () => {
     const f = await fixture('2026-10-19T12:00:00+02:00');
@@ -1038,13 +954,13 @@ describe('one-off lifecycle and light fades', () => {
       f.lighting.dispatched.find((c) => c.target === 'lighting.accent')!.values,
     ).toEqual({ power: true, brightness: 1, colorTemperature: 3000 });
     await f.advance(1_170_000);
-    expect(
-      f.engine.state.lighting.devices['lighting.accent']!.observed,
-    ).toMatchObject({ power: true, brightness: 40, colorTemperature: 3000 });
-    expect(
-      f.engine.state.lighting.devices['lighting.accent']!.observed.rgb,
-    ).toBeUndefined();
-    expect(f.service.snapshot().runs.at(-1)!.status).toBe('completed');
+    expect(f.device('lighting.accent').observed).toMatchObject({
+      power: true,
+      brightness: 40,
+      colorTemperature: 3000,
+    });
+    expect(f.device('lighting.accent').observed.rgb).toBeUndefined();
+    expect(f.lastRun()!.status).toBe('completed');
     expect(f.music.dispatched).toEqual([]);
   });
   it('night stays light-only, completes at off, and evening cancellation preserves tomorrow', async () => {
@@ -1064,17 +980,14 @@ describe('one-off lifecycle and light fades', () => {
     await g.request({ ...plan, action: 'start', mode: 'none' });
     await flush();
     await g.advance(900_000);
-    expect(
-      g.engine.state.lighting.devices['lighting.second']!.observed.power,
-    ).toBe(false);
+    expect(g.device('lighting.second').observed.power).toBe(false);
     expect(g.service.snapshot().runs[0]!.status).toBe('completed');
     expect(g.music.dispatched).toEqual([]);
   });
   it('rechecks persisted targets on scheduled start without adding newly online lights', async () => {
     const f = await fixture();
     await f.request(plan);
-    f.engine.state.lighting.devices['lighting.second']!.availability =
-      'unavailable';
+    f.device('lighting.second').availability = 'unavailable';
     f.lighting.externalChange('lighting.strip1', {
       power: false,
       brightness: 50,
@@ -1101,7 +1014,7 @@ describe('one-off lifecycle and light fades', () => {
     expect(
       f.lighting.dispatched.filter((c) => c.target === 'lighting.accent'),
     ).toHaveLength(2);
-    expect(f.service.snapshot().runs.at(-1)!).toMatchObject({
+    expect(f.lastRun()!).toMatchObject({
       status: 'running',
       warnings: [expect.stringContaining('lighting.second')],
     });
@@ -1114,11 +1027,7 @@ describe('one-off lifecycle and light fades', () => {
       { id: 'bedtime-morning', action: 'snooze', minutes: 1 },
       human,
     );
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.all_off' },
-      human,
-    );
+    await f.slack();
     const count = f.lighting.dispatched.length;
     await f.advance(90_000);
     expect(f.lighting.dispatched).toHaveLength(count);
@@ -1165,36 +1074,48 @@ describe('routine temperature target scope', () => {
       },
     },
   };
+  const warmSoft = {
+    id: 'scene.soft_light',
+    name: 'Soft',
+    lighting: {
+      'lighting.accent': {
+        power: true,
+        brightness: 20,
+        colorTemperature: 3000,
+      },
+      'lighting.ceiling': { power: false },
+    },
+  };
+  /** Midday, with Fokus active and the dispatch log cleared. */
+  const inFocus = async (scenes = [warmSoft, focus]) => {
+    const f = await fixture('2026-10-19T12:00:00+02:00', { scenes });
+    await f.capabilities.invoke(
+      'lighting.activateScene',
+      { sceneId: focus.id },
+      human,
+    );
+    await flush();
+    f.lighting.dispatched.length = 0;
+    return f;
+  };
+  const warmCeiling = (
+    f: Awaited<ReturnType<typeof fixture>>,
+    scope: 'scene' | 'target',
+  ) =>
+    f.capabilities.invoke(
+      'lighting.set',
+      {
+        target: 'lighting.ceiling',
+        values: { colorTemperature: 5000 },
+        ...(scope === 'target' ? { temperatureScope: 'target' } : {}),
+      },
+      human,
+    );
   it.each(['morning', 'start'] as const)(
     '%s never sends temperature commands outside its configured accent targets',
     async (action) => {
-      const f = await fixture('2026-10-19T12:00:00+02:00', {
-        scenes: [
-          {
-            id: 'scene.soft_light',
-            name: 'Soft',
-            lighting: {
-              'lighting.accent': {
-                power: true,
-                brightness: 20,
-                colorTemperature: 3000,
-              },
-              'lighting.ceiling': { power: false },
-            },
-          },
-          focus,
-        ],
-      });
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: focus.id },
-        human,
-      );
-      await flush();
-      f.lighting.dispatched.length = 0;
-      const ceiling = structuredClone(
-        f.engine.state.lighting.devices['lighting.ceiling'],
-      );
+      const f = await inFocus();
+      const ceiling = structuredClone(f.device('lighting.ceiling'));
       await f.request(
         action === 'morning' ? { action } : { ...plan, action, mode: 'none' },
       );
@@ -1212,123 +1133,43 @@ describe('routine temperature target scope', () => {
           (command) => command.target === 'lighting.ceiling',
         ),
       ).toBe(false);
-      expect(f.engine.state.lighting.devices['lighting.ceiling']).toEqual(
-        ceiling,
-      );
+      expect(f.device('lighting.ceiling')).toEqual(ceiling);
     },
   );
   it.each(['scene', 'target'] as const)(
     'pending bedtime respects the actual targets of a manual %s temperature change',
     async (scope) => {
-      const f = await fixture('2026-10-19T12:00:00+02:00', {
-        scenes: [
-          {
-            id: 'scene.soft_light',
-            name: 'Soft',
-            lighting: {
-              'lighting.accent': {
-                power: true,
-                brightness: 20,
-                colorTemperature: 3000,
-              },
-              'lighting.ceiling': { power: false },
-            },
-          },
-          focus,
-        ],
-      });
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: focus.id },
-        human,
-      );
-      await flush();
-      f.lighting.dispatched.length = 0;
-      const update = f.store.update.bind(f.store);
-      let release!: () => void;
-      const paused = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      vi.spyOn(f.store, 'update').mockImplementation((...args) =>
-        paused.then(() => update(...args)),
-      );
+      const f = await inFocus();
+      const writes = f.pauseWrites();
       const request = f.request({ ...plan, action: 'start', mode: 'none' });
       await flush();
-      const manual = f.capabilities.invoke(
-        'lighting.set',
-        {
-          target: 'lighting.ceiling',
-          values: { colorTemperature: 5000 },
-          ...(scope === 'target' ? { temperatureScope: 'target' } : {}),
-        },
-        human,
-      );
+      const manual = warmCeiling(f, scope);
       // Attribution must be synchronous: persistence is released before awaiting manual delivery.
-      release();
+      writes.release();
       await Promise.all([request, manual]);
       await flush();
       const manualCount = f.lighting.dispatched.length;
       await f.advance(45_000);
       expect(f.service.snapshot().runs).toHaveLength(scope === 'scene' ? 0 : 1);
-      if (scope === 'scene') {
+      if (scope === 'scene')
         expect(f.lighting.dispatched).toHaveLength(manualCount);
-        expect(
-          f.engine.state.lighting.devices['lighting.accent']!.observed
-            .colorTemperature,
-        ).toBe(5000);
-      } else {
-        expect(f.lighting.dispatched.length).toBeGreaterThan(manualCount);
-        expect(
-          f.engine.state.lighting.devices['lighting.accent']!.observed
-            .colorTemperature,
-        ).toBe(3000);
-      }
-      expect(
-        f.engine.state.lighting.devices['lighting.ceiling']!.observed
-          .colorTemperature,
-      ).toBe(5000);
+      else expect(f.lighting.dispatched.length).toBeGreaterThan(manualCount);
+      expect(f.device('lighting.accent').observed.colorTemperature).toBe(
+        scope === 'scene' ? 5000 : 3000,
+      );
+      expect(f.device('lighting.ceiling').observed.colorTemperature).toBe(5000);
     },
   );
   it.each(['scene', 'target'] as const)(
     'a manual %s temperature change cancels running routines only on affected targets',
     async (scope) => {
-      const f = await fixture('2026-10-19T12:00:00+02:00', {
-        scenes: [
-          {
-            id: 'scene.soft_light',
-            name: 'Soft',
-            lighting: {
-              'lighting.accent': {
-                power: true,
-                brightness: 20,
-                colorTemperature: 3000,
-              },
-              'lighting.ceiling': { power: false },
-            },
-          },
-          focus,
-        ],
-      });
-      await f.capabilities.invoke(
-        'lighting.activateScene',
-        { sceneId: focus.id },
-        human,
-      );
-      await flush();
+      const f = await inFocus();
       await f.request({ ...plan, action: 'start', mode: 'none' });
       await flush();
       await f.advance(15_000);
-      expect(f.service.snapshot().runs.at(-1)!.status).toBe('running');
-      const manual = f.capabilities.invoke(
-        'lighting.set',
-        {
-          target: 'lighting.ceiling',
-          values: { colorTemperature: 5000 },
-          ...(scope === 'target' ? { temperatureScope: 'target' } : {}),
-        },
-        human,
-      );
-      expect(f.service.snapshot().runs.at(-1)!.status).toBe(
+      expect(f.lastRun()!.status).toBe('running');
+      const manual = warmCeiling(f, scope);
+      expect(f.lastRun()!.status).toBe(
         scope === 'scene' ? 'cancelled' : 'running',
       );
       await manual;
@@ -1336,24 +1177,14 @@ describe('routine temperature target scope', () => {
       await f.advance(45_000);
       if (scope === 'scene') {
         expect(f.lighting.dispatched).toHaveLength(manualCount);
-        expect(
-          f.engine.state.lighting.devices['lighting.accent']!.observed
-            .colorTemperature,
-        ).toBe(5000);
+        expect(f.device('lighting.accent').observed.colorTemperature).toBe(
+          5000,
+        );
       } else expect(f.lighting.dispatched.length).toBeGreaterThan(manualCount);
     },
   );
   it('keeps scene-wide temperature synchronization for existing capability callers', async () => {
-    const f = await fixture('2026-10-19T12:00:00+02:00', {
-      scenes: [{ ...focus, id: 'scene.soft_light' }, focus],
-    });
-    await f.capabilities.invoke(
-      'lighting.activateScene',
-      { sceneId: focus.id },
-      human,
-    );
-    await flush();
-    f.lighting.dispatched.length = 0;
+    const f = await inFocus([{ ...focus, id: 'scene.soft_light' }, focus]);
     await f.capabilities.invoke(
       'lighting.set',
       { target: 'lighting.accent', values: { colorTemperature: 3000 } },
@@ -1364,10 +1195,9 @@ describe('routine temperature target scope', () => {
         ...new Set(f.lighting.dispatched.map((command) => command.target)),
       ].sort(),
     ).toEqual(['lighting.accent', 'lighting.ceiling']);
-    expect(
-      f.engine.state.lighting.devices['lighting.ceiling']!.effectiveDesired
-        .colorTemperature,
-    ).toBe(3000);
+    expect(f.device('lighting.ceiling').effectiveDesired.colorTemperature).toBe(
+      3000,
+    );
   });
 });
 
@@ -1420,7 +1250,7 @@ describe('optional morning music leaves music policy and saved volume authoritat
       ).toEqual([]);
       expect(f.music.dispatched).toEqual([]);
       expect(f.lighting.dispatched.length).toBeGreaterThan(0);
-      expect(f.service.snapshot().runs.at(-1)!).toMatchObject({
+      expect(f.lastRun()!).toMatchObject({
         status: 'running',
         warnings: [expect.stringContaining('blocked')],
       });
@@ -1440,7 +1270,7 @@ describe('optional morning music leaves music policy and saved volume authoritat
     await flush();
     await f.advance(30_000);
     expect(f.lighting.dispatched.length).toBeGreaterThan(0);
-    expect(f.service.snapshot().runs.at(-1)!).toMatchObject({
+    expect(f.lastRun()!).toMatchObject({
       status: 'running',
       warnings: [expect.stringContaining('failed')],
     });
@@ -1504,3 +1334,475 @@ it('remembers only a few dismissed morning plans', () => {
     Array.from({ length: 16 }, (_, index) => index + 25),
   );
 });
+
+describe('recurring wake settings', () => {
+  const base = { ...defaultWakeSettings } as Partial<WakeSettings>;
+  delete base.skipDates;
+  const days = (entries: Partial<Record<number, string>>): (string | null)[] =>
+    Array.from({ length: 7 }, (_, index) => entries[index] ?? null);
+  // 2026-10-19 is a Monday; index 1 is Tuesday.
+  const weekly = (
+    patch: Partial<typeof base> = {},
+    entries: Partial<Record<number, string>> = { 1: '07:00', 2: '07:00' },
+  ) => ({
+    ...base,
+    schedule: { enabled: true, days: days(entries) },
+    ...patch,
+  });
+  const at = (iso: string) => Date.parse(iso);
+  const early = '2026-10-20T06:30:00+02:00';
+  const wakeFixture = (start?: string) =>
+    fixture(start, {}, defaultWakeSettings);
+  const morning = (s: RoutineSnapshot) =>
+    s.definitions.find((d) => d.id === BEDTIME_MORNING_ID)!;
+
+  it('arms the next alarm so the light is full at the wake time', async () => {
+    const f = await wakeFixture();
+    const result = await f.request({ action: 'settings', settings: weekly() });
+    expect(result.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T06:40:00+02:00'),
+      wakeAt: at('2026-10-20T07:00:00+02:00'),
+      time: '07:00',
+      mode: 'auto',
+      music: false,
+      source: 'schedule',
+    });
+    expect(result.bedtime!.upcoming).toMatchObject({
+      date: '2026-10-21',
+      time: '07:00',
+    });
+    expect(morning(result).steps).toEqual([
+      { type: 'condition', condition: 'home' },
+      { type: 'condition', condition: 'occupied' },
+      {
+        type: 'light',
+        targets: ['lighting.accent', 'lighting.second'],
+        brightness: 40,
+        durationMs: 1_200_000,
+        colorTemperature: 3000,
+      },
+    ]);
+    expect(f.lighting.dispatched).toEqual([]);
+  });
+
+  it('runs a scheduled morning and arms the next only after it completes', async () => {
+    const f = await wakeFixture(early);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:41:00+02:00') - f.clock.now(), 60_000);
+    expect(f.lastRun()).toMatchObject({
+      routineId: BEDTIME_MORNING_ID,
+      status: 'running',
+    });
+    // The consumed occurrence keeps its definition while the light rises.
+    expect(
+      morning(f.service.snapshot()).bedtime!.plan!.consumedAt,
+    ).toBeDefined();
+    await f.advance(20 * 60_000, 5_000);
+    expect(f.lastRun()!.status).toBe('completed');
+    expect(f.device('lighting.accent').observed).toMatchObject({
+      power: true,
+      brightness: 40,
+    });
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+      source: 'schedule',
+    });
+    expect(f.service.snapshot().bedtime!.lastWake).toMatchObject({
+      status: 'completed',
+    });
+  });
+
+  it('skips and restores a scheduled morning from any client', async () => {
+    const f = await wakeFixture();
+    await f.request({ action: 'settings', settings: weekly() });
+    const skipped = await f.request({ action: 'skip' });
+    expect(skipped.wake!.skipDates).toEqual(['2026-10-20']);
+    expect(skipped.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+    const restored = await f.request({ action: 'unskip', date: '2026-10-20' });
+    expect(restored.wake!.skipDates).toEqual([]);
+    expect(restored.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-20T07:00:00+02:00'),
+    });
+    // Clearing the plan badge skips that morning instead of re-arming it.
+    const cleared = await f.request({ action: 'clear' });
+    expect(cleared.wake!.skipDates).toEqual(['2026-10-20']);
+    expect(cleared.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('a Godnatt one-off replaces that morning and the schedule resumes after it', async () => {
+    const f = await fixture(
+      '2026-10-20T05:00:00+02:00',
+      {},
+      defaultWakeSettings,
+    );
+    await f.request({ action: 'settings', settings: weekly() });
+    const once = await f.request({
+      action: 'plan',
+      wakeTime: '06:00',
+      mode: 'auto',
+    });
+    expect(once.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T05:40:00+02:00'),
+      wakeAt: at('2026-10-20T06:00:00+02:00'),
+      source: 'once',
+    });
+    expect(once.wake!.skipDates).toEqual(['2026-10-20']);
+    await f.advance(at('2026-10-20T05:41:00+02:00') - f.clock.now(), 60_000);
+    expect(f.service.snapshot().runs).toHaveLength(1);
+    await f.advance(25 * 60_000, 5_000);
+    expect(f.service.snapshot().runs).toHaveLength(1);
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+      source: 'schedule',
+    });
+    // Godnatt without a morning skips the scheduled alarm too.
+    const none = await f.request({
+      action: 'start',
+      wakeTime: '07:00',
+      mode: 'none',
+    });
+    expect(none.wake!.skipDates).toContain('2026-10-21');
+    expect(none.bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-27T07:00:00+01:00'),
+    });
+  });
+
+  it('still starts a morning missed by a restart inside the grace window, once', async () => {
+    const f = await wakeFixture(early);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.service.dispose();
+    f.rawAdvance(4 * 60_000);
+    await f.restart();
+    await f.advance(2_000);
+    expect(f.service.snapshot().runs).toEqual([
+      expect.objectContaining({ status: 'running' }),
+    ]);
+    await f.restart();
+    await f.advance(30_000);
+    expect(
+      f.service
+        .snapshot()
+        .runs.filter((r) => r.routineId === BEDTIME_MORNING_ID),
+    ).toEqual([]);
+    // Consumed before the restart; the scheduler has moved on to tomorrow.
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('skips a morning missed by more than the grace window', async () => {
+    const f = await wakeFixture(early);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.service.dispose();
+    f.rawAdvance(12 * 60_000);
+    await f.restart();
+    await f.advance(5_000);
+    expect(f.service.snapshot().runs).toEqual([]);
+    expect(f.service.snapshot().bedtime!.plan).toMatchObject({
+      wakeAt: at('2026-10-21T07:00:00+02:00'),
+    });
+  });
+
+  it('a forward clock step across the start still wakes within grace', async () => {
+    const f = await wakeFixture(early);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:39:00+02:00') - f.clock.now(), 60_000);
+    f.jump(3 * 60_000);
+    await f.advance(2_000);
+    expect(f.lastRun()).toMatchObject({
+      routineId: BEDTIME_MORNING_ID,
+      status: 'running',
+    });
+  });
+
+  it('places music at the wake time, after a delay or inside the sunrise', async () => {
+    const f = await wakeFixture();
+    const music = { enabled: true, at: 'wake', offsetMinutes: 5, volume: 0.2 };
+    const later = await f.request({
+      action: 'settings',
+      settings: weekly({ music } as Partial<typeof base>),
+    });
+    expect(morning(later).steps.slice(2)).toEqual([
+      expect.objectContaining({ type: 'light', durationMs: 1_200_000 }),
+      { type: 'delay', durationMs: 300_000 },
+      { type: 'volume', target: 'music.room', volume: 0.2, durationMs: 0 },
+      { type: 'playback', target: 'music.room', state: 'playing' },
+    ]);
+    const inside = await f.request({
+      action: 'settings',
+      settings: weekly({
+        light: { ...base.light, timing: 'start' },
+        music: { ...music, offsetMinutes: 10, volume: null },
+      } as Partial<typeof base>),
+    });
+    expect(inside.bedtime!.plan).toMatchObject({
+      at: at('2026-10-20T07:00:00+02:00'),
+      music: true,
+    });
+    expect(morning(inside).steps.slice(2)).toEqual([
+      expect.objectContaining({
+        type: 'light',
+        brightness: 20,
+        durationMs: 600_000,
+      }),
+      { type: 'playback', target: 'music.room', state: 'playing' },
+      expect.objectContaining({
+        type: 'light',
+        brightness: 40,
+        durationMs: 600_000,
+      }),
+    ]);
+  });
+
+  it('an uncertain room does not stop a running wake, a confirmed empty one does', async () => {
+    const f = await wakeFixture(early);
+    await f.request({ action: 'settings', settings: weekly() });
+    await f.advance(at('2026-10-20T06:41:00+02:00') - f.clock.now(), 60_000);
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'unknown',
+    });
+    await f.advance(60_000);
+    expect(f.lastRun()!.status).toBe('running');
+    await f.engine.handlePresence({
+      type: 'presence.changed',
+      presence: 'confirmed_empty',
+    });
+    await f.advance(2_000);
+    expect(f.lastRun()).toMatchObject({
+      status: 'cancelled',
+      reason: 'Scheduled context unavailable',
+    });
+  });
+
+  it('a slow light command makes the wake skip ahead instead of failing', async () => {
+    const f = await fixture(
+      '2026-10-19T12:00:00+02:00',
+      {},
+      defaultWakeSettings,
+    );
+    await f.request({
+      action: 'settings',
+      settings: { ...base, light: { ...base.light, sunriseMinutes: 1 } },
+    });
+    const invoke = f.capabilities.invoke.bind(f.capabilities);
+    let slowed = false;
+    vi.spyOn(f.capabilities, 'invoke').mockImplementation(
+      (name, input, provenance, guard) => {
+        if (name !== 'lighting.set' || slowed)
+          return invoke(name, input, provenance, guard);
+        slowed = true;
+        return new Promise((resolve) =>
+          f.clock.setTimeout(
+            () => resolve(invoke(name, input, provenance, guard)),
+            10_000,
+          ),
+        );
+      },
+    );
+    await f.request({ action: 'morning' });
+    await f.advance(90_000, 500);
+    expect(f.lastRun()!.status).toBe('completed');
+    expect(f.device('lighting.accent').observed).toMatchObject({
+      power: true,
+      brightness: 40,
+    });
+  });
+
+  it('rejects unknown light targets and stays off until a schedule is chosen', async () => {
+    const f = await wakeFixture();
+    await expect(
+      f.request({
+        action: 'settings',
+        settings: {
+          ...base,
+          light: { ...base.light, targets: ['lighting.nowhere'] },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'bedtime_target_unknown' });
+    const saved = await f.request({ action: 'settings', settings: base });
+    expect(saved.bedtime!.plan).toBeNull();
+    expect(saved.bedtime!.upcoming).toBeNull();
+    await f.advance(60_000);
+    expect(f.service.snapshot().runs).toEqual([]);
+  });
+});
+
+describe(
+  'after the wake: music despite an earlier Pause and the way back to Dynamisk',
+  { timeout: 30_000 },
+  () => {
+    const scenes = [
+      ...baseScenes,
+      {
+        id: 'scene.dynamic',
+        name: 'Dynamisk',
+        dynamic: 'adaptive' as const,
+        lighting: {
+          'lighting.accent': { power: true, brightness: 50 },
+          'lighting.second': { power: true, brightness: 50 },
+          'lighting.ceiling': { power: true, brightness: 30 },
+        },
+      },
+    ];
+    const base = { ...defaultWakeSettings } as Partial<WakeSettings>;
+    delete base.skipDates;
+    // 2026-10-20 is a Tuesday: the light starts 06:40 and is full at 07:00.
+    const settings = (patch: Partial<typeof base> = {}) => ({
+      ...base,
+      schedule: {
+        enabled: true,
+        days: [null, '07:00', null, null, null, null, null],
+      },
+      ...patch,
+    });
+    const withMusic = {
+      music: {
+        enabled: true,
+        at: 'wake' as const,
+        offsetMinutes: 0,
+        volume: null,
+      },
+    };
+    const at = (iso: string) => Date.parse(iso);
+    const wake = (start: string) =>
+      fixture(start, { scenes }, defaultWakeSettings);
+    // Nothing is due during the night, so the hours before the 06:40 start
+    // pass in minute steps; from there on 5 s steps follow the sunrise.
+    const quietUntil = at('2026-10-20T06:39:00+02:00');
+    const until = async (
+      f: Awaited<ReturnType<typeof fixture>>,
+      iso: string,
+    ) => {
+      const night = Math.min(quietUntil, at(iso)) - f.clock.now();
+      if (night > 0) await f.advance(night, 60_000);
+      await f.advance(at(iso) - f.clock.now(), 5_000);
+    };
+    const played = (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.music.dispatched.filter((c) => JSON.stringify(c).includes('"playing"'));
+    const pauseHolds = (f: Awaited<ReturnType<typeof fixture>>) =>
+      f.engine.state.intent.holds.filter((h) => h.scope === 'music.playback');
+
+    it('plays the wake music although the music was paused the night before', async () => {
+      const f = await wake('2026-10-19T23:30:00+02:00');
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: false, minutes: 30 },
+        }),
+      });
+      await f.capabilities.invoke(
+        'music.pause',
+        { target: 'music.room' },
+        human,
+      );
+      expect(pauseHolds(f)).toHaveLength(1);
+      f.music.dispatched.length = 0;
+      await until(f, '2026-10-20T07:00:30+02:00');
+      expect(played(f)).toHaveLength(1);
+      expect(pauseHolds(f)).toEqual([]);
+      expect(f.lastRun()!.warnings ?? []).not.toContainEqual(
+        expect.stringContaining('blocked'),
+      );
+    });
+
+    it('a Pause made while the morning runs still keeps the music off', async () => {
+      const f = await wake('2026-10-20T06:30:00+02:00');
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: false, minutes: 30 },
+        }),
+      });
+      await until(f, '2026-10-20T06:50:00+02:00');
+      expect(f.lastRun()!.status).toBe('running');
+      await f.capabilities.invoke(
+        'music.pause',
+        { target: 'music.room' },
+        human,
+      );
+      f.music.dispatched.length = 0;
+      await until(f, '2026-10-20T07:01:00+02:00');
+      expect(played(f)).toEqual([]);
+      expect(pauseHolds(f)).toHaveLength(1);
+    });
+
+    it("returns to Dynamisk the chosen minutes after the wake time, past the night's Släck", async () => {
+      const f = await wake('2026-10-19T23:30:00+02:00');
+      const saved = await f.request({
+        action: 'settings',
+        settings: settings({ after: { enabled: true, minutes: 30 } }),
+      });
+      expect(
+        saved.definitions
+          .find((d) => d.id === BEDTIME_MORNING_ID)!
+          .steps.slice(-2),
+      ).toEqual([
+        { type: 'delay', durationMs: 30 * 60_000 },
+        { type: 'scene', sceneId: 'scene.dynamic' },
+      ]);
+      await f.slack();
+      await until(f, '2026-10-20T07:29:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.all_off');
+      expect(f.lastRun()!.status).toBe('running');
+      await until(f, '2026-10-20T07:31:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.dynamic');
+      expect(f.lastRun()).toMatchObject({
+        status: 'completed',
+      });
+      expect(f.activationHolds()).toEqual([]);
+    });
+
+    it('using the music after it started does not cancel the return', async () => {
+      const f = await wake('2026-10-20T06:30:00+02:00');
+      await f.request({
+        action: 'settings',
+        settings: settings({
+          ...withMusic,
+          after: { enabled: true, minutes: 20 },
+        }),
+      });
+      await until(f, '2026-10-20T07:05:00+02:00');
+      await f.capabilities.invoke(
+        'music.setVolume',
+        { target: 'music.room', volume: 0.2 },
+        human,
+      );
+      await until(f, '2026-10-20T07:21:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.dynamic');
+    });
+
+    it('a scene chosen during the morning wins over the return', async () => {
+      const f = await wake('2026-10-20T06:30:00+02:00');
+      await f.request({
+        action: 'settings',
+        settings: settings({ after: { enabled: true, minutes: 30 } }),
+      });
+      await until(f, '2026-10-20T07:10:00+02:00');
+      await f.capabilities.invoke(
+        'lighting.activateScene',
+        { sceneId: 'scene.soft_light' },
+        human,
+      );
+      await until(f, '2026-10-20T07:31:00+02:00');
+      expect(f.engine.state.lighting.currentScene).toBe('scene.soft_light');
+    });
+
+    it('older saved settings get the return switched on at 30 minutes', () => {
+      const legacy = { ...defaultWakeSettings } as Partial<WakeSettings>;
+      delete legacy.after;
+      expect(WakeSettingsSchema.parse(legacy).after).toEqual({
+        enabled: true,
+        minutes: 30,
+      });
+    });
+  },
+);

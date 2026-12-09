@@ -1,5 +1,19 @@
 # Computer observations and targeted playback
 
+## Where to look
+
+The sections to open instead of the whole file:
+
+- [Configuration](#configuration) — `computers` under `mqtt`, shared broker and device ID
+- [Liveness and recovery](#liveness-and-recovery) — payload validation, session changes, expiry
+- [State and dashboard](#state-and-dashboard) — `state.computer` shape and where it surfaces
+- [Validation](#validation) — which tests cover the MQTT adapter
+- [Browser and window context](#browser-and-window-context) — browser extension and KWin visible-window blocks
+- [Optical now playing on Nest dashboards](#optical-now-playing-on-nest-dashboards) — artwork options, mapping the receiver input to a computer, choosing the playing player
+- [Optional Optical playback control](#optional-optical-playback-control) — pause, resume, previous, next, seek on the computer input
+- [Fast WiiM Optical switching](#fast-wiim-optical-switching) — the agent switching the WiiM to Optical itself
+- [Optional display sleep and wake](#optional-display-sleep-and-wake) — policy with `power` feedback, away handling, Släck from the bed, inactivity sleep, open-loop fallback, panel settings, state
+
 Lugn optionally consumes the Linux Desktop Agent MQTT v1 protocol. Configure
 both services with the same broker, topic prefix and unique device ID. The
 canonical wire schemas and fixtures are maintained with the Linux agent under
@@ -54,14 +68,24 @@ Online requires all of the following:
 
 - the broker connection is active;
 - online availability matches the snapshot's process session;
-- a live, non-retained snapshot has arrived since the last disconnect/offline;
+- a snapshot has arrived since the last disconnect/offline: a live one, or a
+  retained one at subscription (below);
 - its source timestamp is younger than `maxAgeMs` and at most 5 seconds ahead;
 - its sequence advances within that session.
 
 Availability and state may arrive in either order. Retained availability is
-accepted; retained state is only a cache and never establishes liveness. After
-a broker reconnect, the dashboard can remain unknown until the next live
-heartbeat. QoS duplicates and out-of-order state do not extend freshness.
+accepted. A retained snapshot counts only when it is no older than its own
+`heartbeat_interval_ms` plus 5 seconds, no snapshot is held yet, and its session
+is not offline: a running agent republishes at least once per heartbeat, so such
+a snapshot is its latest publication. It then expires exactly as if it had
+arrived live. This lets a Lugn restart use the desktop's state at once instead
+of showing it unavailable until the next heartbeat. An older retained snapshot
+stays a cache only, and a retained replay never extends a held snapshot. The
+same rule applies after a broker reconnect: a recent retained snapshot Lugn has
+not seen yet (the agent published it while Lugn was disconnected) counts at
+once, while one already seen live is not reused, so the dashboard then stays
+unknown until the next live heartbeat. QoS duplicates and out-of-order state do
+not extend freshness.
 Freshness expires using monotonic elapsed time, bounded by source timestamp age
 at receipt, so wall-clock changes after receipt cannot prolong a snapshot.
 
@@ -103,6 +127,46 @@ malformed payloads, session changes, broker reconnects and non-authoritative
 events. Engine/stream and composed-runtime checks cover API delivery and
 observation-only behavior. Hardware and real-broker interoperability should be
 verified with the companion Linux agent before marking the Draft PR ready.
+
+## Browser and window context
+
+Optionally the Linux agent adds two blocks to its state: `browser` (from a small
+browser extension for Firefox and Zen) and `visible_applications` (from the KWin
+script). Both are off by default, additive and ignored by consumers that do not
+know them. See the agent's
+[BROWSER v1 contract](../agents/linux/protocol/BROWSER.md) and the
+[extension README](../agents/browser-extension/README.md).
+
+`state.computer.devices[id].observed` then also carries:
+
+- `browser`: for each browser window, its state and active tab's closed
+  category (`video`, `mail`, `assistant`, `learning`, `docs`, `code`, ...), a
+  site key (`youtube`, `chatgpt`, `gmail`, `canvas`, ...), the YouTube page kind,
+  and for video pages the player state (`playing`, `paused`, `buffering`,
+  `loading`, `ended`), full screen, advertisement, and the times it entered its
+  state, changed video and was last used. Plus playing or audible background tabs.
+  Never addresses, titles or page text.
+- `visibleApplications`: windows on the current desktop that are not minimized,
+  with how much of their screen is visible (0-100, in steps of 5). No captions.
+
+A play, pause, full-screen or tab change in the browser reaches Lugn without a
+fixed delay: the extension sends the first change after a quiet spell at once
+and folds the rest of a burst into one trailing update (100 ms in the page,
+250 ms in the extension). Player changes, tab activation and window focus wait
+at most 100 ms for the extension's previous query of the browser, other tab
+events at most 250 ms. The agent drops updates that repeat the last one. A
+burst therefore reaches Lugn as at most two updates. In Dynamisk the settle
+time absorbs that: a new situation must hold for `settleMs` before lamps
+follow. Musik does not settle; it re-checks for a full-screen film on every
+update, so a burst that briefly enters and leaves full screen can dim and
+restore its accent lamps once.
+
+A missing block means unknown. A browser block older than 60 s is ignored even if
+the agent still carries it (the extension refreshes it every 15 s). The data is
+advisory context for lighting: it changes nothing by itself, and the room's
+[Dynamisk mode](DYNAMIC-LIGHTING.md#staying-dark-context-dependent-hysteresis)
+is the only consumer. Observation-only configuration still does not change
+lighting, music or room sessions.
 
 ## Optical now playing on Nest dashboards
 

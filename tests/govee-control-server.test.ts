@@ -20,14 +20,16 @@ import {
   startGoveeControlServer,
   type GoveeControlServerOptions,
 } from '../src/runtime/govee-control-server.js';
+import { deferred } from './support/async.js';
 
-function gate() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
-}
+const ceiling = 'lighting.ceiling';
+/** Runs `send` as generation `controlId` of `target`, owned unless `owns` says otherwise. */
+const run = <T>(
+  coordinator: GoveeWriteCoordinator,
+  controlId: string,
+  send: (guard: () => Promise<void>) => Promise<T>,
+  { target = ceiling, owns = (): boolean | Promise<boolean> => true } = {},
+) => coordinator.run(target, controlId, owns, send);
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -36,160 +38,111 @@ afterEach(async () => {
 describe('Govee device-write coordination', () => {
   it('serializes one target while allowing another fixture to progress', async () => {
     const coordinator = new GoveeWriteCoordinator();
-    const started = gate(),
-      finish = gate();
+    const started = deferred(),
+      finish = deferred();
     const calls: string[] = [];
-    const first = coordinator.run(
-      'lighting.ceiling',
-      'old',
-      () => true,
-      async () => {
-        calls.push('old-send');
-        started.release();
-        await finish.promise;
-        calls.push('old-return');
-      },
-    );
+    const first = run(coordinator, 'old', async () => {
+      calls.push('old-send');
+      started.resolve();
+      await finish.promise;
+      calls.push('old-return');
+    });
     await started.promise;
-    const second = coordinator.run(
-      'lighting.ceiling',
-      'new',
-      () => true,
-      async () => {
-        calls.push('new-send');
-      },
-    );
-    await coordinator.run(
-      'lighting.table',
+    const second = run(coordinator, 'new', async () => {
+      calls.push('new-send');
+    });
+    await run(
+      coordinator,
       'table',
-      () => true,
       async () => {
         calls.push('table-send');
       },
+      { target: 'lighting.table' },
     );
     expect(calls).toEqual(['old-send', 'table-send']);
-    finish.release();
+    finish.resolve();
     await Promise.all([first, second]);
     expect(calls).toEqual(['old-send', 'table-send', 'old-return', 'new-send']);
   });
 
   it('revokes old queued and active work immediately but drains the sent request', async () => {
     const coordinator = new GoveeWriteCoordinator();
-    const started = gate(),
-      network = gate();
+    const started = deferred(),
+      network = deferred();
     const secondWrite = vi.fn();
-    const first = coordinator.run(
-      'lighting.ceiling',
-      'old',
-      () => true,
-      async (guard) => {
-        started.release();
-        await network.promise;
-        await guard();
-        secondWrite();
-      },
-    );
-    const firstResult = first.catch((error: unknown) => error);
+    const firstResult = run(coordinator, 'old', async (guard) => {
+      started.resolve();
+      await network.promise;
+      await guard();
+      secondWrite();
+    }).catch((error: unknown) => error);
     await started.promise;
-    const queued = coordinator.run(
-      'lighting.ceiling',
-      'queued',
-      () => true,
-      async () => {
-        secondWrite();
-      },
-    );
-    const queuedResult = queued.catch((error: unknown) => error);
+    const queuedResult = run(coordinator, 'queued', async () => {
+      secondWrite();
+    }).catch((error: unknown) => error);
     let drained = false;
-    const cancel = coordinator.cancel('lighting.ceiling').then(() => {
+    const cancel = coordinator.cancel(ceiling).then(() => {
       drained = true;
     });
     await Promise.resolve();
     expect(drained).toBe(false);
-    network.release();
+    network.resolve();
     await cancel;
     expect(secondWrite).not.toHaveBeenCalled();
     expect(await firstResult).toMatchObject({ status: 409, code: 'stale' });
     expect(await queuedResult).toMatchObject({ status: 409, code: 'stale' });
     expect(drained).toBe(true);
     await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'old',
-        () => true,
-        async () => 'replayed',
-      ),
+      run(coordinator, 'old', async () => 'replayed'),
     ).rejects.toMatchObject({ status: 409 });
-    await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'fresh',
-        () => true,
-        async () => 'sent',
-      ),
-    ).resolves.toBe('sent');
+    await expect(run(coordinator, 'fresh', async () => 'sent')).resolves.toBe(
+      'sent',
+    );
   });
 
   it('cancels only a named generation and rejects its subsequent replay', async () => {
     const coordinator = new GoveeWriteCoordinator();
-    const network = gate(),
-      started = gate();
-    const first = coordinator
-      .run(
-        'lighting.ceiling',
-        'cancelled',
-        () => true,
-        async (guard) => {
-          started.release();
-          await network.promise;
-          await guard();
-        },
-      )
-      .catch((error: unknown) => error);
+    const network = deferred(),
+      started = deferred();
+    const first = run(coordinator, 'cancelled', async (guard) => {
+      started.resolve();
+      await network.promise;
+      await guard();
+    }).catch((error: unknown) => error);
     await started.promise;
-    const next = coordinator.run(
-      'lighting.ceiling',
-      'survives',
-      () => true,
-      async () => 'next',
-    );
-    const cancel = coordinator.cancel('lighting.ceiling', 'cancelled');
-    network.release();
+    const next = run(coordinator, 'survives', async () => 'next');
+    const cancel = coordinator.cancel(ceiling, 'cancelled');
+    network.resolve();
     await cancel;
     expect(await first).toBeInstanceOf(GoveeControlError);
     await expect(next).resolves.toBe('next');
     await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'cancelled',
-        () => true,
-        async () => undefined,
-      ),
+      run(coordinator, 'cancelled', async () => undefined),
     ).rejects.toMatchObject({ status: 409 });
   });
 
   it('rechecks cancellation after an asynchronous ownership check', async () => {
     const coordinator = new GoveeWriteCoordinator();
-    const checking = gate(),
-      checked = gate();
+    const checking = deferred(),
+      checked = deferred();
     const send = vi.fn();
-    const job = coordinator
-      .run(
-        'lighting.ceiling',
-        'old',
-        async () => {
-          checking.release();
+    const job = run(
+      coordinator,
+      'old',
+      async () => {
+        send();
+      },
+      {
+        owns: async () => {
+          checking.resolve();
           await checked.promise;
           return true;
         },
-        async () => {
-          send();
-        },
-      )
-      .catch((error: unknown) => error);
+      },
+    ).catch((error: unknown) => error);
     await checking.promise;
-    const cancel = coordinator.cancel('lighting.ceiling', 'old');
-    checked.release();
+    const cancel = coordinator.cancel(ceiling, 'old');
+    checked.resolve();
     await cancel;
     expect(await job).toMatchObject({ status: 409 });
     expect(send).not.toHaveBeenCalled();
@@ -197,73 +150,41 @@ describe('Govee device-write coordination', () => {
 
   it('tombstones a named cancellation even before its delayed apply arrives', async () => {
     const coordinator = new GoveeWriteCoordinator();
-    await coordinator.cancel('lighting.ceiling', 'cancelled-before-arrival');
+    await coordinator.cancel(ceiling, 'cancelled-before-arrival');
     await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'cancelled-before-arrival',
-        () => true,
-        async () => 'late',
-      ),
+      run(coordinator, 'cancelled-before-arrival', async () => 'late'),
     ).rejects.toMatchObject({ status: 409 });
     await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'new-generation',
-        () => true,
-        async () => 'new',
-      ),
+      run(coordinator, 'new-generation', async () => 'new'),
     ).resolves.toBe('new');
   });
 
   it('bounds pending work, and stopping drains instead of starting queued writes', async () => {
     const coordinator = new GoveeWriteCoordinator(2);
-    const started = gate(),
-      network = gate();
-    const first = coordinator
-      .run(
-        'lighting.ceiling',
-        'first',
-        () => true,
-        async () => {
-          started.release();
-          await network.promise;
-        },
-      )
-      .catch((error: unknown) => error);
+    const started = deferred(),
+      network = deferred();
+    const first = run(coordinator, 'first', async () => {
+      started.resolve();
+      await network.promise;
+    }).catch((error: unknown) => error);
     await started.promise;
     const send = vi.fn();
-    const second = coordinator
-      .run(
-        'lighting.ceiling',
-        'second',
-        () => true,
-        async () => {
-          send();
-        },
-      )
-      .catch((error: unknown) => error);
+    const second = run(coordinator, 'second', async () => {
+      send();
+    }).catch((error: unknown) => error);
     await expect(
-      coordinator.run(
-        'lighting.ceiling',
-        'excess',
-        () => true,
-        async () => undefined,
-      ),
+      run(coordinator, 'excess', async () => undefined),
     ).rejects.toMatchObject({ status: 503 });
     const stopping = coordinator.stop();
-    network.release();
+    network.resolve();
     await stopping;
     expect(await first).toMatchObject({ status: 409 });
     expect(await second).toMatchObject({ status: 409 });
     expect(send).not.toHaveBeenCalled();
     await expect(
-      coordinator.run(
-        'lighting.table',
-        'later',
-        () => true,
-        async () => undefined,
-      ),
+      run(coordinator, 'later', async () => undefined, {
+        target: 'lighting.table',
+      }),
     ).rejects.toMatchObject({ status: 503 });
   });
 });
@@ -335,6 +256,13 @@ function call(socketPath: string, path: string, value?: unknown, raw?: string) {
     req.end(data);
   });
 }
+/** A server that never gets to apply anything. */
+const idle = (socketPath: string): GoveeControlServerOptions => ({
+  socketPath,
+  capabilities: () => ({}),
+  owns: () => true,
+  apply: async () => ({ transport: 'lan' }),
+});
 const command = {
   requestId: 'request-1',
   target: 'lighting.ceiling',
@@ -421,36 +349,15 @@ describe('Govee Unix command server', () => {
       effect: undefined,
       staticColor: { colorTemperature: 4000 },
     };
-    expect((await call(f.socketPath, '/apply', reset)).status).toBe(200);
-    // A zones-only mask carries its static white so the ring leaves a vendor scene.
-    expect(
-      (
-        await call(f.socketPath, '/apply', {
-          ...reset,
-          zones: { main: false, ring: true },
-          zoneOrder: 'disable-first',
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await call(f.socketPath, '/apply', {
-          ...reset,
-          zones: { main: false, ring: true },
-          zoneOrder: 'disable-only',
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await call(f.socketPath, '/apply', {
-          ...command,
-          effect: undefined,
-          zones: { main: false, ring: true },
-          zoneOrder: 'enable-only',
-        })
-      ).status,
-    ).toBe(200);
+    const ring = { main: false, ring: true };
+    for (const input of [
+      reset,
+      // A zones-only mask carries its static white so the ring leaves a vendor scene.
+      { ...reset, zones: ring, zoneOrder: 'disable-first' },
+      { ...reset, zones: ring, zoneOrder: 'disable-only' },
+      { ...command, effect: undefined, zones: ring, zoneOrder: 'enable-only' },
+    ])
+      expect((await call(f.socketPath, '/apply', input)).status).toBe(200);
     for (const input of [
       { ...reset, effect: 'Forest' },
       { ...reset, modeOnly: true },
@@ -516,21 +423,21 @@ describe('Govee Unix command server', () => {
   });
 
   it('does not acknowledge cancellation until an active API write has drained', async () => {
-    const started = gate(),
-      network = gate(),
-      revoked = gate();
+    const started = deferred(),
+      network = deferred(),
+      revoked = deferred();
     const coordinator = new GoveeWriteCoordinator();
     const cancelWrites = coordinator.cancel.bind(coordinator);
     vi.spyOn(coordinator, 'cancel').mockImplementation((target, controlId) => {
       const result = cancelWrites(target, controlId);
-      revoked.release();
+      revoked.resolve();
       return result;
     });
     const lateSend = vi.fn();
     const f = await fixture({
       coordinator,
       apply: async (_request, guard) => {
-        started.release();
+        started.resolve();
         await network.promise;
         await guard();
         lateSend();
@@ -548,7 +455,7 @@ describe('Govee Unix command server', () => {
     });
     await revoked.promise;
     expect(drained).toBe(false);
-    network.release();
+    network.resolve();
     expect(await cancel).toEqual({ status: 200, body: { status: 'drained' } });
     expect(await applying).toEqual({ status: 409, body: { error: 'stale' } });
     expect(lateSend).not.toHaveBeenCalled();
@@ -558,19 +465,17 @@ describe('Govee Unix command server', () => {
     const dir = await directory();
     const socketPath = join(dir, 'control.sock');
     await writeFile(socketPath, 'keep');
-    const options: GoveeControlServerOptions = {
-      socketPath,
-      capabilities: () => ({}),
-      owns: () => true,
-      apply: async () => ({ transport: 'lan' }),
-    };
-    await expect(startGoveeControlServer(options)).rejects.toMatchObject({
+    await expect(
+      startGoveeControlServer(idle(socketPath)),
+    ).rejects.toMatchObject({
       status: 503,
     });
     expect(await readFile(socketPath, 'utf8')).toBe('keep');
     await unlink(socketPath);
     await symlink(join(dir, 'missing'), socketPath);
-    await expect(startGoveeControlServer(options)).rejects.toMatchObject({
+    await expect(
+      startGoveeControlServer(idle(socketPath)),
+    ).rejects.toMatchObject({
       status: 503,
     });
     expect((await lstat(socketPath)).isSymbolicLink()).toBe(true);
@@ -586,12 +491,7 @@ describe('Govee Unix command server', () => {
     );
     const before = await lstat(socketPath);
     await expect(
-      startGoveeControlServer({
-        socketPath,
-        capabilities: () => ({}),
-        owns: () => true,
-        apply: async () => ({ transport: 'lan' }),
-      }),
+      startGoveeControlServer(idle(socketPath)),
     ).rejects.toMatchObject({ status: 503 });
     expect((await lstat(socketPath)).ino).toBe(before.ino);
   });

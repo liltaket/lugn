@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/hub-policy.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -109,7 +104,7 @@ function setup(initial: Payload = payload()) {
   });
   const globals = context as Record<string, unknown>;
   globals['globalThis'] = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/hub-policy.js');
   const policy = globals['lugnHubPolicy'] as { apply(policy: unknown): void };
 
   function advance(ms: number) {

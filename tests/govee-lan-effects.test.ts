@@ -128,36 +128,14 @@ describe('Govee public effects and LAN frames', () => {
 
   it('rebuilds H60A6 graffiti groups and priorities and drops trailing slack', () => {
     const header = Buffer.from([0x20, 1, 2, 3, 50, 0, 1]);
-    const body = Buffer.from([
-      3,
-      14,
-      0,
-      2,
-      0, // two groups
-      1,
-      0,
-      10,
-      20,
-      30,
-      1, // RGB group with pixel 1
-      1,
-      0,
-      10,
-      20,
-      30,
-      2, // same RGB replaces its pixels with pixel 2
-      1,
-      2,
-      3,
-      7,
-      100,
-      0,
-      0,
-      0,
-      0,
-      0, // priority 7 is renumbered
-      99, // discarded layer slack
-    ]);
+    const body = Buffer.from(
+      '030e000200' + // two groups
+        '01000a141e01' + // RGB group with pixel 1
+        '01000a141e02' + // same RGB replaces its pixels with pixel 2
+        '01020307640000000000' + // priority 7 is renumbered
+        '63', // discarded layer slack
+      'hex',
+    );
     const parameter = Buffer.concat([
       Buffer.from([0x50]),
       header,
@@ -175,31 +153,12 @@ describe('Govee public effects and LAN frames', () => {
     expect(value).toEqual(
       Buffer.concat([
         header,
-        Buffer.from([
-          21,
-          0,
-          3,
-          8,
-          0,
-          1,
-          0, // recomputed body length, inner length, group count
-          1,
-          0,
-          10,
-          20,
-          30,
-          2,
-          1,
-          2,
-          3,
-          1,
-          100,
-          0,
-          0,
-          0,
-          0,
-          0,
-        ]),
+        Buffer.from(
+          '15000308000100' + // recomputed body length, inner length, group count
+            '01000a141e02' +
+            '01020301640000000000',
+          'hex',
+        ),
       ]),
     );
   });

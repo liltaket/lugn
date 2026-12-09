@@ -1,0 +1,292 @@
+/* Väckning (wake-page.js): the next wake and the week on the left, what a
+   morning does on the right. Every rule is scoped under .wake-page. */
+
+.wake-page {
+  --ground: #16181f;
+  --ink: #eef1e8;
+  --ink-2: rgba(238, 241, 232, 0.64);
+  --glass: rgba(238, 241, 232, 0.055);
+  --glass-2: rgba(238, 241, 232, 0.09);
+  --glass-3: rgba(238, 241, 232, 0.14);
+  --hair: rgba(238, 241, 232, 0.08);
+  --accent: #f0b46e;
+
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  background:
+    radial-gradient(
+      80% 90% at 0% 100%,
+      rgba(240, 180, 110, 0.09),
+      transparent 70%
+    ),
+    var(--ground);
+}
+.wake-page,
+.wake-page * {
+  box-sizing: border-box;
+}
+
+.wp-title {
+  position: absolute;
+  left: 22px;
+  top: 26px;
+  margin: 0;
+  font-size: 34px;
+  line-height: 42px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.wp-state {
+  position: absolute;
+  right: 24px;
+  top: 36px;
+  font-size: 17px;
+  color: var(--ink-2);
+}
+
+.wp-column {
+  position: absolute;
+  /* Ends above the navbar's scenes, like Inställningar. */
+  top: 88px;
+  height: 408px;
+  display: grid;
+  gap: 10px;
+}
+.wp-left {
+  left: 20px;
+  width: calc(var(--W) * 0.54 - 25px);
+  grid-template-rows: 176px minmax(0, 1fr);
+}
+.wp-right {
+  right: 20px;
+  width: calc(var(--W) * 0.46 - 25px);
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.wake-page .wp-card {
+  min-width: 0;
+  min-height: 0;
+  border-radius: 22px;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.wake-page button {
+  min-height: 0;
+  border: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.wake-page button:disabled {
+  opacity: 0.35;
+}
+
+.wp-next {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 16px 20px;
+}
+.wp-day {
+  grid-column: 1;
+  font-size: 17px;
+  line-height: 22px;
+  color: var(--ink-2);
+}
+.wp-when {
+  grid-column: 1;
+  font-size: 64px;
+  line-height: 70px;
+  font-weight: 300;
+  letter-spacing: -0.04em;
+}
+.wp-detail {
+  grid-column: 1;
+  font-size: 16px;
+  line-height: 22px;
+  color: var(--ink-2);
+}
+.wp-next .wp-pill {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: start;
+}
+.wp-skips {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-self: end;
+  font-size: 15px;
+  color: var(--accent);
+}
+.wp-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wake-page .wp-link {
+  padding: 6px 10px;
+  border-radius: 14px;
+  background: var(--glass-2);
+  font-size: 15px;
+}
+.wp-last {
+  grid-column: 2;
+  grid-row: 3 / span 2;
+  align-self: end;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.wake-page .wp-pill {
+  height: 52px;
+  padding: 0 22px;
+  border-radius: 26px;
+  background: var(--glass-2);
+  font-size: 17px;
+  font-weight: 600;
+}
+.wake-page .wp-pill:active:not(:disabled),
+.wake-page .wp-step:active:not(:disabled),
+.wake-page .wp-daypill:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.wp-week {
+  display: grid;
+  grid-template-rows: 52px 76px minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 14px 10px;
+}
+.wake-page .wp-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  background: none;
+  text-align: left;
+}
+.wp-label {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.wp-switch {
+  flex: none;
+  position: relative;
+  width: 64px;
+  height: 36px;
+  border-radius: 18px;
+  background: var(--glass-3);
+  transition: background 0.25s;
+}
+.wp-switch::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: transform 0.25s cubic-bezier(0.3, 1.35, 0.45, 1);
+}
+.wp-switch-row[aria-checked='true'] .wp-switch {
+  background: var(--accent);
+}
+.wp-switch-row[aria-checked='true'] .wp-switch::after {
+  transform: translateX(28px);
+}
+
+.wp-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.wake-page .wp-daypill {
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  border-radius: 18px;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  transition: transform 0.15s;
+}
+.wp-dayname {
+  font-size: 15px;
+  font-weight: 600;
+}
+.wp-daytime {
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.wp-daypill[data-on='true'] {
+  background: rgba(240, 180, 110, 0.16);
+}
+.wp-daypill[data-on='true'] .wp-daytime {
+  color: var(--ink);
+}
+.wp-daypill[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.wp-dayedit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 60px 96px 60px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.wake-page .wp-step {
+  width: 60px;
+  height: 52px;
+  padding: 0;
+  border-radius: 26px;
+  background: var(--glass-2);
+  font-size: 28px;
+  font-weight: 300;
+  transition: transform 0.15s;
+}
+.wp-value {
+  text-align: center;
+  white-space: nowrap;
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.wp-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 60px minmax(116px, auto) 60px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 18px;
+}
+.wp-choice[data-muted='true'] {
+  opacity: 0.5;
+}
+
+.wp-empty {
+  position: absolute;
+  left: 22px;
+  top: 96px;
+  margin: 0;
+  font-size: 20px;
+  color: var(--ink-2);
+}
+
+.wake-page [aria-busy='true'] {
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wake-page * {
+    transition: none !important;
+  }
+}

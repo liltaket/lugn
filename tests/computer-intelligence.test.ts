@@ -106,7 +106,7 @@ function setup(
     manualPause: false,
     manualSourceHold: false,
   };
-  let scenes = ['scene.music', 'scene.film', 'scene.focus'];
+  let sceneIds = ['scene.music', 'scene.film', 'scene.focus'];
   const changed = vi.fn();
   const service = new ComputerIntelligence({
     clock,
@@ -118,7 +118,7 @@ function setup(
     computerAudio: { [target]: route },
     getState: () => state,
     getTrust: () => trust,
-    availableSceneIds: () => scenes,
+    availableSceneIds: () => sceneIds,
     capabilities: { invoke } as IntelligenceCapabilities,
     onChange: changed,
     ...(options.maxAge ? { maxObservationAgeMs: options.maxAge } : {}),
@@ -270,6 +270,24 @@ function setup(
   function optical() {
     return service.snapshot().suggestions.find((s) => s.kind === 'optical');
   }
+  /** Accepting the suggestion is refused as no longer available. */
+  async function refused(id: string) {
+    await expect(
+      service.respondSuggestion(id, 'accept', user),
+    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+  }
+  /** Why the Optical suggestion is or is not offered. */
+  function opticalReason() {
+    return service.snapshot().optical[0]?.reason;
+  }
+  /** Scene suggestions on offer now. */
+  function scenes() {
+    return service.snapshot().suggestions.filter((s) => s.kind === 'scene');
+  }
+  /** The suggestion of one scene, if offered now. */
+  function scene(sceneId: string) {
+    return scenes().find((s) => s.sceneId === sceneId);
+  }
   return {
     clock,
     state,
@@ -283,10 +301,14 @@ function setup(
     startVideo,
     advanceVideo,
     optical,
+    scenes,
+    scene,
+    refused,
+    opticalReason,
     changed,
     save,
     setScenes: (ids: string[]) => {
-      scenes = ids;
+      sceneIds = ids;
     },
   };
 }
@@ -299,7 +321,7 @@ describe('computer intelligence safety and evidence', () => {
     expect(s.service.snapshot().settings).toEqual(
       defaultIntelligenceSettings(),
     );
-    expect(s.service.snapshot().optical[0]?.reason).toBe('disabled');
+    expect(s.opticalReason()).toBe('disabled');
     expect(s.service.snapshot().suggestions).toEqual([]);
     expect(s.clock.pendingTimers()).toBe(0);
     expect(s.invoke).not.toHaveBeenCalled();
@@ -334,9 +356,7 @@ describe('computer intelligence safety and evidence', () => {
       user,
     );
     expect(s.receiver.observed.source).toBe('Spotify'); // Acceptance is not feedback.
-    await expect(
-      s.service.respondSuggestion(id, 'accept', user),
-    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+    await s.refused(id);
   });
   it.each(['playing', 'unknown', 'off'] as const)(
     'never interrupts %s receiver or claims permission',
@@ -346,7 +366,7 @@ describe('computer intelligence safety and evidence', () => {
       s.start();
       s.clock.advanceBy(15_000);
       expect(s.optical()).toBeUndefined();
-      expect(s.service.snapshot().optical[0]?.reason).toBe('receiver_busy');
+      expect(s.opticalReason()).toBe('receiver_busy');
       expect(s.invoke).not.toHaveBeenCalled();
     },
   );
@@ -362,7 +382,7 @@ describe('computer intelligence safety and evidence', () => {
     s.trust.manualPause = false;
     s.service.observe();
     expect(s.optical()).toBeUndefined();
-    expect(s.service.snapshot().optical[0]?.reason).toBe('context_suppressed');
+    expect(s.opticalReason()).toBe('context_suppressed');
   });
   it.each(['away', 'unknown'] as const)('blocks %s home status', (home) => {
     const s = setup();
@@ -400,9 +420,7 @@ describe('computer intelligence safety and evidence', () => {
         'manualPause',
         'manualSourceHold',
       ].includes(gate);
-      await expect(
-        s.service.respondSuggestion(id, 'accept', user),
-      ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+      await s.refused(id);
       expect(s.invoke).not.toHaveBeenCalled();
     })();
   });
@@ -415,9 +433,7 @@ describe('computer intelligence safety and evidence', () => {
       if (gate === 'spotify') s.receiver.observed.playback = 'playing';
       if (gate === 'age') s.receiver.observedAt = 0;
       if (gate === 'pending') s.receiver.requested.preset = 'spotify_dj';
-      await expect(
-        s.service.respondSuggestion(id, 'accept', user),
-      ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+      await s.refused(id);
       expect(s.invoke).not.toHaveBeenCalled();
     }
   });
@@ -435,7 +451,7 @@ describe('computer intelligence safety and evidence', () => {
     });
     s.service.observe();
     expect(s.optical()).toBeUndefined();
-    expect(s.service.snapshot().optical[0]?.reason).toBe('manual_hold');
+    expect(s.opticalReason()).toBe('manual_hold');
   });
   it('suppresses a manual source change for the whole context, without feedback loops or switch back', async () => {
     const s = setup();
@@ -496,7 +512,7 @@ describe('computer intelligence safety and evidence', () => {
     s.sample(true, { sessionId: 'session-2' });
     s.clock.advanceBy(1000);
     s.sample(true, { sessionId: 'session-1' });
-    expect(s.service.snapshot().optical[0]?.reason).toBe('out_of_order');
+    expect(s.opticalReason()).toBe('out_of_order');
     s.state.computer.devices['desktop'] = original;
     s.service.observe();
     expect(s.optical()).toBeUndefined();
@@ -506,7 +522,7 @@ describe('computer intelligence safety and evidence', () => {
     d.state.computer.devices['desktop']!.observed.media![0]!.title =
       'Mutated duplicate';
     d.service.observe();
-    expect(d.service.snapshot().optical[0]?.reason).toBe('out_of_order');
+    expect(d.opticalReason()).toBe('out_of_order');
   });
   it('does not renew freshness from repeated reads or duplicate delivery', () => {
     const s = setup({ maxAge: 15_000 });
@@ -515,7 +531,7 @@ describe('computer intelligence safety and evidence', () => {
     expect(s.optical()).toBeDefined();
     s.clock.advanceBy(5000);
     expect(s.optical()).toBeUndefined();
-    expect(s.service.snapshot().optical[0]?.reason).toBe('computer_stale');
+    expect(s.opticalReason()).toBe('computer_stale');
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('ignores startup/restart already-playing baselines and unknown discovery', () => {
@@ -599,13 +615,8 @@ describe('computer intelligence safety and evidence', () => {
       s.sample(true, { observed: replacement });
       s.clock.advanceBy(1000);
       expect(s.optical()).toBeUndefined();
-      expect(s.service.snapshot().optical[0]?.reason).toBe(
-        'awaiting_start_transition',
-      );
-      if (oldId)
-        await expect(
-          s.service.respondSuggestion(oldId, 'accept', user),
-        ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+      expect(s.opticalReason()).toBe('awaiting_start_transition');
+      if (oldId) await s.refused(oldId);
       expect(s.invoke).not.toHaveBeenCalled();
     },
   );
@@ -642,7 +653,7 @@ describe('computer intelligence safety and evidence', () => {
     s.sample(true);
     s.clock.advanceBy(10_000);
     expect(s.optical()).toBeUndefined();
-    expect(s.service.snapshot().optical[0]?.reason).toBe('cooldown');
+    expect(s.opticalReason()).toBe('cooldown');
     s.clock.advanceBy(15_000);
     expect(s.optical()).toBeDefined();
   });
@@ -668,10 +679,8 @@ describe('computer intelligence safety and evidence', () => {
     const id = s.optical()!.id;
     s.clock.advanceBy(5000);
     expect(s.optical()).toBeUndefined();
-    expect(s.service.snapshot().optical[0]?.reason).toBe('context_suppressed');
-    await expect(
-      s.service.respondSuggestion(id, 'accept', user),
-    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+    expect(s.opticalReason()).toBe('context_suppressed');
+    await s.refused(id);
     s.clock.advanceBy(30_000);
     s.sample(true);
     expect(s.optical()).toBeUndefined();
@@ -707,9 +716,7 @@ describe('scene suggestions, settings and subscriptions', () => {
     const s = setup();
     s.start();
     s.clock.advanceBy(5000);
-    const suggestion = s.service
-      .snapshot()
-      .suggestions.find((s) => s.kind === 'scene')!;
+    const suggestion = s.scenes()[0]!;
     expect(suggestion.sceneId).toBe('scene.music');
     expect(s.invoke).not.toHaveBeenCalled();
     await s.service.respondSuggestion(suggestion.id, 'accept', user);
@@ -723,30 +730,17 @@ describe('scene suggestions, settings and subscriptions', () => {
     const s = setup();
     s.startVideo();
     s.clock.advanceBy(5000);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('offers a video scene only at five minutes of fresh playing audio and waits for acceptance', async () => {
     const s = setup();
     s.startVideo();
     s.advanceVideo(5 * 60_000 - 1);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1);
     s.videoSample(true);
-    const suggestion = s.service
-      .snapshot()
-      .suggestions.find(
-        (candidate) =>
-          candidate.kind === 'scene' && candidate.sceneId === 'scene.film',
-      );
+    const suggestion = s.scene('scene.film');
     expect(suggestion).toBeDefined();
     expect(s.invoke).not.toHaveBeenCalled();
     await s.service.respondSuggestion(suggestion!.id, 'accept', user);
@@ -768,11 +762,7 @@ describe('scene suggestions, settings and subscriptions', () => {
       const s = setup();
       s.startVideo(options);
       s.advanceVideo(5 * 60_000, options);
-      expect(
-        s.service
-          .snapshot()
-          .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-      ).toEqual([]);
+      expect(s.scenes()).toEqual([]);
       expect(s.invoke).not.toHaveBeenCalled();
     },
   );
@@ -780,74 +770,31 @@ describe('scene suggestions, settings and subscriptions', () => {
     const s = setup();
     s.startVideo({ spotifyPipewire: true });
     s.advanceVideo(5 * 60_000, { spotifyPipewire: true });
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1000);
     s.videoSample(true);
     s.advanceVideo(5 * 60_000 - 1);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1);
     s.videoSample(true);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('allows a revoked pending film prompt to return only after five fresh minutes', () => {
     const s = setup({ ttl: 300_000 });
     s.startVideo();
     s.advanceVideo(5 * 60_000);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
     s.clock.advanceBy(1000);
     s.videoSample(true, { spotifyPipewire: true });
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toEqual([]);
+    expect(s.scene('scene.film')).toBeUndefined();
     s.clock.advanceBy(1000);
     s.videoSample(true);
     s.advanceVideo(5 * 60_000 - 1);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toEqual([]);
+    expect(s.scene('scene.film')).toBeUndefined();
     s.clock.advanceBy(1);
     s.videoSample(true);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('resets on a pause and requires a new uninterrupted five-minute audio window', () => {
@@ -859,21 +806,10 @@ describe('scene suggestions, settings and subscriptions', () => {
     s.clock.advanceBy(11_000);
     s.videoSample(true);
     s.advanceVideo(5 * 60_000 - 1);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1);
     s.videoSample(true);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
   });
   it('resets the audio window on an MPRIS player change', () => {
     const s = setup();
@@ -888,24 +824,13 @@ describe('scene suggestions, settings and subscriptions', () => {
       application: 'org.other.Player',
       player: 'org.mpris.MediaPlayer2.other',
     });
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1);
     s.videoSample(true, {
       application: 'org.other.Player',
       player: 'org.mpris.MediaPlayer2.other',
     });
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
   });
   it.each(['retained', 'restart'] as const)(
     'does not carry video stability through a %s observation boundary',
@@ -922,15 +847,7 @@ describe('scene suggestions, settings and subscriptions', () => {
         true,
         boundary === 'restart' ? { sessionId: 'session-2' } : {},
       );
-      expect(
-        s.service
-          .snapshot()
-          .suggestions.filter(
-            (suggestion) =>
-              suggestion.kind === 'scene' &&
-              suggestion.sceneId === 'scene.film',
-          ),
-      ).toEqual([]);
+      expect(s.scene('scene.film')).toBeUndefined();
       expect(s.invoke).not.toHaveBeenCalled();
     },
   );
@@ -939,12 +856,7 @@ describe('scene suggestions, settings and subscriptions', () => {
       const s = setup({ ttl: 300_000 });
       s.startVideo();
       s.advanceVideo(5 * 60_000);
-      const id = s.service
-        .snapshot()
-        .suggestions.find(
-          (candidate) =>
-            candidate.kind === 'scene' && candidate.sceneId === 'scene.film',
-        )?.id;
+      const id = s.scene('scene.film')?.id;
       expect(id).toBeDefined();
       if (reason === 'pause') {
         s.clock.advanceBy(1000);
@@ -960,18 +872,8 @@ describe('scene suggestions, settings and subscriptions', () => {
             player: 'org.mpris.MediaPlayer2.other',
           });
       }
-      expect(
-        s.service
-          .snapshot()
-          .suggestions.filter(
-            (suggestion) =>
-              suggestion.kind === 'scene' &&
-              suggestion.sceneId === 'scene.film',
-          ),
-      ).toEqual([]);
-      await expect(
-        s.service.respondSuggestion(id!, 'accept', user),
-      ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+      expect(s.scene('scene.film')).toBeUndefined();
+      await s.refused(id!);
       expect(s.invoke).not.toHaveBeenCalled();
     }
   });
@@ -980,11 +882,7 @@ describe('scene suggestions, settings and subscriptions', () => {
       const s = setup();
       s.startVideo({ ...options, noMedia: true });
       s.advanceVideo(5 * 60_000, { ...options, noMedia: true });
-      expect(
-        s.service
-          .snapshot()
-          .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-      ).toEqual([]);
+      expect(s.scenes()).toEqual([]);
     }
     const silent = setup();
     silent.startVideo({ noMedia: true });
@@ -994,24 +892,13 @@ describe('scene suggestions, settings and subscriptions', () => {
       silent.clock.advanceBy(30_000);
       silent.videoSample(false, { noMedia: true });
     }
-    expect(
-      silent.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(silent.scenes()).toEqual([]);
   });
   it('allows audio evidence without MPRIS only when audio is actively playing', () => {
     const s = setup();
     s.startVideo({ noMedia: true });
     s.advanceVideo(5 * 60_000, { noMedia: true });
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.film')).toBeDefined();
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('requires corroborated MPRIS video evidence when a media observation exists', () => {
@@ -1019,32 +906,16 @@ describe('scene suggestions, settings and subscriptions', () => {
     const options = { contentType: 'audio/mpeg' };
     s.startVideo(options);
     s.advanceVideo(5 * 60_000, options);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter((suggestion) => suggestion.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
   });
   it('keeps dismissal priority and never dispatches a scene until accepted', async () => {
     const s = setup({ ttl: 300_000 });
     s.startVideo();
     s.advanceVideo(5 * 60_000);
-    const scene = s.service
-      .snapshot()
-      .suggestions.find(
-        (candidate) =>
-          candidate.kind === 'scene' && candidate.sceneId === 'scene.film',
-      )!;
+    const scene = s.scene('scene.film')!;
     await s.service.respondSuggestion(scene.id, 'dismiss');
     s.advanceVideo(5 * 60_000);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter(
-          (suggestion) =>
-            suggestion.kind === 'scene' && suggestion.sceneId === 'scene.film',
-        ),
-    ).toEqual([]);
+    expect(s.scene('scene.film')).toBeUndefined();
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('uses the five-minute guard if scene.movie_light is mapped to another activity', async () => {
@@ -1060,66 +931,40 @@ describe('scene suggestions, settings and subscriptions', () => {
     await s.service.updateSettings(document.settings, document.generation);
     s.start();
     s.clock.advanceBy(5000);
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.filter(
-          (suggestion) =>
-            suggestion.kind === 'scene' &&
-            suggestion.sceneId === 'scene.movie_light',
-        ),
-    ).toEqual([]);
+    expect(s.scene('scene.movie_light')).toBeUndefined();
     for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 30_000) {
       s.clock.advanceBy(30_000);
       s.sample(true);
     }
-    expect(
-      s.service
-        .snapshot()
-        .suggestions.some(
-          (suggestion) =>
-            suggestion.kind === 'scene' &&
-            suggestion.sceneId === 'scene.movie_light',
-        ),
-    ).toBe(true);
+    expect(s.scene('scene.movie_light')).toBeDefined();
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('revalidates availability and scene mappings before accept', async () => {
     const s = setup();
     s.start();
     s.clock.advanceBy(5000);
-    const id = s.service
-      .snapshot()
-      .suggestions.find((s) => s.kind === 'scene')!.id;
+    const id = s.scenes()[0]!.id;
     s.setScenes([]);
-    await expect(
-      s.service.respondSuggestion(id, 'accept', user),
-    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+    await s.refused(id);
     expect(s.invoke).not.toHaveBeenCalled();
   });
   it('dismisses a scene for the current activity context, with expiry and rate limiting', async () => {
     const s = setup({ ttl: 5000 });
     s.start();
     s.clock.advanceBy(5000);
-    const scene = s.service
-      .snapshot()
-      .suggestions.find((s) => s.kind === 'scene')!;
+    const scene = s.scenes()[0]!;
     await s.service.respondSuggestion(scene.id, 'dismiss');
     for (let i = 0; i < 10; i++) {
       s.clock.advanceBy(5000);
       s.sample(true);
     }
-    expect(
-      s.service.snapshot().suggestions.filter((s) => s.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
     s.clock.advanceBy(1000);
     s.sample(false);
     s.clock.advanceBy(1000);
     s.sample(true);
     s.clock.advanceBy(5000);
-    expect(
-      s.service.snapshot().suggestions.filter((s) => s.kind === 'scene'),
-    ).toHaveLength(1);
+    expect(s.scenes()).toHaveLength(1);
   });
   it('rejects unmapped routes and unavailable scenes without writing settings', async () => {
     const s = setup();
@@ -1177,9 +1022,7 @@ describe('scene suggestions, settings and subscriptions', () => {
     s.clock.advanceBy(1000);
     s.sample(true);
     s.clock.advanceBy(5000);
-    expect(
-      s.service.snapshot().suggestions.filter((s) => s.kind === 'scene'),
-    ).toEqual([]);
+    expect(s.scenes()).toEqual([]);
   });
   it('does not infer a start from enabling settings while media is playing', async () => {
     const s = setup({ defaults: true });
@@ -1209,9 +1052,7 @@ describe('scene suggestions, settings and subscriptions', () => {
     await expect(
       s.service.respondSuggestion(id, 'accept', user),
     ).rejects.toThrow('mock adapter failure');
-    await expect(
-      s.service.respondSuggestion(id, 'accept', user),
-    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+    await s.refused(id);
     expect(s.invoke).toHaveBeenCalledTimes(1);
   });
   it('subscribes to state changes with isolated snapshots and supports unsubscribe/dispose', () => {
@@ -1316,7 +1157,7 @@ describe('settings generation publication boundaries', () => {
     store.writes[0]!.publish(); // Atomic rename makes the new document visible; save is unresolved.
     s.service.observe();
     expect(s.service.snapshot().suggestions).toEqual([]);
-    expect(s.service.snapshot().optical[0]?.reason).toBe('restart_baseline');
+    expect(s.opticalReason()).toBe('restart_baseline');
     s.clock.advanceBy(1000);
     s.sample(true);
     s.clock.advanceBy(10000);
@@ -1341,9 +1182,7 @@ describe('settings generation publication boundaries', () => {
     expect(snapshot.generation).toBe(store.repository.snapshot().generation);
     expect(snapshot.suggestions).toEqual([]);
     expect(snapshot.optical).toEqual([]);
-    await expect(
-      s.service.respondSuggestion(before.suggestions[0]!.id, 'accept', user),
-    ).rejects.toMatchObject({ code: 'suggestion_unavailable' });
+    await s.refused(before.suggestions[0]!.id);
     store.writes[0]!.finish();
     await pending;
     expect(s.invoke).not.toHaveBeenCalled();

@@ -9,7 +9,6 @@ use rayon::prelude::*;
 
 mod calibrate;
 mod link;
-mod vector;
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +18,7 @@ pub use calibrate::{
 };
 pub use link::MAX_LINK_FACES;
 
-use vector::{add_scaled, dot, normalized};
+use crate::vector::{add_scaled, dot, normalized};
 
 /// `<pictureId>.<index>`.
 pub type FaceId = String;

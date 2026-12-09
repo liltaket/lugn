@@ -1,13 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
-import {
-  LugnDisplayServer,
-  type LugnDisplayHub,
-} from '../src/runtime/display-server.js';
+import { LugnDisplayServer } from '../src/runtime/display-server.js';
+import { cleanups, startDisplayServer } from './support/hub-server.js';
+import { freePort } from './support/net.js';
 
 const deskToken = 'd'.repeat(32);
 const bedToken = 'b'.repeat(32);
@@ -15,39 +13,12 @@ const pointerToken = 'pointer-secret-0123456789';
 const defaultCsp =
   "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors https://www.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-async function freePort(): Promise<number> {
-  const finder = createServer();
-  await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
-  const address = finder.address();
-  if (!address || typeof address === 'string') throw new Error('No test port');
-  await new Promise<void>((resolve) => finder.close(() => resolve()));
-  return address.port;
-}
-
-function serverOptions(port: number, hubs: LugnDisplayHub[]) {
-  const engine = new LugnEngine(
-    new FakeClock(Date.parse('2026-10-04T12:00:00+02:00')),
-  );
-  cleanups.push(async () => engine.dispose());
-  return {
-    host: '127.0.0.1',
-    port,
-    hubs,
-    capabilities: new CapabilityRegistry(engine),
-    scenes: [...engine.scenes.values()],
-    stateProvider: () => engine.state,
-  };
-}
+const engine = () =>
+  new LugnEngine(new FakeClock(Date.parse('2026-10-04T12:00:00+02:00')));
 
 async function setup() {
-  const port = await freePort();
-  const server = new LugnDisplayServer(
-    serverOptions(port, [
+  const { origin } = await startDisplayServer(engine(), {
+    hubs: [
       {
         id: 'desk',
         role: 'desk',
@@ -59,11 +30,8 @@ async function setup() {
         },
       },
       { id: 'bed', role: 'bed', token: bedToken, castHost: '127.0.0.1' },
-    ]),
-  );
-  await server.start();
-  cleanups.push(() => server.stop());
-  const origin = `http://127.0.0.1:${port}`;
+    ],
+  });
   return {
     origin,
     desk: `${origin}/k/${deskToken}`,
@@ -103,7 +71,7 @@ describe('display pointer bridge', () => {
       expect(response.headers.get('content-type')).toBe(
         'text/javascript; charset=utf-8',
       );
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('no-cache');
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await response.text()).toBe(
         readFileSync(
@@ -135,7 +103,7 @@ describe('display pointer bridge', () => {
       const response = await fetch(`${bed}/${file}`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe(type);
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('no-cache');
       expect(await response.text()).toBe(
         readFileSync(new URL(`../src/ui/${file}`, import.meta.url), 'utf8'),
       );
@@ -216,12 +184,30 @@ describe('display pointer bridge', () => {
     expect(
       (await post({ ...report, data: { a: 'x'.repeat(100) } })).status,
     ).toBe(202);
+    // The dial overlay's timing, as dial-overlay.js sends it.
+    const dial = {
+      run: 'dial',
+      phase: 'dial',
+      data: {
+        role: 'bed',
+        views: 42,
+        paintP50: 18.4,
+        paintP95: 31.2,
+        paintMax: 40.1,
+        coalesced: 3,
+        stale: 0,
+      },
+    };
+    expect((await post(dial)).status).toBe(202);
+    expect(log).toHaveBeenLastCalledWith(
+      `[lugn] hub probe hub=bed ${JSON.stringify(dial)}`,
+    );
     expect(
       (await post(report, `${origin}/k/${'x'.repeat(32)}/display-api/probe`))
         .status,
     ).toBe(404);
-    // Only the one valid report in between was logged.
-    expect(log).toHaveBeenCalledTimes(1);
+    // Only the valid reports in between were logged.
+    expect(log).toHaveBeenCalledTimes(2);
     // A Hub that floods it is cut off.
     let limited = 0;
     for (let index = 0; index < 60; index += 1)
@@ -255,36 +241,38 @@ describe('display pointer bridge', () => {
 
   it('rejects a malformed bridge URL or token at startup', async () => {
     const port = await freePort();
-    const hub = (pointerBridge: { url: string; token: string }) => [
-      {
-        id: 'desk',
-        role: 'desk' as const,
-        token: deskToken,
-        castHost: '127.0.0.1',
-        pointerBridge,
-      },
-    ];
+    const server = (pointerBridge: { url: string; token: string }) => {
+      const lugn = engine();
+      cleanups.push(() => lugn.dispose());
+      return new LugnDisplayServer({
+        host: '127.0.0.1',
+        port,
+        hubs: [
+          {
+            id: 'desk',
+            role: 'desk',
+            token: deskToken,
+            castHost: '127.0.0.1',
+            pointerBridge,
+          },
+        ],
+        capabilities: new CapabilityRegistry(lugn),
+        scenes: [...lugn.scenes.values()],
+        stateProvider: () => lugn.state,
+      });
+    };
     for (const url of [
       'http://192.168.10.20:8791/hub-pointer',
       'ws://192.168.10.20:8791/hub-pointer?token=x',
       'ws://192.168.10.20:8791/hub-pointer#x',
       'ws://user@192.168.10.20:8791/hub-pointer',
     ])
-      expect(
-        () =>
-          new LugnDisplayServer(
-            serverOptions(port, hub({ url, token: pointerToken })),
-          ),
-      ).toThrow('pointer bridge URL');
+      expect(() => server({ url, token: pointerToken })).toThrow(
+        'pointer bridge URL',
+      );
     for (const token of ['short', 'has a space in the middle'])
-      expect(
-        () =>
-          new LugnDisplayServer(
-            serverOptions(
-              port,
-              hub({ url: 'ws://192.168.10.20:8791/hub-pointer', token }),
-            ),
-          ),
+      expect(() =>
+        server({ url: 'ws://192.168.10.20:8791/hub-pointer', token }),
       ).toThrow('pointer bridge token');
   });
 });

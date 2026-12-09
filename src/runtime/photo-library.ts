@@ -29,7 +29,11 @@ import type {
   ReviewPhoto,
   ReviewView,
 } from './photo-intel/people.js';
-import type { PhotoExtras, Trip } from './photo-intel/grouping.js';
+import {
+  localDate,
+  type PhotoExtras,
+  type Trip,
+} from './photo-intel/grouping.js';
 
 /** What the Hub gets per photo; no Apple URL or record name ever leaves here. */
 export type PhotoSummary = {
@@ -153,9 +157,10 @@ export type PhotoBrainApi = {
 
 export type PhotoLibraryOptions = {
   cacheDir: string;
-  list: () => Promise<AlbumListing>;
-  /** Download one signed image URL; rejects on any failure. */
-  download: (url: string) => Promise<Uint8Array>;
+  /** Reads the album; `signal` aborts when the library is disposed. */
+  list: (signal: AbortSignal) => Promise<AlbumListing>;
+  /** Download one signed image URL; rejects on any failure or on `signal`. */
+  download: (url: string, signal: AbortSignal) => Promise<Uint8Array>;
   process: PhotoProcessor;
   place: PlaceLookup;
   country?: CountryLookup;
@@ -238,13 +243,9 @@ const comparable = (fresh: Metadata) => ({
 const round2 = (value: number | null): number | null =>
   value === null ? null : Math.round(value * 100) / 100;
 
-function localDate(photo: AlbumPhoto): string | null {
-  if (photo.takenAt === null) return null;
-  const shifted = new Date(photo.takenAt + photo.utcOffsetSeconds * 1000);
-  return Number.isNaN(shifted.getTime())
-    ? null
-    : shifted.toISOString().slice(0, 10);
-}
+/** Newest first (a picture without a capture time counts as 1970). */
+const newestFirst = (photos: AlbumPhoto[]): AlbumPhoto[] =>
+  [...photos].sort((a, b) => (b.takenAt ?? 0) - (a.takenAt ?? 0));
 
 /**
  * A bounded local copy of the album. The listing is read on a schedule and
@@ -258,6 +259,8 @@ export class PhotoLibrary {
   private timer: unknown;
   private running = false;
   private disposed = false;
+  /** Aborts every request to Apple when Lugn stops, so no socket outlives it. */
+  private readonly stopping = new AbortController();
   private unsubscribeInsight: (() => void) | undefined;
   private lastRefreshAt: number | null = null;
   private lastError: string | null = null;
@@ -303,7 +306,7 @@ export class PhotoLibrary {
       await insight.start();
       this.unsubscribeInsight = insight.subscribe(() => {
         this.updateRevision();
-        for (const listener of this.listeners) listener();
+        this.notify();
       });
       insight.sync(this.insightPhotos());
       this.updateRevision();
@@ -376,14 +379,11 @@ export class PhotoLibrary {
       listing = this.listing ?? listing;
     }
     if (!listing) throw new Error('album not listed');
-    const photos = [...listing.value.photos].sort(
-      (a, b) => (b.takenAt ?? 0) - (a.takenAt ?? 0),
-    );
     return {
       schema: 1,
       title: listing.value.title,
       listedAt: listing.at,
-      photos: photos.map((photo) => ({
+      photos: newestFirst(listing.value.photos).map((photo) => ({
         id: photoId(`${photo.id}:${photo.version}`),
         version: photo.version,
         takenAt: photo.takenAt,
@@ -412,7 +412,7 @@ export class PhotoLibrary {
   private listAlbum(): Promise<AlbumListing> {
     if (this.listingInFlight) return this.listingInFlight;
     const pending = this.options
-      .list()
+      .list(this.stopping.signal)
       .then((value) => {
         // Apple has answered with an empty list for a live album before: the
         // brain keeps the last real listing until a few in a row say so.
@@ -439,6 +439,7 @@ export class PhotoLibrary {
   /** Stops; resolves once what was decided about people is written. */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopping.abort();
     if (this.timer !== undefined)
       (this.options.clearTimer ?? clearTimeout)(
         this.timer as Parameters<typeof clearTimeout>[0],
@@ -467,7 +468,7 @@ export class PhotoLibrary {
     if (!insight)
       return {
         revision: this.revision,
-        photos: this.entries.map((entry) => pick(entry)),
+        photos: this.entries.map(pick),
       };
     // The extras are computed for the entries as they were last synced.
     const extras = insight.decorate();
@@ -523,6 +524,8 @@ export class PhotoLibrary {
       await this.refreshOnce();
       this.lastError = null;
     } catch (error) {
+      // A request aborted by stopping is not a failure worth a warning.
+      if (this.disposed) return;
       this.lastError = error instanceof Error ? error.message : String(error);
       this.options.warn?.(`photo frame refresh failed: ${this.lastError}`);
     } finally {
@@ -543,10 +546,8 @@ export class PhotoLibrary {
     } else {
       this.emptyListings = 0;
     }
-    // Newest first; the cap drops the oldest.
-    const wanted = [...listing.photos]
-      .sort((a, b) => (b.takenAt ?? 0) - (a.takenAt ?? 0))
-      .slice(0, max);
+    // The cap drops the oldest.
+    const wanted = newestFirst(listing.photos).slice(0, max);
     if (listing.truncated)
       this.options.warn?.(
         'photo frame: the album is longer than what is read; the newest pictures may be missing',
@@ -599,7 +600,7 @@ export class PhotoLibrary {
       try {
         const started = this.clock.monotonicNow();
         const processed = await this.options.process(
-          await this.options.download(photo.url),
+          await this.options.download(photo.url, this.stopping.signal),
         );
         this.options.log?.(
           `photo frame: one picture took ${Math.round(this.clock.monotonicNow() - started)} ms`,
@@ -618,6 +619,7 @@ export class PhotoLibrary {
         sinceCheckpoint += 1;
         await this.rest();
       } catch (error) {
+        if (this.disposed) return;
         // One bad picture does not stop the others; it is tried again next time.
         this.options.warn?.(
           `photo frame skipped one picture: ${error instanceof Error ? error.message : String(error)}`,
@@ -628,12 +630,7 @@ export class PhotoLibrary {
     const removed = this.entries.filter((entry) => !kept.has(entry.source));
     if (removed.length > 0) changed = true;
     if (!changed && next.length === this.entries.length) return;
-    await this.writeIndex(next);
-    this.entries = next;
-    this.options.insight?.sync(this.insightPhotos());
-    this.updateRevision();
-    await this.sweep();
-    for (const listener of this.listeners) listener();
+    await this.commit(next, true);
   }
 
   /**
@@ -657,17 +654,30 @@ export class PhotoLibrary {
     }
     for (const entry of this.entries)
       if (!placed.has(entry.source)) list.push(entry);
-    await this.writeIndex(list);
-    this.entries = list;
+    await this.commit(list, false);
+  }
+
+  /** Writes the index, then shows it (and drops files no entry uses on `sweep`). */
+  private async commit(entries: IndexEntry[], sweep: boolean): Promise<void> {
+    const file: IndexFile = { version: 1, photos: entries };
+    const target = join(this.options.cacheDir, 'index.json');
+    await writeFile(`${target}.tmp`, JSON.stringify(file));
+    await rename(`${target}.tmp`, target);
+    this.entries = entries;
     this.options.insight?.sync(this.insightPhotos());
     this.updateRevision();
+    if (sweep) await this.sweep();
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener();
   }
 
   private metadata(photo: AlbumPhoto): Metadata {
     const located = photo.latitude !== null && photo.longitude !== null;
     return {
-      date: localDate(photo),
+      date: localDate(photo.takenAt, photo.utcOffsetSeconds),
       place: located
         ? this.options.place(photo.latitude!, photo.longitude!)
         : null,
@@ -701,13 +711,6 @@ export class PhotoLibrary {
       await writeFile(temporary, bytes);
       await rename(temporary, join(cacheDir, `${id}.${suffix}`));
     }
-  }
-
-  private async writeIndex(photos: IndexEntry[]): Promise<void> {
-    const file: IndexFile = { version: 1, photos };
-    const target = join(this.options.cacheDir, 'index.json');
-    await writeFile(`${target}.tmp`, JSON.stringify(file));
-    await rename(`${target}.tmp`, target);
   }
 
   private async sweep(): Promise<void> {

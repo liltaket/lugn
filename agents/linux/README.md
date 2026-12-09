@@ -107,10 +107,35 @@ MQTT retains only the latest state during outages or slow acknowledgements.
 
 Classification is conservative and advisory. Configure exact KWin app IDs using
 `gaming_app_ids`, `video_app_ids`, `music_app_ids` after observing local values.
-Steam game resource classes are recognized. Fullscreen and generic browser/audio
+Game window classes are recognized without configuration: Steam and Heroic/umu
+(`steam_app_<id>`), native Unity and Unreal builds (`*.x86_64`), Wine and Proton
+executables (`*.exe`) and `gamescope`. Fullscreen and generic browser/audio
 activity alone do not identify gaming/video/music. See the canonical
 [MQTT v1 contract](protocol/README.md), schemas and fixtures for fields, precedence,
 freshness rules, session/sequence handling and retained-message semantics.
+
+## Browser and window context
+
+Opt in with `browser_enabled = true` (and `visible_windows_enabled = true` for the
+KWin visible-application list). The Lugn browser extension reports, for each
+browser window's active tab only, a fixed category (video, mail, assistant, ...),
+a site key from the extension's own table, the YouTube page kind and the player
+state (playing, paused, buffering, ended, full screen, advertisement), plus a few
+timestamps. It goes through native messaging to `lugn-browser-host`, which copies
+frames to a mode-0600 Unix socket in `$XDG_RUNTIME_DIR/lugn-linux-agent/`; the
+agent accepts only its own uid, validates every field against closed sets and
+publishes `observations.browser`. There is no TCP port, and no URL, title,
+history, page text or key is collected or sent. Install the host and its manifest
+(only the extension `lugn-browser@lugn.local` may start it) with
+`scripts/install.sh --browser`, then load the extension from
+`agents/browser-extension/`. The wire contract, bounds and publication rules are in
+[protocol/BROWSER.md](protocol/BROWSER.md).
+
+`visible_windows_enabled` adds `observations.visible_applications`: for windows on
+the current desktop that are not minimized, the application ID, whether it is full
+screen or active, and the share of its screen it visibly occupies (rounded to 5 %,
+not covered by windows above it). No captions are read. This is how Lugn can tell
+a game and a video sharing the screen from one full-screen window.
 
 ## Optional targeted media control
 

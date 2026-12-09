@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { flush as settle } from './support/async.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { SimulatedSwitchAdapter } from '../src/adapters/simulated-switch.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
-import { HomeAssistantSunAdapter } from '../src/adapters/home-assistant-sun.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
   WindowLightingSchema,
@@ -109,33 +109,9 @@ describe('quiet hours configuration', () => {
   });
 });
 
-describe('the sun entity', () => {
-  it('passes on the direction of the sun when Home Assistant gives it', () => {
-    const seen: Array<[number, boolean | undefined]> = [];
-    const adapter = new HomeAssistantSunAdapter((elevation, rising) =>
-      seen.push([elevation, rising]),
-    );
-    const state = (attributes: Record<string, unknown>) => ({
-      entity_id: 'sun.sun',
-      state: 'below_horizon',
-      attributes,
-    });
-    adapter.acceptState(state({ elevation: -9.5, rising: true }));
-    adapter.acceptState(state({ elevation: -9.4, rising: 'yes' }));
-    adapter.acceptState(state({ elevation: -9.3 }));
-    expect(seen).toEqual([
-      [-9.5, true],
-      [-9.4, undefined],
-      [-9.3, undefined],
-    ]);
-  });
-});
-
 const engines: LugnEngine[] = [];
 afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-async function flush() {
-  for (let i = 0; i < 80; i++) await Promise.resolve();
-}
+const flush = () => settle(80);
 
 function setup(
   startAt: number,

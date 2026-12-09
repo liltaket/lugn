@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flush as settle } from './support/async.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,27 @@ const light = (brightness = 10, durationMs = 0): RoutineStep => ({
   brightness,
   durationMs,
 });
+const play: RoutineStep = {
+  type: 'playback',
+  target: 'music.room',
+  state: 'playing',
+};
+/** A five-second native volume fade down to 0.1. */
+const volumeFade: RoutineStep = {
+  type: 'volume',
+  target: 'music.room',
+  volume: 0.1,
+  durationMs: 5_000,
+};
+/** Soft edited to also light `lighting.other`. */
+const wideSoft = {
+  id: 'scene.soft',
+  name: 'Soft',
+  lighting: {
+    'lighting.desk': { power: true, brightness: 15 },
+    'lighting.other': { power: true, brightness: 80 },
+  },
+};
 const delay = (durationMs = 5_000): RoutineStep => ({
   type: 'delay',
   durationMs,
@@ -51,9 +73,7 @@ const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function flush() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-}
+const flush = () => settle(40);
 class WallClock implements Clock {
   offset = 0;
   constructor(readonly fake: FakeClock) {}
@@ -146,6 +166,24 @@ async function setup(
     service.action({ id: 'test', action, ...extra }, user);
   const run = () => service.snapshot().runs.at(-1)!;
   return {
+    fade: () => engine.state.music.fades['music.room'],
+    brightness: (id: string) =>
+      engine.state.lighting.devices[id]?.observed.brightness,
+    /** An observation of the room player, over the paused Spotify default. */
+    observeMusic: (patch: {
+      playback?: 'playing' | 'paused';
+      source?: string;
+      volume?: number;
+    }) =>
+      music.observe('music.room', {
+        playback: 'paused',
+        volume: 0.2,
+        source: 'Spotify',
+        title: 'Test',
+        ...patch,
+      }),
+    scene: (sceneId: string) =>
+      registry.invoke('lighting.activateScene', { sceneId }, user),
     dir,
     fake,
     clock,
@@ -193,11 +231,7 @@ describe('routine definitions, templates and pure preview', () => {
   });
   it('previews timing without dispatch, persistence or mutation', async () => {
     const s = await setup([
-      definition([
-        delay(2_000),
-        light(30, 10_000),
-        { type: 'playback', target: 'music.room', state: 'playing' },
-      ]),
+      definition([delay(2_000), light(30, 10_000), play]),
     ]);
     const before = s.store.snapshot();
     const preview = s.service.preview(before.definitions[0]);
@@ -467,11 +501,7 @@ describe('execution and cancellation', () => {
     s.action('start');
     s.service.action({ id: 'other', action: 'start' }, user);
     await s.advance(2_000);
-    await s.registry.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.soft' },
-      user,
-    );
+    await s.scene('scene.soft');
     expect(s.service.snapshot().runs.map((r) => r.status)).toEqual([
       'cancelled',
       'running',
@@ -486,25 +516,15 @@ describe('execution and cancellation', () => {
     expect(later.length).toBeGreaterThan(0);
     expect(later.every((c) => c.target === 'lighting.other')).toBe(true);
     expect(later.at(-1)?.values.brightness).toBe(10);
-    expect(
-      s.engine.state.lighting.devices['lighting.desk']?.observed.brightness,
-    ).toBe(15);
+    expect(s.brightness('lighting.desk')).toBe(15);
   });
   it('matching scene intent still cancels pending work on the selected target', async () => {
     const s = await setup([definition([delay(), light(80)])]);
-    await s.registry.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.soft' },
-      user,
-    );
+    await s.scene('scene.soft');
     s.action('start');
     await flush();
     s.lighting.dispatched.length = 0;
-    await s.registry.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.soft' },
-      user,
-    );
+    await s.scene('scene.soft');
     expect(s.run().status).toBe('cancelled');
     await s.advance(10_000);
     expect(s.lighting.dispatched).toEqual([]);
@@ -514,12 +534,7 @@ describe('execution and cancellation', () => {
     async (target) => {
       const s = await setup([
         definition([
-          {
-            type: 'volume',
-            target: 'music.room',
-            volume: 0.1,
-            durationMs: 5_000,
-          },
+          volumeFade,
           { type: 'light', targets: [target], brightness: 80, durationMs: 0 },
         ]),
       ]);
@@ -539,16 +554,12 @@ describe('execution and cancellation', () => {
       });
       s.action('start');
       await s.advance(1_000);
-      const fadeId = s.engine.state.music.fades['music.room']?.id;
-      expect(s.engine.state.music.fades['music.room']?.status).toBe('active');
-      await s.registry.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.soft' },
-        user,
-      );
+      const fadeId = s.fade()?.id;
+      expect(s.fade()?.status).toBe('active');
+      await s.scene('scene.soft');
       const overlaps = target === 'lighting.desk';
       expect(s.run().status).toBe(overlaps ? 'cancelled' : 'running');
-      expect(s.engine.state.music.fades['music.room']).toMatchObject({
+      expect(s.fade()).toMatchObject({
         id: fadeId,
         status: overlaps ? 'cancelled' : 'active',
       });
@@ -556,7 +567,7 @@ describe('execution and cancellation', () => {
       const lightingBefore = s.lighting.dispatched.length;
       await s.advance(10_000);
       expect(s.run().status).toBe(overlaps ? 'cancelled' : 'completed');
-      expect(s.engine.state.music.fades['music.room']).toMatchObject({
+      expect(s.fade()).toMatchObject({
         id: fadeId,
         status: overlaps ? 'cancelled' : 'completed',
       });
@@ -598,12 +609,7 @@ describe('execution and cancellation', () => {
         light(),
       ]),
     ]);
-    s.music.observe('music.room', {
-      playback: 'playing',
-      volume: 0.2,
-      source: 'Spotify',
-      title: 'Test',
-    });
+    s.observeMusic({ playback: 'playing' });
     s.action('start');
     await flush();
     expect(s.run().status).toBe('cancelled');
@@ -650,12 +656,7 @@ describe('execution and cancellation', () => {
 });
 
 describe('music policies', () => {
-  const play: RoutineStep = {
-    type: 'playback',
-    target: 'music.room',
-    state: 'playing',
-  };
-  it.each(['23:00', '02:00', '05:58'])(
+  it.each(['23:00', '02:00', '05:43'])(
     'scheduled playback stays blocked at %s',
     async (time) => {
       const s = await setup(
@@ -753,36 +754,21 @@ describe('music policies', () => {
     s.action('start');
     await flush();
     s.clock.fake.advanceBy(1);
-    s.music.observe('music.room', {
-      playback: 'paused',
-      volume: 0.6,
-      source: 'Spotify',
-      title: 'Test',
-    });
+    s.observeMusic({ volume: 0.6 });
     await flush();
     expect(s.run().status).toBe('cancelled');
   });
   it('cancels native volume fade work with the routine', async () => {
-    const s = await setup([
-      definition([
-        {
-          type: 'volume',
-          target: 'music.room',
-          volume: 0.1,
-          durationMs: 5_000,
-        },
-        play,
-      ]),
-    ]);
+    const s = await setup([definition([volumeFade, play])]);
     s.action('start');
     await flush();
-    expect(s.engine.state.music.fades['music.room']?.status).toBe('active');
+    expect(s.fade()?.status).toBe('active');
     await s.advance(1_000);
     s.action('cancel');
     const before = s.music.dispatched.length;
     await s.advance(30_000);
     expect(s.run().status).toBe('cancelled');
-    expect(s.engine.state.music.fades['music.room']?.status).toBe('cancelled');
+    expect(s.fade()?.status).toBe('cancelled');
     expect(s.music.dispatched).toHaveLength(before);
   });
 });
@@ -791,10 +777,7 @@ describe('publication and acquisition races', () => {
   it.each(['lighting', 'music'] as const)(
     'cancellation from engine %s publication blocks the transport',
     async (domain) => {
-      const step: RoutineStep =
-        domain === 'lighting'
-          ? light()
-          : { type: 'playback', target: 'music.room', state: 'playing' };
+      const step: RoutineStep = domain === 'lighting' ? light() : play;
       const s = await setup([definition([step])]);
       const unsubscribe = s.engine.stream.subscribe((update) => {
         const issued =
@@ -814,16 +797,7 @@ describe('publication and acquisition races', () => {
     },
   );
   it('cancellation inside fade startup publication leaves no native fade work', async () => {
-    const s = await setup([
-      definition([
-        {
-          type: 'volume',
-          target: 'music.room',
-          volume: 0.1,
-          durationMs: 5_000,
-        },
-      ]),
-    ]);
+    const s = await setup([definition([volumeFade])]);
     const unsubscribe = s.engine.stream.subscribe((update) => {
       if (update.patch.music?.fades['music.room']?.status === 'active')
         s.action('cancel');
@@ -832,48 +806,29 @@ describe('publication and acquisition races', () => {
     await flush();
     unsubscribe();
     expect(s.run().status).toBe('cancelled');
-    expect(s.engine.state.music.fades['music.room']?.status).toBe('cancelled');
+    expect(s.fade()?.status).toBe('cancelled');
     const before = s.music.dispatched.length;
     await s.advance(30_000);
     expect(s.music.dispatched).toHaveLength(before);
   });
   it('cancellation between native fade acquisition and awaited response cancels that fade', async () => {
-    const s = await setup([
-      definition([
-        {
-          type: 'volume',
-          target: 'music.room',
-          volume: 0.1,
-          durationMs: 5_000,
-        },
-      ]),
-    ]);
+    const s = await setup([definition([volumeFade])]);
     s.action('start');
     await Promise.resolve();
     await Promise.resolve();
-    expect(s.engine.state.music.fades['music.room']?.status).toBe('active');
+    expect(s.fade()?.status).toBe('active');
     s.action('cancel');
     await flush();
-    expect(s.engine.state.music.fades['music.room']?.status).toBe('cancelled');
+    expect(s.fade()?.status).toBe('cancelled');
     await s.advance(30_000);
     expect(s.music.dispatched).toEqual([]);
   });
   it('an external source-only choice cancels pending routine playback', async () => {
-    const s = await setup([
-      definition([
-        delay(),
-        { type: 'playback', target: 'music.room', state: 'playing' },
-      ]),
-    ]);
+    const s = await setup([definition([delay(), play])]);
     s.action('start');
     await flush();
     s.fake.advanceBy(1);
-    s.music.observe('music.room', {
-      playback: 'paused',
-      volume: 0.2,
-      source: 'Optical',
-      title: 'Test',
-    });
+    s.observeMusic({ source: 'Optical' });
     await flush();
     expect(s.run().status).toBe('cancelled');
     await s.advance(10_000);
@@ -932,7 +887,7 @@ it('composes source, preset and playback while attributing its own source feedba
 it('waits for a confirmed native music fade before continuing', async () => {
   const s = await setup([
     definition([
-      { type: 'volume', target: 'music.room', volume: 0.1, durationMs: 5_000 },
+      volumeFade,
       { type: 'playback', target: 'music.room', state: 'paused' },
     ]),
   ]);
@@ -951,7 +906,7 @@ it('waits for a confirmed native music fade before continuing', async () => {
   s.action('start');
   await flush();
   await s.advance(10_000);
-  expect(s.engine.state.music.fades['music.room']?.status).toBe('completed');
+  expect(s.fade()?.status).toBe('completed');
   expect(s.run().status).toBe('completed');
   expect(s.music.dispatched.at(-1)?.requested).toEqual({
     property: 'playback',
@@ -1039,11 +994,7 @@ it('the scheduler skips the nonexistent Stockholm spring occurrence', async () =
 });
 
 it('a denied routine fade preserves an existing human fade', async () => {
-  const s = await setup([
-    definition([
-      { type: 'volume', target: 'music.room', volume: 0.1, durationMs: 5_000 },
-    ]),
-  ]);
+  const s = await setup([definition([volumeFade])]);
   const human = await s.registry.invoke(
     'music.fadeVolume',
     { target: 'music.room', volume: 0.4, durationMs: 10_000 },
@@ -1052,7 +1003,7 @@ it('a denied routine fade preserves an existing human fade', async () => {
   s.action('start');
   await flush();
   expect(s.run().status).toBe('failed');
-  expect(s.engine.state.music.fades['music.room']).toMatchObject({
+  expect(s.fade()).toMatchObject({
     id: human.fade.id,
     status: 'active',
   });
@@ -1065,12 +1016,7 @@ it('recent source selection cannot swallow a later physical Pause with the same 
       delay(),
     ]),
   ]);
-  s.music.observe('music.room', {
-    playback: 'playing',
-    source: 'Spotify',
-    volume: 0.2,
-    title: 'Test',
-  });
+  s.observeMusic({ playback: 'playing' });
   const original = s.music.dispatch.bind(s.music);
   vi.spyOn(s.music, 'dispatch').mockImplementation(async (command) => {
     await original(command);
@@ -1083,12 +1029,7 @@ it('recent source selection cannot swallow a later physical Pause with the same 
   await flush();
   expect(s.run().status).toBe('running');
   s.fake.advanceBy(1);
-  s.music.observe('music.room', {
-    playback: 'paused',
-    source: 'Spotify',
-    volume: 0.2,
-    title: 'Test',
-  });
+  s.observeMusic({ playback: 'paused' });
   expect(s.run().status).toBe('cancelled');
   expect(
     s.engine.getMusicPolicySnapshot('music.room').playback.manualPause,
@@ -1102,22 +1043,12 @@ it('recent preset selection cannot swallow an unrelated physical source choice',
       delay(),
     ]),
   ]);
-  s.music.observe('music.room', {
-    playback: 'playing',
-    source: 'Spotify',
-    volume: 0.2,
-    title: 'Test',
-  });
+  s.observeMusic({ playback: 'playing' });
   s.action('start');
   await flush();
   expect(s.run().status).toBe('running');
   s.fake.advanceBy(1);
-  s.music.observe('music.room', {
-    playback: 'playing',
-    source: 'Optical',
-    volume: 0.2,
-    title: 'Test',
-  });
+  s.observeMusic({ playback: 'playing', source: 'Optical' });
   expect(s.run().status).toBe('cancelled');
 });
 
@@ -1156,15 +1087,9 @@ it.each(['cancel', 'timeout'] as const)(
         };
       }),
     };
-    const s = await setup(
-      [
-        definition([
-          { type: 'playback', target: 'music.room', state: 'playing' },
-        ]),
-      ],
-      undefined,
-      { computerPlayback: computer },
-    );
+    const s = await setup([definition([play])], undefined, {
+      computerPlayback: computer,
+    });
     enabled = true;
     invalidated = false;
     computer.invalidate.mockClear();
@@ -1182,11 +1107,7 @@ it.each(['cancel', 'timeout'] as const)(
 );
 
 it('cancelling an acquiring routine fade preserves a newer human replacement fade', async () => {
-  const s = await setup([
-    definition([
-      { type: 'volume', target: 'music.room', volume: 0.1, durationMs: 5_000 },
-    ]),
-  ]);
+  const s = await setup([definition([volumeFade])]);
   let replaced = false;
   let replacementId = '';
   let replacement: Promise<void> | undefined;
@@ -1212,7 +1133,7 @@ it('cancelling an acquiring routine fade preserves a newer human replacement fad
   unsubscribe();
   await replacement;
   expect(s.run().status).toBe('cancelled');
-  expect(s.engine.state.music.fades['music.room']).toMatchObject({
+  expect(s.fade()).toMatchObject({
     id: replacementId,
     status: 'active',
   });
@@ -1229,11 +1150,7 @@ it('a human scene selected during property publication blocks the original routi
     )
       return;
     started = true;
-    newer = s.registry.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.soft' },
-      user,
-    );
+    newer = s.scene('scene.soft');
   });
   s.action('start');
   await flush();
@@ -1243,9 +1160,7 @@ it('a human scene selected during property publication blocks the original routi
   expect(
     s.lighting.dispatched.map((command) => command.values.brightness),
   ).not.toContain(10);
-  expect(
-    s.engine.state.lighting.devices['lighting.desk']?.observed.brightness,
-  ).toBe(15);
+  expect(s.brightness('lighting.desk')).toBe(15);
   await s.advance(10_000);
   expect(
     s.lighting.dispatched.map((command) => command.values.brightness),
@@ -1258,14 +1173,7 @@ it('editing a referenced scene cannot add targets outside the captured routine s
   ]);
   s.action('start');
   await flush();
-  s.engine.saveSceneDefinition({
-    id: 'scene.soft',
-    name: 'Soft',
-    lighting: {
-      'lighting.desk': { power: true, brightness: 15 },
-      'lighting.other': { power: true, brightness: 80 },
-    },
-  });
+  s.engine.saveSceneDefinition(wideSoft);
   await s.registry.invoke(
     'lighting.set',
     { target: 'lighting.other', values: { brightness: 5 } },
@@ -1275,9 +1183,7 @@ it('editing a referenced scene cannot add targets outside the captured routine s
   await s.advance(5_000);
   expect(s.run().status).toBe('cancelled');
   expect(s.lighting.dispatched).toEqual([]);
-  expect(
-    s.engine.state.lighting.devices['lighting.other']?.observed.brightness,
-  ).toBe(5);
+  expect(s.brightness('lighting.other')).toBe(5);
 });
 
 it.each(['scene', 'command', 'retry'] as const)(
@@ -1286,14 +1192,7 @@ it.each(['scene', 'command', 'retry'] as const)(
     const s = await setup([
       definition([{ type: 'scene', sceneId: 'scene.soft' }, delay(10_000)]),
     ]);
-    s.engine.saveSceneDefinition({
-      id: 'scene.soft',
-      name: 'Soft',
-      lighting: {
-        'lighting.desk': { power: true, brightness: 15 },
-        'lighting.other': { power: true, brightness: 80 },
-      },
-    });
+    s.engine.saveSceneDefinition(wideSoft);
     s.engine.saveSceneDefinition({
       id: 'scene.manual',
       name: 'Manual',
@@ -1323,11 +1222,7 @@ it.each(['scene', 'command', 'retry'] as const)(
           : commands.length >= (stage === 'retry' ? 2 : 1);
       if (!ready) return;
       replaced = true;
-      newer = s.registry.invoke(
-        'lighting.activateScene',
-        { sceneId: 'scene.manual' },
-        user,
-      );
+      newer = s.scene('scene.manual');
     });
     s.action('start');
     await flush();
@@ -1345,12 +1240,8 @@ it.each(['scene', 'command', 'retry'] as const)(
     // Only transports already sent before the retry publication may remain.
     expect(routineCommands()).toHaveLength(stage === 'retry' ? 2 : 0);
     expect(s.engine.state.lighting.currentScene).toBe('scene.manual');
-    expect(
-      s.engine.state.lighting.devices['lighting.desk']?.observed.brightness,
-    ).toBe(25);
-    expect(
-      s.engine.state.lighting.devices['lighting.other']?.observed.brightness,
-    ).toBe(5);
+    expect(s.brightness('lighting.desk')).toBe(25);
+    expect(s.brightness('lighting.other')).toBe(5);
     const count = s.lighting.dispatched.length;
     await s.advance(15_000);
     expect(s.lighting.dispatched).toHaveLength(count);
@@ -1400,14 +1291,7 @@ it('editing a referenced scene cannot introduce an overlap with an independent r
   s.action('start');
   s.service.action({ id: 'other', action: 'start' }, user);
   await flush();
-  s.engine.saveSceneDefinition({
-    id: 'scene.soft',
-    name: 'Soft',
-    lighting: {
-      'lighting.desk': { power: true, brightness: 15 },
-      'lighting.other': { power: true, brightness: 80 },
-    },
-  });
+  s.engine.saveSceneDefinition(wideSoft);
   expect(s.service.snapshot().runs.map((run) => run.status)).toEqual([
     'cancelled',
     'running',
@@ -1420,9 +1304,7 @@ it('editing a referenced scene cannot introduce an overlap with an independent r
   expect(
     s.lighting.dispatched.some((command) => command.values.brightness === 80),
   ).toBe(false);
-  expect(
-    s.engine.state.lighting.devices['lighting.other']?.observed.brightness,
-  ).toBe(5);
+  expect(s.brightness('lighting.other')).toBe(5);
 });
 
 it('unrelated scene edits preserve captured scene execution', async () => {
@@ -1473,11 +1355,7 @@ it.each(['lighting.adjust', 'lighting.reapplyScene'] as const)(
   '%s keeps the invocation guard through its underlying lighting operation',
   async (name) => {
     const s = await setup();
-    await s.registry.invoke(
-      'lighting.activateScene',
-      { sceneId: 'scene.soft' },
-      user,
-    );
+    await s.scene('scene.soft');
     s.lighting.dispatched.length = 0;
     let current = true;
     const unsubscribe = s.engine.stream.subscribe(() => {

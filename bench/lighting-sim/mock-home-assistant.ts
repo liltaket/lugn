@@ -160,17 +160,6 @@ export class MockHomeAssistant {
     this.clock.setTimeout(() => this.applyState(entity, next, false), 5);
   }
 
-  setUnavailable(entity: string, unavailable: boolean): void {
-    const current = this.scheduled.get(entity);
-    if (!current) return;
-    const next: EntityState = {
-      ...structuredClone(current),
-      state: unavailable ? 'unavailable' : 'off',
-    };
-    this.scheduled.set(entity, structuredClone(next));
-    this.applyState(entity, next, false);
-  }
-
   /** Server-side WebSocket loss: every open session closes. */
   dropWebSockets(): void {
     for (const session of [...this.sessions]) this.closeSession(session);
@@ -277,15 +266,12 @@ export class MockHomeAssistant {
     }
     const id = message['id'];
     if (!session.authenticated || typeof id !== 'number') return;
+    const reply = (outcome: Record<string, unknown>): void =>
+      this.sendFrame(session, { id, type: 'result', ...outcome });
     if (message['type'] === 'subscribe_events') {
       this.at(arrival, () => {
         session.subscriptionId = id;
-        this.sendFrame(session, {
-          id,
-          type: 'result',
-          success: true,
-          result: null,
-        });
+        reply({ success: true, result: null });
       });
       return;
     }
@@ -314,18 +300,13 @@ export class MockHomeAssistant {
             if (outcome === 'timeout') return;
             this.clock.setTimeout(
               () =>
-                this.sendFrame(
-                  session,
+                reply(
                   outcome === 'ok'
                     ? {
-                        id,
-                        type: 'result',
                         success: true,
                         result: { context: { id: `ctx-${record.seq}` } },
                       }
                     : {
-                        id,
-                        type: 'result',
                         success: false,
                         error: {
                           code: 'home_assistant_error',
@@ -342,9 +323,7 @@ export class MockHomeAssistant {
       return;
     }
     this.at(arrival, () =>
-      this.sendFrame(session, {
-        id,
-        type: 'result',
+      reply({
         success: false,
         error: { code: 'unknown_command', message: 'Unknown command.' },
       }),

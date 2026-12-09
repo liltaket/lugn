@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   SimulatedLightingAdapter,
   type LightingCommand,
@@ -10,16 +10,19 @@ import {
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { LightingScene } from '../src/core/schemas.js';
+import { flush as flushRounds } from './support/async.js';
+import {
+  disposeEnginesAfterEach,
+  presenceChanged,
+  prelightEvent,
+} from './support/lighting.js';
 
 const desk = 'lighting.desk';
 const table = 'lighting.govee_table';
 const user = { type: 'user' as const, id: 'prelight-test' };
-const occupied = { type: 'presence.changed', presence: 'occupied' } as const;
-const empty = {
-  type: 'presence.changed',
-  presence: 'confirmed_empty',
-} as const;
-const approaching = { type: 'presence.prelight', active: true } as const;
+const occupied = presenceChanged('occupied');
+const empty = presenceChanged('confirmed_empty');
+const approaching = prelightEvent(true);
 const scenes: LightingScene[] = [
   {
     id: 'scene.default',
@@ -38,12 +41,8 @@ const scenes: LightingScene[] = [
     },
   },
 ];
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-
-async function flush() {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
-}
+const engines = disposeEnginesAfterEach();
+const flush = () => flushRounds(30);
 
 /** The real Govee composite around a simulated Home Assistant transport. */
 function fixture(cancel: () => Promise<void> = async () => {}) {

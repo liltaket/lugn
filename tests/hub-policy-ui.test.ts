@@ -1,15 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-
-const policyScript = readFileSync(
-  new URL('../src/ui/hub-policy.js', import.meta.url),
-  'utf8',
-);
-const chipScript = readFileSync(
-  new URL('../src/ui/presence-chip.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Timer = { at: number; fn: () => void; id: number };
 function clock() {
@@ -145,7 +136,7 @@ describe('hub-policy.js', () => {
       },
     });
     (context as Record<string, unknown>)['globalThis'] = context;
-    runInContext(policyScript, context);
+    runBrowserScript(context, 'src/ui/hub-policy.js');
     const policy = (context as Record<string, unknown>)['lugnHubPolicy'] as {
       apply(policy: unknown): void;
       touch(): void;
@@ -495,11 +486,6 @@ describe('hub-policy.js', () => {
 });
 
 describe('hub-history.js and pages taken out by rules', () => {
-  const script = readFileSync(
-    new URL('../src/ui/hub-history.js', import.meta.url),
-    'utf8',
-  );
-
   function setup() {
     let current = 'home';
     let ids = ['home', 'halsning', 'music', 'clock'];
@@ -521,7 +507,7 @@ describe('hub-history.js and pages taken out by rules', () => {
       },
     });
     (context as Record<string, unknown>)['globalThis'] = context;
-    runInContext(script, context);
+    runBrowserScript(context, 'src/ui/hub-history.js');
     const history = (context as Record<string, unknown>)['lugnHistory'] as {
       back(): boolean;
       forward(): boolean;
@@ -601,7 +587,7 @@ describe('presence-chip.js', () => {
       presenceAcknowledgedKey: null,
     });
     (context as Record<string, unknown>)['globalThis'] = context;
-    runInContext(chipScript, context);
+    runBrowserScript(context, 'src/ui/presence-chip.js');
     const api = (context as Record<string, unknown>)['lugnPresenceChip'] as {
       render(payload: unknown): void;
     };

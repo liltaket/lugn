@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   loadRuntimeConfig,
+  musicLampTuning,
   validateStateDirectoryAncestors,
 } from '../src/runtime/config.js';
 
@@ -425,6 +426,343 @@ describe('runtime configuration cross references', () => {
       expect(() => loadConfig(wledConfig(wledCct))).toThrow(
         'Invalid configuration',
       );
+  });
+  it('accepts the lamp15 native firmware with defaults and keeps its fallback mapped', () => {
+    const lampConfig = (lamp15: unknown, scenes: unknown[] = []) => ({
+      ...minimal,
+      homeAssistant: {
+        ...minimal.homeAssistant,
+        entities: {
+          ...minimal.homeAssistant.entities,
+          'lighting.monitor_front': 'light.yeelight_lamp15',
+          'lighting.monitor_back': 'light.yeelight_lamp15_ambilight',
+        },
+      },
+      scenes,
+      lamp15,
+    });
+    const lamp15 = {
+      host: '192.0.2.108',
+      front: { target: 'lighting.monitor_front' },
+      rear: { target: 'lighting.monitor_back' },
+    };
+    expect(loadConfig(lampConfig(lamp15)).lamp15).toEqual({
+      ...lamp15,
+      discover: true,
+      pollMs: 5_000,
+      front: {
+        target: 'lighting.monitor_front',
+        transitionMs: 500,
+        minPermille: 1,
+        maxPermille: 1000,
+        gamma: 2.2,
+      },
+      rear: {
+        target: 'lighting.monitor_back',
+        transitionMs: 500,
+        maxBrightness: 100,
+        flip: true,
+        multiColour: 'automatic',
+      },
+      boot: {},
+      music: {
+        enabled: true,
+        speed: 1,
+        intensity: 0.7,
+        brightness: 1,
+        pausedLevel: 0.45,
+        fps: 25,
+        excludeScenes: [],
+      },
+      dial: {
+        enabled: true,
+        layout: 'music',
+        volumeStep: 2,
+        doublePressMs: 300,
+        brightnessStep: 5,
+        sceneDetentsPerStep: 2,
+        turnFadeMs: 100,
+        pressScene: 'scene.dynamic',
+        longPressScene: 'scene.dynamic',
+      },
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          dial: {
+            enabled: false,
+            layout: 'lights',
+            volumeStep: 5,
+            doublePressMs: 400,
+            musicTarget: 'music.room',
+            brightnessStep: 10,
+            sceneDetentsPerStep: 1,
+            turnFadeMs: 0,
+          },
+        }),
+      ).lamp15?.dial,
+    ).toEqual({
+      enabled: false,
+      layout: 'lights',
+      volumeStep: 5,
+      doublePressMs: 400,
+      musicTarget: 'music.room',
+      brightnessStep: 10,
+      sceneDetentsPerStep: 1,
+      turnFadeMs: 0,
+      pressScene: 'scene.dynamic',
+      longPressScene: 'scene.dynamic',
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          boot: { profile: { name: 'quality' }, calib: { ww_gain: 1250 } },
+        }),
+      ).lamp15?.boot,
+    ).toEqual({ profile: { name: 'quality' }, calib: { ww_gain: 1250 } });
+    const withoutHost = { front: lamp15.front, rear: lamp15.rear };
+    expect(loadConfig(lampConfig(withoutHost)).lamp15?.host).toBeUndefined();
+    for (const invalid of [
+      { ...lamp15, host: 'lamp15.local' },
+      { ...withoutHost, discover: false },
+      { ...lamp15, rear: { target: 'lighting.monitor_front' } },
+      { ...lamp15, front: { target: 'lighting.missing' } },
+      {
+        ...lamp15,
+        front: {
+          target: 'lighting.monitor_front',
+          minPermille: 900,
+          maxPermille: 800,
+        },
+      },
+      { ...lamp15, boot: { calib: { unknown_gain: 1 } } },
+      { ...lamp15, music: { fps: 120 } },
+      { ...lamp15, dial: { brightnessStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 5 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 1.5 } },
+      { ...lamp15, dial: { turnFadeMs: -1 } },
+      { ...lamp15, dial: { turnFadeMs: 401 } },
+      { ...lamp15, dial: { pressScene: 'dynamic' } },
+      { ...lamp15, dial: { volume: true } },
+      { ...lamp15, unknown: true },
+    ])
+      expect(() => loadConfig(lampConfig(invalid))).toThrow(
+        'Invalid configuration',
+      );
+    expect(
+      captureConfigError(() =>
+        loadConfig(
+          lampConfig(lamp15, [
+            {
+              id: 'scene.red',
+              name: 'Red',
+              lighting: {
+                'lighting.monitor_front': { power: true, rgb: [255, 0, 0] },
+              },
+            },
+          ]),
+        ),
+      ).message,
+    ).toContain('white only');
+  });
+  it('accepts the LB100 strip as a native light outside homeAssistant.entities', () => {
+    const stripConfig = (
+      lb100: unknown,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      ...minimal,
+      lb100,
+      ...extra,
+    });
+    const lb100 = { target: 'lighting.cleverio_bar', host: '192.0.2.137' };
+    expect(loadConfig(stripConfig(lb100)).lb100).toEqual({
+      ...lb100,
+      discover: true,
+      announcePort: 21327,
+      controlPort: 21326,
+      streamPort: 21324,
+      httpPort: 80,
+      pollMs: 5_000,
+      infoPollMs: 60_000,
+      transitionMs: 500,
+      brightness: { minPermille: 1, maxPermille: 1000, gamma: 2.2 },
+      boot: {},
+    });
+    // Scenes, control modes and Dynamisk may name it like any other light.
+    const config = loadConfig(
+      stripConfig(lb100, {
+        scenes: [
+          {
+            id: 'scene.red',
+            name: 'Red',
+            lighting: {
+              'lighting.cleverio_bar': { power: true, rgb: [255, 0, 0] },
+            },
+          },
+        ],
+        lightingControlModes: { 'lighting.cleverio_bar': 'enforce' },
+      }),
+    );
+    expect(config.scenes?.[0]?.lighting).toHaveProperty(
+      'lighting.cleverio_bar',
+    );
+    expect(
+      loadConfig(
+        stripConfig({ ...lb100, boot: { calib: { warm_k: 2600, floor: 9 } } }),
+      ).lb100?.boot,
+    ).toEqual({ calib: { warm_k: 2600, floor: 9 } });
+    for (const invalid of [
+      { ...lb100, host: 'lb100.local' },
+      { target: lb100.target, discover: false },
+      { ...lb100, infoPollMs: 1_000 },
+      { ...lb100, controlPort: 0 },
+      { ...lb100, boot: { calib: { unknown_gain: 1 } } },
+      { ...lb100, curve: 'bouncy' },
+      { ...lb100, unknown: true },
+    ])
+      expect(() => loadConfig(stripConfig(invalid))).toThrow(
+        'Invalid configuration',
+      );
+    const mapped = Object.keys(minimal.homeAssistant.entities)[0]!;
+    expect(
+      captureConfigError(() =>
+        loadConfig(stripConfig({ ...lb100, target: mapped })),
+      ).message,
+    ).toContain('remove it from homeAssistant.entities');
+  });
+  it('tunes the music light per lamp and checks lamps, modes and layers', () => {
+    const lb100 = { target: 'lighting.cleverio_bar', host: '192.0.2.137' };
+    const withMusic = (musicReactive: unknown) =>
+      loadConfig({ ...minimal, lb100, musicReactive });
+    const config = withMusic({
+      speakerDelayMs: 110,
+      defaults: { 'lighting.cleverio_bar': 'puls' },
+      modes: { puls: { layers: { swell: { amount: 0.2 } } } },
+      lamps: {
+        'lighting.cleverio_bar': {
+          intensity: 0.8,
+          maxBoost: 0.3,
+          rotation: { direction: -1 },
+          modes: { fest: { rest: 0.8, layers: { chase: { width: 0.2 } } } },
+        },
+      },
+    }).musicReactive!;
+    expect(config.port).toBe(21330);
+    expect(musicLampTuning(config, 'lighting.cleverio_bar')).toEqual({
+      // Unset: the speaker's delay minus the lamp's own 15 ms.
+      delayMs: 95,
+      intensity: 0.8,
+      maxBoost: 0.3,
+      minLevel: 0.3,
+      saturation: 1,
+      hueShiftDeg: 0,
+      halfTimeAboveBpm: 140,
+      rotation: { direction: -1 },
+      modes: [
+        { puls: { layers: { swell: { amount: 0.2 } } } },
+        { fest: { rest: 0.8, layers: { chase: { width: 0.2 } } } },
+      ],
+    });
+    expect(
+      musicLampTuning(withMusic({ speakerDelayMs: 10 }).musicReactive!, 'x')
+        .delayMs,
+    ).toBe(0);
+    // A layer may take other triggers, and a new one joins with an effect.
+    const added = {
+      trummor: {
+        layers: {
+          kick: { triggers: ['hat'], colour: 'white', loudness: 0.5 },
+          meter: { effect: 'level', amount: 0.3, tint: 0.2, from: 'ends' },
+        },
+      },
+    };
+    expect(withMusic({ modes: added }).musicReactive!.modes).toEqual(added);
+    for (const [musicReactive, message] of [
+      [{ defaults: { 'lighting.cleverio_bar': 'pulse' } }, 'Invalid'],
+      [{ lamps: { 'lighting.ceiling': {} } }, 'cannot follow the beat'],
+      [{ modes: { puls: { layers: { flash: { amount: 1 } } } } }, 'no layer'],
+      [
+        { modes: { puls: { layers: { swell: { triggers: ['clap'] } } } } },
+        'Invalid',
+      ],
+      [{ modes: { niva: { layers: { level: { effect: 'vu' } } } } }, 'Invalid'],
+      [
+        {
+          lamps: {
+            'lighting.cleverio_bar': {
+              modes: { andas: { layers: { breathe: { colour: 'red' } } } },
+            },
+          },
+        },
+        'Invalid',
+      ],
+      [{ lamps: { 'lighting.cleverio_bar': { intensity: 3 } } }, 'Invalid'],
+    ] as const)
+      expect(
+        captureConfigError(() => withMusic(musicReactive)).message,
+      ).toContain(message);
+  });
+  it('resolves the screen ambilight token and needs the display server', () => {
+    const environment = {
+      HA_TOKEN: 'deterministic-test-token',
+      DESK_HUB_TOKEN: 'd'.repeat(32),
+      LUGN_AMBILIGHT_TOKEN: 'a'.repeat(24),
+    };
+    const config = (ambilight: unknown, display = true) => ({
+      ...minimal,
+      homeAssistant: {
+        ...minimal.homeAssistant,
+        entities: {
+          ...minimal.homeAssistant.entities,
+          'lighting.monitor_front': 'light.yeelight_lamp15',
+          'lighting.monitor_back': 'light.yeelight_lamp15_ambilight',
+        },
+      },
+      lamp15: {
+        front: { target: 'lighting.monitor_front' },
+        rear: { target: 'lighting.monitor_back' },
+        ambilight,
+      },
+      ...(display
+        ? {
+            display: {
+              publicUrl: 'http://192.0.2.10:8788',
+              hubs: [
+                {
+                  id: 'desk-hub',
+                  role: 'desk',
+                  castHost: '192.0.2.20',
+                  tokenEnv: 'DESK_HUB_TOKEN',
+                },
+              ],
+            },
+          }
+        : {}),
+    });
+    expect(
+      loadConfig(config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }), environment)
+        .lamp15?.ambilight,
+    ).toEqual({ token: 'a'.repeat(24), enterMs: 3_000, leaveMs: 15_000 });
+    expect(() =>
+      loadConfig(config({ tokenEnv: 'LUGN_MISSING_TOKEN' }), environment),
+    ).toThrow('LUGN_MISSING_TOKEN');
+    expect(() =>
+      loadConfig(config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }), {
+        ...environment,
+        LUGN_AMBILIGHT_TOKEN: 'short',
+      }),
+    ).toThrow('at least 16 characters');
+    expect(
+      captureConfigError(() =>
+        loadConfig(
+          config({ tokenEnv: 'LUGN_AMBILIGHT_TOKEN' }, false),
+          environment,
+        ),
+      ).message,
+    ).toContain('configure display');
   });
   it('validates per-light control modes and requires mapped targets', () => {
     expect(loadConfig(minimal).lightingControlModes).toEqual({});

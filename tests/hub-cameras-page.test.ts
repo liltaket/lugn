@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/cameras-page.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Layout = {
@@ -17,7 +12,7 @@ type Layout = {
 const { layout, single } = (() => {
   const context = createContext({ globalThis: undefined });
   context['globalThis'] = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/cameras-page.js');
   return context['lugnCameras'] as Layout;
 })();
 
@@ -189,11 +184,6 @@ type MenuOptions = {
   handleTap(event: { target: El }): boolean;
 };
 
-const historyScript = readFileSync(
-  new URL('../src/ui/hub-history.js', import.meta.url),
-  'utf8',
-);
-
 type History = { back(): boolean; forward(): boolean };
 
 function setup(count = 5, { history = false } = {}) {
@@ -352,8 +342,8 @@ function setup(count = 5, { history = false } = {}) {
     pages.overlay = false;
     return open;
   };
-  if (history) runInContext(historyScript, context);
-  runInContext(script, context);
+  if (history) runBrowserScript(context, 'src/ui/hub-history.js');
+  runBrowserScript(context, 'src/ui/cameras-page.js');
   const stage = views['stage']!;
   const tiles = () =>
     stage.children.filter((child) => child.className.includes('cams-tile'));

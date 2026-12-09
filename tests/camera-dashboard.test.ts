@@ -91,23 +91,29 @@ async function setup(
     time_fired: new Date(time).toISOString(),
     context: { id: 'context' },
   });
-  const motion = (from = 'off', to = 'on', time = clock.now()) =>
+  /** A state change of `entity` reported by Home Assistant. */
+  const edge = (entity: string, from = 'off', to = 'on', time = clock.now()) =>
     service.acceptEvent(
       event(
         'state_changed',
         {
-          entity_id: 'binary_sensor.motion',
+          entity_id: entity,
           old_state: { state: from },
           new_state: { state: to },
         },
         time,
       ),
     );
+  const motion = (from?: string, to?: string, time?: number) =>
+    edge('binary_sensor.motion', from, to, time);
+  /** An edge of the entrance's native object detector of `kind`. */
+  const detected = (kind: string, from?: string, to?: string, time?: number) =>
+    edge(`binary_sensor.entry_${kind}`, from, to, time);
   const gate = () =>
     service.acceptEvent(
       event('automation_triggered', { entity_id: 'automation.gate_sound' }),
     );
-  return { service, store, clock, event, motion, gate };
+  return { service, store, clock, event, edge, motion, detected, gate };
 }
 it('defaults to disabled, with camera selection available but all triggers opted out', async () => {
   const { service, motion } = await setup(false);
@@ -188,20 +194,14 @@ it('never treats unknown transitions, initial observations or reconnect seeding 
   expect(service.snapshot('web').active?.cameraId).toBe('entry');
 });
 it('clears on disconnection or camera unavailability, and rejects out of order edges', async () => {
-  const { service, motion, clock, event } = await setup();
+  const { service, motion, clock, edge } = await setup();
   clock.advanceBy(2_000);
   motion('off', 'off');
   motion('off', 'on', clock.now() - 1000);
   expect(service.snapshot('desk').active).toBeNull();
   motion();
   expect(service.snapshot('desk').active).not.toBeNull();
-  service.acceptEvent(
-    event('state_changed', {
-      entity_id: 'camera.entry',
-      old_state: { state: 'idle' },
-      new_state: { state: 'unavailable' },
-    }),
-  );
+  edge('camera.entry', 'idle', 'unavailable');
   expect(service.snapshot('desk').active).toBeNull();
   expect(() => service.show('bed', 'entry')).toThrow();
   service.show('bed', 'front');
@@ -312,15 +312,7 @@ const classifiedConfig: CameraDashboardConfig = {
 it.each(['person', 'animal', 'vehicle'])(
   'uses the configured native %s detector and ignores generic motion on either camera',
   async (kind) => {
-    const { service, event, clock } = await setup(true, classifiedConfig);
-    const edge = (entity: string, from = 'off', to = 'on') =>
-      service.acceptEvent(
-        event('state_changed', {
-          entity_id: entity,
-          old_state: { state: from },
-          new_state: { state: to },
-        }),
-      );
+    const { service, edge, clock } = await setup(true, classifiedConfig);
     for (let n = 0; n < 20; n++) {
       for (const entity of [
         'binary_sensor.entry_motion',
@@ -351,49 +343,22 @@ it.each(['person', 'animal', 'vehicle'])(
   },
 );
 it('never falls back to raw motion when an object detector is unavailable', async () => {
-  const { service, event } = await setup(true, classifiedConfig);
-  const edge = (entity: string, from: string, to: string) =>
-    service.acceptEvent(
-      event('state_changed', {
-        entity_id: entity,
-        old_state: { state: from },
-        new_state: { state: to },
-      }),
-    );
+  const { service, edge } = await setup(true, classifiedConfig);
   edge('binary_sensor.entry_person', 'off', 'unavailable');
   edge('binary_sensor.entry_motion', 'off', 'on');
   edge('binary_sensor.entry_person', 'unavailable', 'on');
   expect(service.snapshot('desk').active).toBeNull();
 });
 
-function classifiedEdge(
-  s: Awaited<ReturnType<typeof setup>>,
-  kind: string,
-  from = 'off',
-  to = 'on',
-  time = s.clock.now(),
-) {
-  s.service.acceptEvent(
-    s.event(
-      'state_changed',
-      {
-        entity_id: `binary_sensor.entry_${kind}`,
-        old_state: { state: from },
-        new_state: { state: to },
-      },
-      time,
-    ),
-  );
-}
 it('advertises sustained activity extension before the minimum and locks only one fixed extension at 30 seconds', async () => {
   const s = await setup(true, classifiedConfig);
-  classifiedEdge(s, 'person');
+  s.detected('person');
   const initial = s.service.snapshot('bed').active!;
   expect(initial.expiresAt).toBe(s.clock.now() + 60_000);
   s.clock.advanceBy(30_000);
   expect(s.service.snapshot('bed').active).toEqual(initial);
   s.clock.advanceBy(5_000);
-  classifiedEdge(s, 'person', 'on', 'off');
+  s.detected('person', 'on', 'off');
   expect(s.service.snapshot('bed').active).toEqual(initial);
   s.clock.advanceBy(24_999);
   expect(s.service.snapshot('bed').active).not.toBeNull();
@@ -403,10 +368,10 @@ it('advertises sustained activity extension before the minimum and locks only on
 });
 it('returns to the original minimum when activity ends before 30 seconds', async () => {
   const s = await setup(true, classifiedConfig);
-  classifiedEdge(s, 'person');
+  s.detected('person');
   const id = s.service.snapshot('bed').active!.id;
   s.clock.advanceBy(10_000);
-  classifiedEdge(s, 'person', 'on', 'off');
+  s.detected('person', 'on', 'off');
   expect(s.service.snapshot('bed').active).toMatchObject({
     id,
     expiresAt: s.clock.now() + 20_000,
@@ -425,17 +390,17 @@ it('counts only enabled categories for the same camera and permits a different c
   );
   const start = s.clock.now();
   s.service.show('bed', 'entry');
-  classifiedEdge(s, 'vehicle');
+  s.detected('vehicle');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(start + 30_000);
-  classifiedEdge(s, 'person');
-  classifiedEdge(s, 'animal');
+  s.detected('person');
+  s.detected('animal');
   s.clock.advanceBy(10_000);
-  classifiedEdge(s, 'person', 'on', 'off');
+  s.detected('person', 'on', 'off');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(start + 60_000);
-  classifiedEdge(s, 'animal', 'on', 'off');
+  s.detected('animal', 'on', 'off');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(start + 30_000);
   s.service.show('desk', 'front');
-  classifiedEdge(s, 'person');
+  s.detected('person');
   expect(s.service.snapshot('desk').active!.expiresAt).toBe(
     s.clock.now() + 30_000,
   );
@@ -458,22 +423,16 @@ it('uses trusted seeded activity for a manually opened view without replaying an
 it('never extends from stale reports, unavailable detectors, or unrelated raw motion', async () => {
   const s = await setup(true, classifiedConfig);
   s.service.show('bed', 'entry');
-  classifiedEdge(s, 'person', 'off', 'on', s.clock.now() - 10_001);
-  s.service.acceptEvent(
-    s.event('state_changed', {
-      entity_id: 'binary_sensor.entry_motion',
-      old_state: { state: 'off' },
-      new_state: { state: 'on' },
-    }),
-  );
+  s.detected('person', 'off', 'on', s.clock.now() - 10_001);
+  s.edge('binary_sensor.entry_motion');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(
     s.clock.now() + 30_000,
   );
-  classifiedEdge(s, 'animal');
+  s.detected('animal');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(
     s.clock.now() + 60_000,
   );
-  classifiedEdge(s, 'animal', 'on', 'unavailable');
+  s.detected('animal', 'on', 'unavailable');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(
     s.clock.now() + 30_000,
   );
@@ -482,15 +441,15 @@ it('never extends from stale reports, unavailable detectors, or unrelated raw mo
 });
 it('duplicates and repeated activity cannot slide the hard deadline or reopen an explicitly dismissed view', async () => {
   const s = await setup(true, classifiedConfig);
-  classifiedEdge(s, 'person');
+  s.detected('person');
   const initial = s.service.snapshot('bed').active!;
   for (let i = 0; i < 11; i++) {
     s.clock.advanceBy(5_000);
-    classifiedEdge(s, 'person', 'on', 'on');
+    s.detected('person', 'on', 'on');
     expect(s.service.snapshot('bed').active).toEqual(initial);
   }
   s.service.dismiss('bed');
-  classifiedEdge(s, 'animal');
+  s.detected('animal');
   expect(s.service.snapshot('bed').active).toBeNull();
   s.clock.advanceBy(5_000);
   expect(s.service.snapshot('desk').active).toBeNull();
@@ -498,7 +457,7 @@ it('duplicates and repeated activity cannot slide the hard deadline or reopen an
 });
 it('disconnection, unavailable cameras and settings opt-out immediately cancel extended views', async () => {
   const s = await setup(true, classifiedConfig);
-  classifiedEdge(s, 'person');
+  s.detected('person');
   s.clock.advanceBy(30_000);
   s.service.setConnected(false);
   expect(s.service.snapshot('bed').active).toBeNull();
@@ -510,13 +469,7 @@ it('disconnection, unavailable cameras and settings opt-out immediately cancel e
   ]);
   expect(s.service.snapshot('bed').active).toBeNull();
   s.service.show('bed', 'entry');
-  s.service.acceptEvent(
-    s.event('state_changed', {
-      entity_id: 'camera.entry',
-      old_state: { state: 'idle' },
-      new_state: { state: 'unavailable' },
-    }),
-  );
+  s.edge('camera.entry', 'idle', 'unavailable');
   expect(s.service.snapshot('bed').active).toBeNull();
 });
 it('scales both anchored bounds with the configured minimum and never persists the extension', async () => {
@@ -525,12 +478,12 @@ it('scales both anchored bounds with the configured minimum and never persists t
     { ...s.store.snapshot().settings, durationSeconds: 5 },
     s.store.snapshot().generation,
   );
-  classifiedEdge(s, 'person');
+  s.detected('person');
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(
     s.clock.now() + 10_000,
   );
   s.clock.advanceBy(5_000);
-  classifiedEdge(s, 'person', 'on', 'off');
+  s.detected('person', 'on', 'off');
   expect(s.service.snapshot('bed').active).not.toBeNull();
   const restarted = new CameraDashboardService(
     classifiedConfig,
@@ -549,7 +502,7 @@ it('extends at the minimum with an admitted future HA timestamp because activity
   const startedAt = s.clock.now();
   s.service.show('bed', 'entry');
   s.clock.advanceBy(29_000);
-  classifiedEdge(s, 'person', 'off', 'on', s.clock.now() + 2_000);
+  s.detected('person', 'off', 'on', s.clock.now() + 2_000);
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(startedAt + 60_000);
   s.clock.advanceBy(1_000);
   expect(s.service.snapshot('bed').active!.expiresAt).toBe(startedAt + 60_000);
@@ -586,10 +539,10 @@ it('locks earned activity extension before applying an OFF received after a dela
   }
   const clock = new DeferredClock(Date.parse('2026-10-21T12:00:00Z'));
   const s = await setup(true, classifiedConfig, clock);
-  classifiedEdge(s, 'person');
+  s.detected('person');
   const initial = s.service.snapshot('bed').active!;
   clock.advanceBy(35_000); // Host event loop has not delivered the 30s callback.
-  classifiedEdge(s, 'person', 'on', 'off');
+  s.detected('person', 'on', 'off');
   expect(s.service.snapshot('bed').active).toEqual(initial);
   clock.advanceBy(24_999);
   clock.flush();

@@ -1,11 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
+import {
+  LugnEngine,
+  type EngineOptions,
+} from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { LightingScene } from '../src/core/schemas.js';
+import {
+  disposeEnginesAfterEach,
+  presenceChanged,
+} from './support/lighting.js';
 
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
+const engines = disposeEnginesAfterEach();
 const targets = ['lighting.ceiling', 'lighting.desk'];
 const full: LightingScene = {
   id: 'scene.full',
@@ -30,21 +36,31 @@ const off: LightingScene = {
 function setup() {
   const clock = new FakeClock(Date.parse('2026-10-04T12:00:00+02:00'));
   const adapter = new SimulatedLightingAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: targets,
+  const engine = start(clock, {
     adapter,
     scenes: [full, partial, off],
     defaultSceneId: full.id,
   });
-  engines.push(engine);
   return { clock, adapter, engine };
 }
-async function presence(
-  engine: LugnEngine,
-  state: 'occupied' | 'confirmed_empty',
-) {
-  await engine.handlePresence({ type: 'presence.changed', presence: state });
+/** An engine over both targets, disposed after the test. */
+function start(clock: FakeClock, options: EngineOptions) {
+  const engine = new LugnEngine(clock, { deviceIds: targets, ...options });
+  engines.push(engine);
+  return engine;
 }
+const presence = (engine: LugnEngine, state: 'occupied' | 'confirmed_empty') =>
+  engine.handlePresence(presenceChanged(state));
+const ceiling = (engine: LugnEngine) =>
+  engine.state.lighting.devices['lighting.ceiling']!;
+const ceilingActivationHold = (
+  holds: ReadonlyArray<{ target: string; scope: string }> = [],
+) =>
+  holds.find(
+    (hold) =>
+      hold.target === 'lighting.ceiling' &&
+      hold.scope === 'lighting.activation',
+  );
 
 describe('preset intent boundaries', () => {
   it('retains a deleted active sleep preset through an expired restart', async () => {
@@ -57,28 +73,24 @@ describe('preset intent boundaries', () => {
         'lighting.desk': { power: true, brightness: 6, colorTemperature: 2700 },
       },
     };
-    const engine = new LugnEngine(clock, {
-      deviceIds: targets,
+    const engine = start(clock, {
       scenes: [full, sleep, off],
       defaultSceneId: full.id,
       continuityMs: 1000,
     });
-    engines.push(engine);
     await engine.activateScene(sleep.id, { type: 'user' });
     await presence(engine, 'confirmed_empty');
     engine.deleteSceneDefinition(sleep.id);
     const snapshot = engine.getLightingIntentSnapshot();
     const restoredClock = new FakeClock(clock.now() + 1001);
     const adapter = new SimulatedLightingAdapter(restoredClock);
-    const restored = new LugnEngine(restoredClock, {
-      deviceIds: targets,
+    const restored = start(restoredClock, {
       adapter,
       scenes: [full, off],
       defaultSceneId: full.id,
       restoredLightingIntent: snapshot,
       preserveRestoredSceneIds: [sleep.id],
     });
-    engines.push(restored);
     expect(restored.state.lighting.currentScene).toBeNull();
     expect(restored.getLightingIntentSnapshot().appliedScene?.id).toBe(
       sleep.id,
@@ -117,17 +129,15 @@ describe('preset intent boundaries', () => {
         mode === 'current' ? engine.getLightingIntentSnapshot() : beforeSave;
       if (mode === 'legacy') delete snapshot.appliedScene;
       const adapter = new SimulatedLightingAdapter(clock);
-      const restored = new LugnEngine(clock, {
-        deviceIds: targets,
+      const restored = start(clock, {
         scenes: [edited, partial, off],
         adapter,
         restoredLightingIntent: snapshot,
         preserveRestoredSceneIds: [full.id],
       });
-      engines.push(restored);
-      expect(
-        restored.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-      ).toEqual(full.lighting['lighting.ceiling']);
+      expect(ceiling(restored).effectiveDesired).toEqual(
+        full.lighting['lighting.ceiling'],
+      );
       expect(adapter.dispatched).toHaveLength(0);
       await presence(restored, 'occupied');
       expect(
@@ -136,9 +146,9 @@ describe('preset intent boundaries', () => {
         )?.values,
       ).toEqual(full.lighting['lighting.ceiling']);
       await restored.reapplyScene({ type: 'user' });
-      expect(
-        restored.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-      ).toEqual(edited.lighting['lighting.ceiling']);
+      expect(ceiling(restored).effectiveDesired).toEqual(
+        edited.lighting['lighting.ceiling'],
+      );
     },
   );
 
@@ -155,15 +165,13 @@ describe('preset intent boundaries', () => {
         },
       },
     };
-    const restored = new LugnEngine(clock, {
-      deviceIds: targets,
+    const restored = start(clock, {
       scenes: [edited, off],
       restoredLightingIntent: engine.getLightingIntentSnapshot(),
     });
-    engines.push(restored);
-    expect(
-      restored.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).toEqual(edited.lighting['lighting.ceiling']);
+    expect(ceiling(restored).effectiveDesired).toEqual(
+      edited.lighting['lighting.ceiling'],
+    );
   });
 
   it('carries omitted scene intent through a partial activation, restart and return', async () => {
@@ -171,12 +179,13 @@ describe('preset intent boundaries', () => {
     await engine.activateScene(full.id, { type: 'user' });
     const count = adapter.dispatched.length;
     const revision = await engine.activateScene(partial.id, { type: 'user' });
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).toEqual(full.lighting['lighting.ceiling']);
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.ownership.brightness,
-    ).toEqual({ kind: 'scene', revision });
+    expect(ceiling(engine).effectiveDesired).toEqual(
+      full.lighting['lighting.ceiling'],
+    );
+    expect(ceiling(engine).ownership.brightness).toEqual({
+      kind: 'scene',
+      revision,
+    });
     expect(
       adapter.dispatched
         .slice(count)
@@ -188,14 +197,12 @@ describe('preset intent boundaries', () => {
       full.lighting['lighting.ceiling'],
     );
     const restoredAdapter = new SimulatedLightingAdapter(clock);
-    const restored = new LugnEngine(clock, {
-      deviceIds: targets,
+    const restored = start(clock, {
       scenes: [full, partial, off],
       adapter: restoredAdapter,
       restoredLightingIntent: engine.getLightingIntentSnapshot(),
       preserveRestoredSceneIds: [partial.id],
     });
-    engines.push(restored);
     await presence(restored, 'occupied');
     expect(restoredAdapter.observed.get('lighting.ceiling')).toEqual(
       full.lighting['lighting.ceiling'],
@@ -205,35 +212,23 @@ describe('preset intent boundaries', () => {
   it('keeps omitted manual ownership and off activation holds across partial activation and restart', async () => {
     const { engine, clock } = setup();
     await engine.activateScene(off.id, { type: 'user', id: 'manual-off' });
-    const ceilingHold = engine
-      .getLightingIntentSnapshot()
-      .activationHolds?.find(
-        (hold) =>
-          hold.target === 'lighting.ceiling' &&
-          hold.scope === 'lighting.activation',
-      );
+    const ceilingHold = ceilingActivationHold(
+      engine.getLightingIntentSnapshot().activationHolds,
+    );
     await engine.setLighting(
       'lighting.ceiling',
       { brightness: 37 },
       { actor: { type: 'user', id: 'manual-level' }, source: 'test' },
     );
-    const original = structuredClone(
-      engine.state.lighting.devices['lighting.ceiling'],
-    );
+    const original = structuredClone(ceiling(engine));
     await engine.activateScene(partial.id, { type: 'user' });
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).toEqual(original?.effectiveDesired);
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.ownership.brightness,
-    ).toEqual(original?.ownership.brightness);
-    expect(
-      engine.state.intent.holds.find(
-        (hold) =>
-          hold.target === 'lighting.ceiling' &&
-          hold.scope === 'lighting.activation',
-      ),
-    ).toMatchObject(ceilingHold!);
+    expect(ceiling(engine).effectiveDesired).toEqual(original.effectiveDesired);
+    expect(ceiling(engine).ownership.brightness).toEqual(
+      original.ownership.brightness,
+    );
+    expect(ceilingActivationHold(engine.state.intent.holds)).toMatchObject(
+      ceilingHold!,
+    );
     expect(
       engine.state.intent.holds.some(
         (hold) =>
@@ -241,25 +236,16 @@ describe('preset intent boundaries', () => {
           hold.scope === 'lighting.activation',
       ),
     ).toBe(false);
-    const restored = new LugnEngine(clock, {
-      deviceIds: targets,
+    const restored = start(clock, {
       scenes: [full, partial, off],
       restoredLightingIntent: engine.getLightingIntentSnapshot(),
       preserveRestoredSceneIds: [partial.id],
     });
-    engines.push(restored);
-    expect(
-      restored.state.intent.holds.find(
-        (hold) =>
-          hold.target === 'lighting.ceiling' &&
-          hold.scope === 'lighting.activation',
-      ),
-    ).toMatchObject(ceilingHold!);
+    expect(ceilingActivationHold(restored.state.intent.holds)).toMatchObject(
+      ceilingHold!,
+    );
     await presence(restored, 'occupied');
-    expect(
-      restored.state.lighting.devices['lighting.ceiling']?.effectiveDesired
-        .power,
-    ).toBe(false);
+    expect(ceiling(restored).effectiveDesired.power).toBe(false);
     await restored.activateScene(off.id, { type: 'user' });
     expect(
       Object.values(restored.state.lighting.devices).every(
@@ -286,9 +272,9 @@ describe('preset intent boundaries', () => {
         ),
     ).toBe(false);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).toEqual(full.lighting['lighting.ceiling']);
+    expect(ceiling(engine).effectiveDesired).toEqual(
+      full.lighting['lighting.ceiling'],
+    );
     await presence(engine, 'occupied');
     expect(adapter.observed.get('lighting.ceiling')).toEqual(
       full.lighting['lighting.ceiling'],

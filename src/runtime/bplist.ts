@@ -90,15 +90,9 @@ export function parseBinaryPlist(
       const at = offsetOf(index);
       const marker = byte(at);
       const kind = marker >> 4;
-      switch (marker) {
-        case 0x00:
-          return null;
-        case 0x08:
-          return false;
-        case 0x09:
-          return true;
-        default:
-      }
+      if (marker === 0x00) return null;
+      if (marker === 0x08) return false;
+      if (marker === 0x09) return true;
       if (kind === 0x1) {
         const size = 1 << (marker & 0x0f);
         if (size > 8) return undefined;
@@ -136,34 +130,29 @@ export function parseBinaryPlist(
           text += String.fromCharCode(buffer.readUInt16BE(start + i * 2));
         return text;
       }
+      if (kind !== 0xa && kind !== 0xd) return undefined;
+      // An array or a dictionary: `length` references (keys, then values).
+      const { length, start } = lengthAndStart(at);
+      if (length > objectCount) return undefined;
+      const child = (slot: number): PlistValue | undefined =>
+        read(unsigned(start + slot * refSize, refSize), depth + 1);
+      const count = Math.min(length, MAX_ENTRIES);
       if (kind === 0xa) {
-        const { length, start } = lengthAndStart(at);
-        if (length > objectCount) return undefined;
         const items: PlistValue[] = [];
-        for (let i = 0; i < Math.min(length, MAX_ENTRIES); i += 1) {
-          const item = read(unsigned(start + i * refSize, refSize), depth + 1);
+        for (let i = 0; i < count; i += 1) {
+          const item = child(i);
           if (item !== undefined) items.push(item);
         }
         return items;
       }
-      if (kind === 0xd) {
-        const { length, start } = lengthAndStart(at);
-        if (length > objectCount) return undefined;
-        const entries: { [key: string]: PlistValue } = Object.create(null) as {
-          [key: string]: PlistValue;
-        };
-        for (let i = 0; i < Math.min(length, MAX_ENTRIES); i += 1) {
-          const key = read(unsigned(start + i * refSize, refSize), depth + 1);
-          const value = read(
-            unsigned(start + (length + i) * refSize, refSize),
-            depth + 1,
-          );
-          if (typeof key === 'string' && value !== undefined)
-            entries[key] = value;
-        }
-        return entries;
+      const entries = Object.create(null) as Record<string, PlistValue>;
+      for (let i = 0; i < count; i += 1) {
+        const key = child(i);
+        const value = child(length + i);
+        if (typeof key === 'string' && value !== undefined)
+          entries[key] = value;
       }
-      return undefined;
+      return entries;
     };
     return read(topObject, 0);
   } catch {

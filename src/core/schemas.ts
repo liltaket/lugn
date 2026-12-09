@@ -35,6 +35,9 @@ export const ProvenanceSchema = z.object({
 });
 export type Provenance = z.infer<typeof ProvenanceSchema>;
 
+const RgbChannel = z.number().int().min(0).max(255);
+const RgbSchema = z.tuple([RgbChannel, RgbChannel, RgbChannel]);
+
 export const AutomationHoldSchema = z.object({
   scope: z.enum(['music.playback', 'lighting.activation', 'lighting.property']),
   target: z.string(),
@@ -46,11 +49,7 @@ export const AutomationHoldSchema = z.object({
     z.literal('off'),
     z.boolean(),
     z.number(),
-    z.tuple([
-      z.number().int().min(0).max(255),
-      z.number().int().min(0).max(255),
-      z.number().int().min(0).max(255),
-    ]),
+    RgbSchema,
   ]),
   provenance: ProvenanceSchema,
   createdAt: z.number().nonnegative(),
@@ -78,13 +77,7 @@ export const LightingValuesSchema = z
     brightness: z.number().int().min(0).max(100).optional(),
     colorTemperature: z.number().int().min(1000).max(10000).optional(),
     // Either color field selects its mode; a command cannot request both.
-    rgb: z
-      .tuple([
-        z.number().int().min(0).max(255),
-        z.number().int().min(0).max(255),
-        z.number().int().min(0).max(255),
-      ])
-      .optional(),
+    rgb: RgbSchema.optional(),
   })
   .refine(
     (values) =>

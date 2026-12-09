@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SensorRejectedError,
@@ -16,6 +15,7 @@ import {
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { LugnHttpServer } from '../src/runtime/http-server.js';
+import { freePort } from './support/net.js';
 
 const configDocument = {
   version: 1,
@@ -341,17 +341,11 @@ describe('control panel presence routes', () => {
     stream?: Stl27lSensorStream;
     transport?: typeof fetch;
   }) {
-    const finder = createServer();
-    await new Promise<void>((resolve) =>
-      finder.listen(0, '127.0.0.1', resolve),
-    );
-    const address = finder.address();
-    if (!address || typeof address === 'string') throw new Error('no port');
-    await new Promise<void>((resolve) => finder.close(() => resolve()));
+    const port = await freePort();
     engine = new LugnEngine(new FakeClock(0));
     server = new LugnHttpServer({
       host: '127.0.0.1',
-      port: address.port,
+      port,
       bearerToken: 'local-test-token',
       engine,
       capabilities: new CapabilityRegistry(
@@ -369,7 +363,7 @@ describe('control panel presence routes', () => {
       integrations: () => ({}),
     });
     await server.start();
-    const origin = `http://127.0.0.1:${address.port}`;
+    const origin = `http://127.0.0.1:${port}`;
     const login = await fetch(`${origin}/ui/api/session`, {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -379,18 +373,21 @@ describe('control panel presence routes', () => {
     const cookie = `lugn_ui_session=${
       login.headers.get('set-cookie')?.match(/lugn_ui_session=([^;]+)/)?.[1]
     }`;
-    return { origin, csrfToken, cookie };
+    /** Whether the overview offers the sensor page. */
+    const sensorEnabled = async () =>
+      (
+        (await (
+          await fetch(`${origin}/ui/api/overview`, {
+            headers: { Cookie: cookie },
+          })
+        ).json()) as { presenceSensorEnabled: boolean }
+      ).presenceSensorEnabled;
+    return { origin, csrfToken, cookie, sensorEnabled };
   }
 
   it('hides the page when no sensor is configured', async () => {
-    const { origin, cookie } = await start({});
-    const overview = await fetch(`${origin}/ui/api/overview`, {
-      headers: { Cookie: cookie },
-    });
-    expect(
-      ((await overview.json()) as { presenceSensorEnabled: boolean })
-        .presenceSensorEnabled,
-    ).toBe(false);
+    const { origin, cookie, sensorEnabled } = await start({});
+    expect(await sensorEnabled()).toBe(false);
     const stream = await fetch(`${origin}/ui/api/presence-sensor/stream`, {
       headers: { Cookie: cookie },
     });
@@ -400,14 +397,8 @@ describe('control panel presence routes', () => {
   it('streams frames only to a signed-in session', async () => {
     const { sockets, factory } = fakeSockets();
     const stream = new Stl27lSensorStream('ws://sensor/ws/stream', factory);
-    const { origin, cookie } = await start({ stream });
-    const overview = await fetch(`${origin}/ui/api/overview`, {
-      headers: { Cookie: cookie },
-    });
-    expect(
-      ((await overview.json()) as { presenceSensorEnabled: boolean })
-        .presenceSensorEnabled,
-    ).toBe(true);
+    const { origin, cookie, sensorEnabled } = await start({ stream });
+    expect(await sensorEnabled()).toBe(true);
 
     const anonymous = await fetch(`${origin}/ui/api/presence-sensor/stream`);
     expect(anonymous.status).toBe(401);

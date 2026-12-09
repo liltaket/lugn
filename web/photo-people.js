@@ -9,13 +9,7 @@ const POLL_MS = 4000;
 /** A bundle older than this: Kuffe has gone quiet. */
 const QUIET_MS = 6 * 60 * 60 * 1000;
 
-const el = (id) => document.getElementById(id);
-function node(tag, className = '', text = '') {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
+const { el, node } = window.lugnKit;
 
 let data = null;
 let pollTimer = 0;
