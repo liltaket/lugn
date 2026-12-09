@@ -2,125 +2,19 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lightingFeedbackBrowserScript } from '../src/runtime/lighting-feedback-script.js';
+import { flush } from './support/async.js';
 import { runBrowserScript } from './support/browser-script.js';
+import {
+  HubElement as Element,
+  hubElements,
+  hubEventSources,
+  type HubListener as Listener,
+} from './support/hub-dom.js';
 
-type Listener = (event?: {
-  target?: Element;
-  pointerId?: number;
-  key?: string;
-  shiftKey?: boolean;
-  preventDefault?: () => void;
-}) => void;
-class Element {
-  textContent = '';
-  innerHTML = '';
-  className = '';
-  dataset: Record<string, string> = {};
-  hidden = false;
-  disabled = false;
-  checked = false;
-  value = '';
-  children: Element[] = [];
-  parentElement: Element | null = null;
-  attributes = new Map<string, string>();
-  listeners = new Map<string, Listener>();
-  classList = {
-    contains: (name: string) => this.className.split(' ').includes(name),
-    add: (...names: string[]) => {
-      for (const name of names)
-        if (!this.classList.contains(name))
-          this.className = `${this.className} ${name}`.trim();
-    },
-    remove: (...names: string[]) => {
-      this.className = this.className
-        .split(' ')
-        .filter((name) => name && !names.includes(name))
-        .join(' ');
-    },
-    toggle: (name: string, force?: boolean) => {
-      const on = force ?? !this.classList.contains(name);
-      if (on) this.classList.add(name);
-      else this.classList.remove(name);
-      return on;
-    },
-  };
-  /** A style declaration that remembers custom properties (set per test). */
-  withStyle(): this {
-    const values = new Map<string, string>();
-    (this as unknown as { style: unknown }).style = {
-      values,
-      setProperty: (name: string, value: string) => values.set(name, value),
-      removeProperty: (name: string) => values.delete(name),
-    };
-    return this;
-  }
-  prepend(...children: Element[]): void {
-    for (const child of children) child.remove();
-    this.children.unshift(...children);
-    for (const child of children) child.parentElement = this;
-  }
-  get firstElementChild() {
-    return this.children[0];
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes.set(name, value);
-  }
-  getAttribute(name: string) {
-    return this.attributes.get(name);
-  }
-  append(...children: Element[]) {
-    for (const child of children) {
-      child.remove();
-      child.parentElement = this;
-      this.children.push(child);
-    }
-  }
-  replaceChildren(...children: Element[]) {
-    for (const child of this.children) child.parentElement = null;
-    this.children = [];
-    this.append(...children);
-  }
-  remove() {
-    if (this.parentElement)
-      this.parentElement.children = this.parentElement.children.filter(
-        (item) => item !== this,
-      );
-    this.parentElement = null;
-  }
-  contains(element: Element): boolean {
-    return (
-      this === element || this.children.some((item) => item.contains(element))
-    );
-  }
-  closest(selector: string): Element | undefined {
-    return selector === 'button[data-scene]' && this.dataset['scene']
-      ? this
-      : this.parentElement?.closest(selector);
-  }
-  querySelector(selector: string): Element | undefined {
-    return (
-      this.children.find((item) => item.className === selector.slice(1)) ??
-      this.children.map((item) => item.querySelector(selector)).find(Boolean)
-    );
-  }
-  addEventListener(name: string, fn: Listener) {
-    this.listeners.set(name, fn);
-  }
-  focus = vi.fn();
-  click() {
-    if (!this.disabled) this.bubble({ target: this });
-  }
-  private bubble(event: { target: Element }) {
-    this.listeners.get('click')?.(event);
-    this.parentElement?.bubble(event);
-  }
-}
 const initial = JSON.parse(
   readFileSync(new URL('./fixtures/hub/state.json', import.meta.url), 'utf8'),
 );
-async function settle() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-}
+const settle = () => flush(40);
 function dashboard(hash = '', themed = false) {
   let payload = structuredClone(initial);
   let offline = false;
@@ -129,41 +23,18 @@ function dashboard(hash = '', themed = false) {
   let postStatus = 200;
   let postResponse: Record<string, unknown> = { accepted: true };
   let stateGets = 0;
-  const elements = new Map<string, Element>();
-  const get = (selector: string) => {
-    if (!elements.has(selector)) elements.set(selector, new Element());
-    return elements.get(selector)!;
-  };
+  const get = hubElements();
   if (themed) {
     get('#app-root').withStyle();
     get('.music-section').withStyle();
   }
-  get('#music-presets').append(
-    get('#music-preset-dj'),
-    get('#music-preset-optical'),
-    get('#music-details-button'),
-  );
   const documentListeners = new Map<string, Listener>();
   const windowListeners = new Map<string, Listener>();
   const calls: { url: string; body: Record<string, unknown> }[] = [];
-  const streams: Stream[] = [];
+  const { streams, EventSource } = hubEventSources();
   const reports: Record<string, unknown>[] = [];
   const scripts: Array<Element & { src?: string }> = [];
   const pager = new Element();
-  class Stream {
-    onmessage?: (event: { data: string; lastEventId?: string }) => void;
-    onerror?: () => void;
-    closed = false;
-    constructor(readonly url: string) {
-      streams.push(this);
-    }
-    close() {
-      this.closed = true;
-    }
-    emit(value: unknown, lastEventId = '') {
-      this.onmessage?.({ data: JSON.stringify(value), lastEventId });
-    }
-  }
   const context = createContext({
     location: { pathname: '/k/mock-only/', hash },
     document: {
@@ -187,7 +58,7 @@ function dashboard(hash = '', themed = false) {
       clearTimeout,
       setInterval,
       clearInterval,
-      EventSource: Stream,
+      EventSource,
       addEventListener: (name: string, fn: Listener) =>
         windowListeners.set(name, fn),
     },
@@ -1353,13 +1224,13 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
         title: item.children[0]?.textContent,
         description: item.children[1]?.textContent,
       }));
+    const morningPlan = () =>
+      summaries().find((item) => item.title === 'Morgonplan')?.description;
     expect(summaries()).toContainEqual({
       title: 'Morgonplan',
       description: expect.stringContaining('Planerad'),
     });
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('07:45 · Knapp + musik');
+    expect(morningPlan()).toContain('07:45 · Knapp + musik');
     expect(
       summaries().filter((item) => item.title === 'God morgon'),
     ).toHaveLength(0);
@@ -1374,9 +1245,7 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       music: false,
     };
     ui.render(data);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('07:45 · Ljus');
+    expect(morningPlan()).toContain('07:45 · Ljus');
     data.routines.bedtime.plan = { ...morning.bedtime.plan };
 
     const readyAt = data.generatedAt + 10 * 3600000;
@@ -1384,12 +1253,8 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
     data.routines.bedtime.ready = { until: readyAt, music: true };
     morning.bedtime.plan.at = data.generatedAt - 30 * 60000;
     ui.render(data);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('Redo · knapp');
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('07:45 + musik');
+    expect(morningPlan()).toContain('Redo · knapp');
+    expect(morningPlan()).toContain('07:45 + musik');
     expect(
       actions(ui.get('#context-list')).some(
         (button) => button.dataset['action'] === 'snooze',
@@ -1401,16 +1266,12 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       { routineId: 'bedtime-morning', at: data.generatedAt + 20 * 60000 },
     ];
     ui.render(data);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('Uppskjuten till');
+    expect(morningPlan()).toContain('Uppskjuten till');
 
     data.routines.next = [];
     morning.bedtime.plan = null;
     ui.render(data);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('Ingen morgon planerad');
+    expect(morningPlan()).toContain('Ingen morgon planerad');
 
     data.routines.runs = [
       {
@@ -1422,9 +1283,7 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       },
     ];
     ui.render(data);
-    const historyDescription = summaries().find(
-      (item) => item.title === 'Morgonplan',
-    )?.description;
+    const historyDescription = morningPlan();
     expect(historyDescription).toContain('Ingen morgon planerad');
     expect(historyDescription).toContain('Senast misslyckades');
     expect(historyDescription).toContain('bedtime_lights_unavailable');
@@ -1436,9 +1295,7 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       at: data.generatedAt + 8 * 3600000,
     };
     ui.render(data);
-    const plannedDescription =
-      summaries().find((item) => item.title === 'Morgonplan')?.description ??
-      '';
+    const plannedDescription = morningPlan() ?? '';
     expect(plannedDescription.indexOf('Planerad')).toBeLessThan(
       plannedDescription.indexOf('Senast misslyckades'),
     );
@@ -1447,13 +1304,9 @@ describe('Hub bedtime and morning flow (simulated DOM and network)', () => {
       { routineId: 'bedtime-morning', status: 'running', stepIndex: 0 },
     ];
     ui.render(data);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('Pågår');
+    expect(morningPlan()).toContain('Pågår');
     runInContext("setConnection('offline', 'test offline')", ui.context);
-    expect(
-      summaries().find((item) => item.title === 'Morgonplan')?.description,
-    ).toContain('Frånkopplad');
+    expect(morningPlan()).toContain('Frånkopplad');
     runInContext("setConnection('connected', 'test connected')", ui.context);
     data.routines.runs = [
       { routineId: 'bedtime-night', status: 'running', stepIndex: 1 },

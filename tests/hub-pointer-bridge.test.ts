@@ -192,6 +192,10 @@ class FakeWebSocket {
   receive(message: Record<string, unknown>): void {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
+  /** The agent's button message. */
+  button(button: string, down: boolean, x: number, y: number): void {
+    this.receive({ t: 'button', button, down, x, y });
+  }
   close(): void {
     this.readyState = 3;
     this.onclose?.();
@@ -540,26 +544,14 @@ describe('Hub pointer bridge page script', () => {
     page.runFrames();
     page.advance(500);
     const before = moves();
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 100,
-      y: 100,
-    });
+    page.socket.button('left', true, 100, 100);
     for (let x = 140; x <= 500; x += 40) {
       page.socket.receive({ t: 'move', x, y: 100 });
       page.advance(200);
       page.runFrames();
     }
     expect(moves()).toBe(before);
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: false,
-      x: 500,
-      y: 100,
-    });
+    page.socket.button('left', false, 500, 100);
     page.advance(500);
     page.socket.receive({ t: 'move', x: 600, y: 100 });
     page.advance(16);
@@ -671,13 +663,7 @@ describe('Hub pointer bridge page script', () => {
     page.document.hit = button;
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
     expect(page.hitTests()).toBe(0);
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 12,
-      y: 12,
-    });
+    page.socket.button('left', true, 12, 12);
     expect(page.hitTests()).toBe(1);
     expect(button.hasAttribute('data-pointer-hover')).toBe(true);
     expect(button.hasAttribute('data-pointer-pressed')).toBe(true);
@@ -809,23 +795,11 @@ describe('Hub pointer bridge page script', () => {
     );
     page.document.hit = label;
     page.socket.receive({ t: 'enter', x: 1279, y: 300 });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 50,
-      y: 60,
-    });
+    page.socket.button('left', true, 50, 60);
     expect(button.hasAttribute('data-pointer-pressed')).toBe(true);
     page.socket.receive({ t: 'move', x: 52, y: 61 });
     page.runFrames();
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: false,
-      x: 52,
-      y: 61,
-    });
+    page.socket.button('left', false, 52, 61);
     expect(button.hasAttribute('data-pointer-pressed')).toBe(false);
     expect(page.document.log.map((entry) => entry.type)).toEqual([
       'pointerdown',
@@ -860,20 +834,8 @@ describe('Hub pointer bridge page script', () => {
     const page = await connected(false);
     page.document.hit = page.document.element('button');
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 10,
-      y: 10,
-    });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: false,
-      x: 10,
-      y: 10,
-    });
+    page.socket.button('left', true, 10, 10);
+    page.socket.button('left', false, 10, 10);
     const pointer = page.document.log.filter((entry) =>
       entry.type.startsWith('pointer'),
     );
@@ -894,21 +856,9 @@ describe('Hub pointer bridge page script', () => {
     const second = page.document.element('button');
     page.document.hit = first;
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 10,
-      y: 10,
-    });
+    page.socket.button('left', true, 10, 10);
     page.document.hit = second;
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: false,
-      x: 90,
-      y: 10,
-    });
+    page.socket.button('left', false, 90, 10);
     const types = page.document.log.map((entry) => entry.type);
     expect(types).toContain('pointerup');
     expect(types).not.toContain('click');
@@ -926,13 +876,7 @@ describe('Hub pointer bridge page script', () => {
     );
     page.document.hit = button;
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 10,
-      y: 10,
-    });
+    page.socket.button('left', true, 10, 10);
     expect(held.size).toBe(1);
     page.socket.receive({ t: 'leave' });
     expect(held.size).toBe(0);
@@ -944,13 +888,7 @@ describe('Hub pointer bridge page script', () => {
     ]);
 
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
-    page.socket.receive({
-      t: 'button',
-      button: 'left',
-      down: true,
-      x: 10,
-      y: 10,
-    });
+    page.socket.button('left', true, 10, 10);
     expect(held.size).toBe(1);
     const before = page.timers.length;
     const reconnects = () =>
@@ -978,27 +916,9 @@ describe('Hub pointer bridge page script', () => {
     );
     page.document.hit = page.document.element('div');
     page.socket.receive({ t: 'enter', x: 10, y: 10 });
-    page.socket.receive({
-      t: 'button',
-      button: 'right',
-      down: true,
-      x: 10,
-      y: 10,
-    });
-    page.socket.receive({
-      t: 'button',
-      button: 'right',
-      down: false,
-      x: 10,
-      y: 10,
-    });
-    page.socket.receive({
-      t: 'button',
-      button: 'middle',
-      down: true,
-      x: 10,
-      y: 10,
-    });
+    page.socket.button('right', true, 10, 10);
+    page.socket.button('right', false, 10, 10);
+    page.socket.button('middle', true, 10, 10);
     expect(keys).toEqual(['Escape']);
     expect(page.document.log[0]!.target).toBe(page.document.body);
     expect(page.document.log[0]!.event).toBeInstanceOf(FakeKeyboardEvent);
@@ -1404,13 +1324,7 @@ describe('Hub pointer bridge page script', () => {
 
       // Escape closed what was under the cursor.
       page.document.hit = page.document.element('div');
-      page.socket.receive({
-        t: 'button',
-        button: 'right',
-        down: true,
-        x: 200,
-        y: 250,
-      });
+      page.socket.button('right', true, 200, 250);
       page.advance(300);
       expect(button.hasAttribute('data-pointer-hover')).toBe(false);
       expect(page.shown()).toHaveLength(0);
