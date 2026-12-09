@@ -1,4 +1,8 @@
-import type { LightingProperty, LightingValues } from './schemas.js';
+import {
+  LightingProperties,
+  type LightingProperty,
+  type LightingValues,
+} from './schemas.js';
 
 /** Readback allows two brightness points, 1% Kelvin error and two RGB levels. */
 export function lightingFeedbackMatches(
@@ -36,6 +40,21 @@ export function lightingFeedbackMatches(
     desired > 0 &&
     Math.abs(observed - desired) * 100 <= desired
   );
+}
+
+/** Feedback misses a desired property; an off light compares only power. */
+export function lightingFeedbackMismatch(
+  desired: LightingValues,
+  observed: LightingValues,
+): boolean {
+  return LightingProperties.some((property) => {
+    if (desired.power === false && property !== 'power') return false;
+    const value = desired[property];
+    return (
+      value !== undefined &&
+      !lightingFeedbackMatches(property, value, observed[property])
+    );
+  });
 }
 
 /** Color modes replace each other; partial power/brightness updates retain color. */

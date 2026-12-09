@@ -51,6 +51,7 @@ import {
 import type { Clock, TimerHandle } from '../core/clock.js';
 import {
   lightingFeedbackMatches,
+  lightingFeedbackMismatch,
   lightingIntentMatches,
   mergeLightingValues,
   withLightingColor,
@@ -567,6 +568,24 @@ export class LugnEngine {
     this.goveeRotationTimers.delete(target);
   }
 
+  /** The rotation step `controlId` still owns a lit, unheld light. */
+  private goveeRotationCurrent(
+    target: string,
+    govee: NonNullable<DeviceLightingState['govee']>,
+    controlId: string,
+    permitted: ExecutionGuard,
+  ): boolean {
+    const device = this.requireDevice(target);
+    return (
+      permitted() &&
+      device.govee === govee &&
+      govee.controlId === controlId &&
+      !device.externalControl &&
+      device.effectiveDesired.power === true &&
+      !this.holds.blocks('lighting.activation', target)
+    );
+  }
+
   /** Timers are session state; durable intent alone never grants illumination. */
   private scheduleGoveeRotation(
     target: string,
@@ -578,17 +597,8 @@ export class LugnEngine {
     const rotation = govee.intent.rotation;
     const controlId = govee.controlId;
     if (!rotation || !controlId || !permitted()) return;
-    const current = () => {
-      const device = this.requireDevice(target);
-      return (
-        permitted() &&
-        device.govee === govee &&
-        govee.controlId === controlId &&
-        !device.externalControl &&
-        device.effectiveDesired.power === true &&
-        !this.holds.blocks('lighting.activation', target)
-      );
-    };
+    const current = () =>
+      this.goveeRotationCurrent(target, govee, controlId, permitted);
     const timer = this.clock.setTimeout(() => {
       if (this.goveeRotationTimers.get(target) !== timer) return;
       this.goveeRotationTimers.delete(target);
@@ -617,17 +627,8 @@ export class LugnEngine {
     govee.controlId = controlId;
     govee.activeEffect = effect;
     govee.status = 'pending';
-    const current = () => {
-      const device = this.requireDevice(target);
-      return (
-        permitted() &&
-        device.govee === govee &&
-        govee.controlId === controlId &&
-        !device.externalControl &&
-        device.effectiveDesired.power === true &&
-        !this.holds.blocks('lighting.activation', target)
-      );
-    };
+    const current = () =>
+      this.goveeRotationCurrent(target, govee, controlId, permitted);
     // Register before dispatch/publication can yield to an external handoff.
     const promise = Promise.resolve().then(async () => {
       if (!current()) return;
@@ -1682,12 +1683,8 @@ export class LugnEngine {
     if (!observation.available) return undefined;
     const source = observation.values.source;
     const commands = this.musicController.state.commands;
-    let command: MusicCommandRecord | undefined;
-
-    // Bolt optimization: Iterating backward avoids O(N) allocation overhead compared to [...arr].reverse().find()
-    for (let i = commands.length - 1; i >= 0; i--) {
-      const item = commands[i]!;
-      if (
+    const command = commands.findLast(
+      (item) =>
         item.target === observation.target &&
         !['failed', 'superseded'].includes(item.status) &&
         observation.observedAt >= item.issuedAt &&
@@ -1704,13 +1701,8 @@ export class LugnEngine {
               source?.toLowerCase() ===
                 (item.requested.value === 'spotify_dj'
                   ? 'spotify'
-                  : 'optical'))))
-      ) {
-        command = item;
-        break;
-      }
-    }
-
+                  : 'optical')))),
+    );
     if (command) {
       this.attributedMusicSourceCommands.add(command.id);
       for (const id of this.attributedMusicSourceCommands)
@@ -5952,15 +5944,7 @@ export class LugnEngine {
         !this.targetIntentCanRunWhileEmpty(revision, target);
       if (!emptyOff && !this.canReconcileLightingTarget(target)) continue;
       const desired = emptyOff ? { power: false } : device.effectiveDesired;
-      const mismatch = LightingProperties.some((property) => {
-        if (desired.power === false && property !== 'power') return false;
-        const value = desired[property];
-        return (
-          value !== undefined &&
-          !lightingFeedbackMatches(property, value, device.observed[property])
-        );
-      });
-      if (!mismatch) continue;
+      if (!lightingFeedbackMismatch(desired, device.observed)) continue;
       // Never overlap a transport call or interrupt a still-active retry batch.
       const pending = this.ledger.records.filter(
         (command) => command.target === target && command.status === 'pending',
@@ -6150,6 +6134,25 @@ export class LugnEngine {
   }
 
   private hasRetryableLightingMismatch(revision: number): boolean {
+    return this.hasUndeliveredLightingMismatch(
+      revision,
+      (availability) =>
+        availability !== 'unavailable' && availability !== 'degraded',
+    );
+  }
+
+  private hasUnavailableLightingMismatch(revision: number): boolean {
+    return this.hasUndeliveredLightingMismatch(
+      revision,
+      (availability) => availability === 'unavailable',
+    );
+  }
+
+  /** A reconcilable target in `counts` still mismatches with attempts left. */
+  private hasUndeliveredLightingMismatch(
+    revision: number,
+    counts: (availability: DeviceLightingState['availability']) => boolean,
+  ): boolean {
     if (
       revision !== this.state.lighting.sceneRevision ||
       (this.shouldRemainPhysicallyEmpty() &&
@@ -6168,19 +6171,9 @@ export class LugnEngine {
         !this.targetIntentCanRunWhileEmpty(revision, target)
       )
         continue;
-      const hasMismatch = LightingProperties.some((property) => {
-        if (device.effectiveDesired.power === false && property !== 'power')
-          return false;
-        const desired = device.effectiveDesired[property];
-        return (
-          desired !== undefined &&
-          !lightingFeedbackMatches(property, desired, device.observed[property])
-        );
-      });
       if (
-        !hasMismatch ||
-        device.availability === 'unavailable' ||
-        device.availability === 'degraded'
+        !counts(device.availability) ||
+        !lightingFeedbackMismatch(device.effectiveDesired, device.observed)
       )
         continue;
       const key = this.lightingDeliveryKey(revision, target);
@@ -6206,19 +6199,7 @@ export class LugnEngine {
           (this.lightingDeliveryAttempts.get(key) ?? 0) <
             maxLightingDeliveryAttempts &&
           device.availability !== 'degraded' &&
-          LightingProperties.some((property) => {
-            if (device.effectiveDesired.power === false && property !== 'power')
-              return false;
-            const desired = device.effectiveDesired[property];
-            return (
-              desired !== undefined &&
-              !lightingFeedbackMatches(
-                property,
-                desired,
-                device.observed[property],
-              )
-            );
-          })
+          lightingFeedbackMismatch(device.effectiveDesired, device.observed)
         );
       })
       .map(([target]) => {
@@ -6229,44 +6210,6 @@ export class LugnEngine {
         return this.convergenceTimeoutMs - (this.clock.now() - startedAt);
       });
     return Math.max(0, remaining.length ? Math.min(...remaining) : 0);
-  }
-
-  private hasUnavailableLightingMismatch(revision: number): boolean {
-    if (
-      revision !== this.state.lighting.sceneRevision ||
-      (this.shouldRemainPhysicallyEmpty() &&
-        !this.sceneIntentCanRunWhileEmpty(revision) &&
-        !this.windowCanRunWhileEmpty() &&
-        this.manualLightingWhileEmpty.size === 0)
-    )
-      return false;
-    for (const [target, device] of Object.entries(
-      this.state.lighting.devices,
-    )) {
-      if (!this.canReconcileLightingTarget(target)) continue;
-      if (this.hasEnforcedLightingTransport(target)) continue;
-      if (
-        this.shouldRemainPhysicallyEmpty() &&
-        !this.targetIntentCanRunWhileEmpty(revision, target)
-      )
-        continue;
-      if (device.availability !== 'unavailable') continue;
-      const hasMismatch = LightingProperties.some((property) => {
-        if (device.effectiveDesired.power === false && property !== 'power')
-          return false;
-        const desired = device.effectiveDesired[property];
-        return (
-          desired !== undefined &&
-          !lightingFeedbackMatches(property, desired, device.observed[property])
-        );
-      });
-      if (!hasMismatch) continue;
-      const key = this.lightingDeliveryKey(revision, target);
-      const attempts = this.lightingDeliveryAttempts.get(key) ?? 0;
-      if (attempts < maxLightingDeliveryAttempts) return true;
-      this.markLightingDeliveryExhausted(key, target, attempts);
-    }
-    return false;
   }
 
   private isCurrentLightingDeliveryIntent(

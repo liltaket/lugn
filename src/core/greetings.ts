@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 import type { HubSceneSkin } from './hub-rules.js';
+import { stockholmParts } from './stockholm-time.js';
 
 const MonthDaySchema = z
   .string()
@@ -34,36 +35,15 @@ export const GreetingsConfigSchema = z
   .default({ birthdays: [], days: [] });
 export type GreetingsConfig = z.output<typeof GreetingsConfigSchema>;
 
-type DateParts = { year: number; month: number; day: number; weekday: number };
-
-const dateFormat = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Europe/Stockholm',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  weekday: 'short',
-});
-const WEEKDAY_INDEX: Record<string, number> = {
-  Mon: 1,
-  Tue: 2,
-  Wed: 3,
-  Thu: 4,
-  Fri: 5,
-  Sat: 6,
-  Sun: 0,
-};
-
 /** The Stockholm calendar date at `at`; `weekday` is 0 for Sunday. */
-export function stockholmDate(at: number): DateParts {
-  const parts: DateParts = { year: 0, month: 0, day: 0, weekday: 0 };
-  for (const part of dateFormat.formatToParts(at)) {
-    if (part.type === 'year') parts.year = Number(part.value);
-    else if (part.type === 'month') parts.month = Number(part.value);
-    else if (part.type === 'day') parts.day = Number(part.value);
-    else if (part.type === 'weekday')
-      parts.weekday = WEEKDAY_INDEX[part.value] ?? 0;
-  }
-  return parts;
+export function stockholmDate(at: number): {
+  year: number;
+  month: number;
+  day: number;
+  weekday: number;
+} {
+  const { year, month, day, weekday } = stockholmParts(at);
+  return { year, month, day, weekday };
 }
 
 /** Easter Sunday (the Gregorian computus, Meeus/Jones/Butcher). */

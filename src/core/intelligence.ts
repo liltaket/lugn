@@ -3,6 +3,7 @@ import {
   ComputerDeviceIdSchema,
   type ComputerObservation,
 } from './computer.js';
+import { StatusError } from './status-error.js';
 
 const Text = z.string().trim().min(1).max(512);
 export const IntelligenceSettingsSchema = z
@@ -128,14 +129,7 @@ export interface IntelligenceSettingsRepository {
     expectedGeneration: string,
   ): Promise<IntelligenceSettingsDocument>;
 }
-export class IntelligenceError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class IntelligenceError extends StatusError {}
 
 /** v1 has no mute, volume or sample-level evidence: this can justify a suggestion only. */
 export function corroboratedMedia(computer: ComputerObservation): {
