@@ -434,3 +434,23 @@ fn write_synthetic() {
         .unwrap();
     }
 }
+
+/// The example datagram in `agents/linux/protocol/lgau-v2.example.hex`, which
+/// Lugn's decoder test reads, is what this analyser sends after 10 s of a
+/// 120 BPM pattern. After a change to the analysis, rewrite it with
+/// `LGAU_WRITE=1 cargo test the_example_datagram`.
+#[test]
+fn the_example_datagram_is_current() {
+    let (hits, _) = song(120.0, 10.0, true);
+    let samples = render(&hits, 10.0, false);
+    let mut a = Analyser::new();
+    a.feed(&samples, |_| {});
+    let p = a.packet(7);
+    let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/lgau-v2.example.hex");
+    if std::env::var_os("LGAU_WRITE").is_some() {
+        std::fs::write(path, format!("{hex}\n")).unwrap();
+    }
+    let stored = std::fs::read_to_string(path).unwrap();
+    assert_eq!(stored.trim(), hex, "rewrite with LGAU_WRITE=1");
+}

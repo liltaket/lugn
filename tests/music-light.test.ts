@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { AudioFeaturesReceiver } from '../src/adapters/audio-features.js';
 import { decodeLgau, encodeLgau, LGAU_BYTES } from '../src/adapters/lgau.js';
@@ -102,6 +103,32 @@ describe('LGAU v2 datagram', () => {
     expect(Array.from(encodeLgau(decodeLgau(bytes)!))).toEqual(
       Array.from(bytes),
     );
+  });
+
+  it('decodes what the Rust analyser sends (agents/linux/protocol/lgau-v2.example.hex)', () => {
+    // Written by the analyser's own test after 10 s of a 120 BPM pattern.
+    const hex = readFileSync(
+      new URL('../agents/linux/protocol/lgau-v2.example.hex', import.meta.url),
+      'utf8',
+    ).trim();
+    const bytes = Uint8Array.from(
+      hex.match(/../g)!.map((pair) => parseInt(pair, 16)),
+    );
+    const d = decodeLgau(bytes)!;
+    expect(d).not.toBeNull();
+    expect(d.seq).toBe(7);
+    expect(d.senderMs).toBe(10_000);
+    expect(d.silent).toBe(false);
+    expect(d.gridTrusted).toBe(true);
+    expect(Math.abs(d.tempoBpm - 120)).toBeLessThan(2);
+    expect(d.nextBeatMs).toBeLessThanOrEqual(500);
+    expect(d.nextBeatIndex).toBeGreaterThanOrEqual(0);
+    expect(d.events.length).toBe(4);
+    const ages = d.events.map((event) => event.ageMs);
+    expect([...ages].sort((a, b) => a - b)).toEqual(ages);
+    expect(d.events.map((event) => event.type)).toContain('beat');
+    expect(d.loudDb).toBeGreaterThan(-60);
+    expect(Array.from(encodeLgau(d))).toEqual(Array.from(bytes));
   });
 
   it('rejects a wrong length, magic or version', () => {
