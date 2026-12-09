@@ -137,6 +137,12 @@ export type EngineOptions = {
   /** Policy volume changes on a playing player fade by default; false sends them at once. */
   musicAutomaticFades?: boolean;
   convergenceTimeoutMs?: number;
+  /**
+   * Lamp reports publish at once when nothing has been published for this
+   * long (ms); reports within it are published together when it ends. 0
+   * publishes every report at once. Default 0.
+   */
+  reportPublicationIntervalMs?: number;
   retryDelayMs?: number;
   continuityMs?: number;
   roomSessionContinuityMs?: number;
@@ -775,6 +781,48 @@ export class LugnEngine {
     else delete device.govee;
   }
 
+  /**
+   * True when the vendor static colour reset would repeat the one Lugn last
+   * delivered: no effect, handoff, explicit static preset or mismatching
+   * report since, and both ceiling zones known to be lit. Each reset is a
+   * cloud call in the lamp's queue, so a dial turn must not send one a step.
+   */
+  private goveeStaticColorDelivered(
+    target: string,
+    color: GoveeStaticColor,
+  ): boolean {
+    if (this.goveeTransitionTargets.has(target)) return false;
+    if (this.goveeStaticColors.get(target) !== JSON.stringify(color))
+      return false;
+    if (!this.adapter.goveeCapabilities?.[target]?.zones) return true;
+    const zones = this.goveeZoneMasks.get(target);
+    return zones?.main === true && zones.ring === true;
+  }
+
+  /**
+   * A report whose colour differs from the delivered vendor static colour
+   * (another app, a vendor scene that Matter happens to show) makes it
+   * unknown, so the next positive command resets the vendor mode again.
+   */
+  private forgetMismatchedGoveeStaticColor(
+    observation: LightingObservation,
+  ): void {
+    const delivered = this.goveeStaticColors.get(observation.target);
+    if (delivered === undefined) return;
+    const color = JSON.parse(delivered) as GoveeStaticColor;
+    const { rgb, colorTemperature } = observation.values;
+    if (
+      (rgb !== undefined && !lightingFeedbackMatches('rgb', color.rgb, rgb)) ||
+      (colorTemperature !== undefined &&
+        !lightingFeedbackMatches(
+          'colorTemperature',
+          color.colorTemperature,
+          colorTemperature,
+        ))
+    )
+      this.goveeStaticColors.delete(observation.target);
+  }
+
   /** The requested white/RGB for a vendor static mode; the adapter clamps Kelvin. */
   private goveeStaticColor(
     target: string,
@@ -889,6 +937,10 @@ export class LugnEngine {
   private readonly pendingPublicationDomains = new Set<
     StateUpdate['domains'][number]
   >();
+  private readonly reportPublicationIntervalMs: number;
+  /** Monotonic time of the last state publication. */
+  private lastPublishedAt = Number.NEGATIVE_INFINITY;
+  private reportPublicationTimer: TimerHandle | undefined;
   private readonly intentByRevision = new Map<number, IntentProvenance>();
   private readonly fastPathEventByCommand = new Map<string, string>();
   private readonly acceptedLightingCommandIds = new Set<string>();
@@ -931,6 +983,7 @@ export class LugnEngine {
     options: EngineOptions = {},
   ) {
     this.convergenceTimeoutMs = options.convergenceTimeoutMs ?? 60_000;
+    this.reportPublicationIntervalMs = options.reportPublicationIntervalMs ?? 0;
     this.retryDelayMs = options.retryDelayMs ?? 2_000;
     this.holds = new AutomationHolds(clock);
     this.continuityMs = options.continuityMs ?? 20 * 60_000;
@@ -1623,8 +1676,11 @@ export class LugnEngine {
     for (const hold of restoredIntent?.activationHolds ?? [])
       this.holds.restoreLightingActivation(hold);
     this.unsubscribers.push(
+      // A lamp's report and the reconciliation it starts (synchronous unless
+      // it sends something) publish once together, and reports in quick
+      // succession share one publication (`reportPublicationIntervalMs`).
       this.adapter.subscribe((observation) =>
-        this.handleObservation(observation),
+        this.batchReportPublications(() => this.handleObservation(observation)),
       ),
       this.switchAdapter.subscribe((observation) =>
         this.handleSwitchObservation(observation),
@@ -4029,6 +4085,9 @@ export class LugnEngine {
 
   dispose(): void {
     this.disposed = true;
+    if (this.reportPublicationTimer !== undefined)
+      this.clock.clearTimeout(this.reportPublicationTimer);
+    this.reportPublicationTimer = undefined;
     for (const device of Object.values(this.state.lighting.devices))
       delete device.goveeStaticControlId;
     for (const target of this.goveeRotationTimers.keys())
@@ -4608,10 +4667,13 @@ export class LugnEngine {
         this.requireDevice(target).effectiveDesired.power === true &&
         isCurrent()
       ) {
-        staticColor = this.goveeStaticColor(target, values);
-        staticControlId = randomUUID();
-        this.requireDevice(target).goveeStaticControlId = staticControlId;
-        this.publish(['lighting']);
+        const color = this.goveeStaticColor(target, values);
+        if (!this.goveeStaticColorDelivered(target, color)) {
+          staticColor = color;
+          staticControlId = randomUUID();
+          this.requireDevice(target).goveeStaticControlId = staticControlId;
+          this.publish(['lighting']);
+        }
       }
       const goveeZonesOnly = Boolean(
         govee?.intent.zones && !govee.intent.effect && !govee.intent.rotation,
@@ -4889,6 +4951,7 @@ export class LugnEngine {
   private handleObservation(observation: LightingObservation): void {
     const device = this.state.lighting.devices[observation.target];
     if (!device) return;
+    this.forgetMismatchedGoveeStaticColor(observation);
     if (observation.commandId) {
       this.inFlightLightingCommandIds.delete(observation.commandId);
       this.acceptedLightingCommandIds.delete(observation.commandId);
@@ -5683,6 +5746,10 @@ export class LugnEngine {
       this.publishUpdate(domains);
       return;
     }
+    // Domains held back by a report window go out with this publication.
+    for (const domain of this.pendingPublicationDomains)
+      if (!domains.includes(domain)) domains.push(domain);
+    this.pendingPublicationDomains.clear();
     // Decide from the originating domains, before lighting ownership adds intent.
     // Lighting-only publishes must not recompute music policies or history.
     const refreshMusic =
@@ -5799,19 +5866,64 @@ export class LugnEngine {
       return work();
     } finally {
       this.publicationBatchDepth -= 1;
-      if (
-        this.publicationBatchDepth === 0 &&
-        this.pendingPublicationDomains.size > 0
-      ) {
-        const domains = [...this.pendingPublicationDomains];
-        // A subscriber can synchronously publish again during the flush.
-        this.pendingPublicationDomains.clear();
-        this.publish(domains);
-      }
+      this.flushPublicationBatch();
+    }
+  }
+
+  /**
+   * Like `batchPublications`, for lamp reports: their publication goes out at
+   * once unless the state was published less than
+   * `reportPublicationIntervalMs` ago; then it waits for the interval to end
+   * and carries every report that arrived meanwhile. Each publication clones
+   * and validates the lighting, command and diagnostic history and wakes every
+   * subscriber, which on the Pi costs more than a lamp's whole round trip.
+   * Only the publication waits: the engine has already acted on the report.
+   */
+  private batchReportPublications<T>(work: () => T): T {
+    this.publicationBatchDepth += 1;
+    try {
+      return work();
+    } finally {
+      this.publicationBatchDepth -= 1;
+      this.flushReportPublications();
+    }
+  }
+
+  private flushReportPublications(): void {
+    if (
+      this.publicationBatchDepth > 0 ||
+      this.pendingPublicationDomains.size === 0
+    )
+      return;
+    const wait =
+      this.lastPublishedAt +
+      this.reportPublicationIntervalMs -
+      this.clock.monotonicNow();
+    if (wait <= 0 || this.disposed) {
+      this.flushPublicationBatch();
+      return;
+    }
+    if (this.reportPublicationTimer !== undefined) return;
+    this.reportPublicationTimer = this.clock.setTimeout(() => {
+      this.reportPublicationTimer = undefined;
+      if (!this.disposed) this.flushPublicationBatch();
+    }, wait);
+  }
+
+  private flushPublicationBatch(): void {
+    if (
+      this.publicationBatchDepth === 0 &&
+      this.pendingPublicationDomains.size > 0
+    ) {
+      const domains = [...this.pendingPublicationDomains];
+      // A subscriber can synchronously publish again during the flush.
+      this.pendingPublicationDomains.clear();
+      this.publish(domains);
     }
   }
 
   private publishUpdate(domains: StateUpdate['domains']): void {
+    this.lastPublishedAt = this.clock.monotonicNow();
     this.state.revision += 1;
     this.state.updatedAt = this.clock.now();
     const patch: StateUpdate['patch'] = {};
