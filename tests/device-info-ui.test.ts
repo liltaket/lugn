@@ -1,34 +1,13 @@
 import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { runBrowserScript } from './support/browser-script.js';
-
-class Element {
-  hidden = false;
-  className = '';
-  textContent = '';
-  dataset: Record<string, string> = {};
-  children: Element[] = [];
-  constructor(readonly tag = 'div') {}
-  append(...children: Element[]) {
-    this.children.push(...children);
-  }
-  replaceChildren(...children: Element[]) {
-    this.children = [...children];
-  }
-  /** All text below this element, one entry per element with text. */
-  texts(): string[] {
-    return [
-      ...(this.textContent ? [this.textContent] : []),
-      ...this.children.flatMap((child) => child.texts()),
-    ];
-  }
-}
+import { PanelElement } from './support/panel-dom.js';
 
 function setup() {
-  const section = new Element('section');
+  const section = new PanelElement('section');
   section.hidden = true;
-  const list = new Element();
-  const elements: Record<string, Element> = {
+  const list = new PanelElement();
+  const elements: Record<string, PanelElement> = {
     'device-info-section': section,
     'device-info-list': list,
   };
@@ -38,7 +17,7 @@ function setup() {
     window: { lugnPanel: { overview: () => overview } },
     document: {
       getElementById: (id: string) => elements[id] ?? null,
-      createElement: (tag: string) => new Element(tag),
+      createElement: (tag: string) => new PanelElement(tag),
       addEventListener: (type: string, handler: () => void) => {
         if (type === 'lugn:render') renderers.push(handler);
       },

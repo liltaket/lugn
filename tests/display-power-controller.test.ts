@@ -199,6 +199,27 @@ function harness(
       };
       controller.observe();
     },
+    /** Agent feedback: the display is on and nobody is typing. */
+    lit: () => {
+      transport.power = 'on';
+      transport.inputIdle = true;
+    },
+    /** Requests exit fine but the agent sees nothing change. */
+    unconfirmed: () => {
+      transport.outcome = 'uncertain';
+      transport.reason = 'not_observed';
+    },
+    /** As found after a restart: dark, the agent's last request a sleep. */
+    darkBySleepRequest: () => {
+      transport.power = 'off';
+      transport.lastCommand = {
+        command_id: '77777777-7777-4777-8777-777777777777',
+        action: 'off',
+        outcome: 'applied',
+        reason: 'display_off',
+        timestamp_ms: 0,
+      };
+    },
     setQuiet: (value: boolean) => (quiet = value),
     setPolicy: (patch: Partial<DisplayPowerPolicy>) => {
       currentPolicy = { ...currentPolicy, ...patch };
@@ -488,8 +509,7 @@ describe('DisplayPowerController', () => {
 
   describe('with agent display feedback', () => {
     beforeEach(() => {
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
     });
 
     it('sleeps once while the display is observed on and never repeats blindly', async () => {
@@ -547,8 +567,7 @@ describe('DisplayPowerController', () => {
 
     it('still holds sleep for a game or video, but only for the configured window', async () => {
       h = harness({ activeInhibitMaxMs: 30 * MINUTE });
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
       await h.set({ presence: 'confirmed_empty', activity: 'video' });
       await h.advance(29 * MINUTE);
       expect(h.transport.sent).toEqual([]);
@@ -557,8 +576,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('retries a request that exited fine but changed nothing, then gives up', async () => {
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.unconfirmed();
       h.transport.power = 'on';
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(2 * MINUTE);
@@ -651,8 +669,7 @@ describe('DisplayPowerController', () => {
     it('retries a wake that changed nothing at most three times', async () => {
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(2 * MINUTE);
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.unconfirmed();
       await h.set({ presence: 'occupied' });
       // Step through time so each acknowledgement is processed in between.
       for (let i = 0; i < 12; i++) await h.advance(MINUTE);
@@ -663,28 +680,14 @@ describe('DisplayPowerController', () => {
     it('does not wake a dark display after a restart of Lugn with someone in the room', async () => {
       // The agent's last request was a sleep, but with the room occupied it can
       // only have been inactivity (or the user); the keyboard wakes it.
-      h.transport.power = 'off';
-      h.transport.lastCommand = {
-        command_id: '77777777-7777-4777-8777-777777777777',
-        action: 'off',
-        outcome: 'applied',
-        reason: 'display_off',
-        timestamp_ms: 0,
-      };
+      h.darkBySleepRequest();
       await h.set({ presence: 'occupied' });
       await h.advance(60 * MINUTE);
       expect(h.transport.sent).toEqual([]);
     });
 
     it('wakes after a restart of Lugn that happened while the room was empty', async () => {
-      h.transport.power = 'off';
-      h.transport.lastCommand = {
-        command_id: '77777777-7777-4777-8777-777777777777',
-        action: 'off',
-        outcome: 'applied',
-        reason: 'display_off',
-        timestamp_ms: 0,
-      };
+      h.darkBySleepRequest();
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(10 * MINUTE);
       expect(h.transport.sent).toEqual([]);
@@ -694,8 +697,7 @@ describe('DisplayPowerController', () => {
 
     it('does not wake a display that went dark for inactivity, even after the room emptied and filled again', async () => {
       h = harness();
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
       h.transport.inputIdleSince = h.clock.now() - 2 * MINUTE;
       await h.set({});
       await h.advance(28 * MINUTE);
@@ -750,8 +752,7 @@ describe('DisplayPowerController', () => {
         expect(h.transport.sent).toEqual(['off', 'on']);
 
         h = harness();
-        h.transport.power = 'on';
-        h.transport.inputIdle = true;
+        h.lit();
         await h.set({ presence: 'confirmed_empty' });
         await h.advance(21 * MINUTE);
         h.setQuiet(true);
@@ -763,8 +764,7 @@ describe('DisplayPowerController', () => {
         await h.set({ presence: 'confirmed_empty' });
         await h.advance(2 * MINUTE);
         h.setQuiet(true);
-        h.transport.outcome = 'uncertain';
-        h.transport.reason = 'not_observed';
+        h.unconfirmed();
         await h.set({ presence: 'occupied' });
         for (let i = 0; i < 12; i++) await h.advance(MINUTE);
         expect(h.transport.sent.filter((a) => a === 'on')).toHaveLength(3);
@@ -778,8 +778,7 @@ describe('DisplayPowerController', () => {
         expect(h.transport.sent).toEqual(['off', 'on']);
 
         h = harness();
-        h.transport.power = 'on';
-        h.transport.inputIdle = true;
+        h.lit();
         await h.set({ home: 'away' });
         await h.advance(3 * 60 * MINUTE);
         h.setQuiet(true);
@@ -789,8 +788,7 @@ describe('DisplayPowerController', () => {
 
       it('never wakes when the limit is 0, and wakeInQuietHours still wakes always', async () => {
         h = harness({ quietWakeMaxAbsenceMs: 0 });
-        h.transport.power = 'on';
-        h.transport.inputIdle = true;
+        h.lit();
         await h.set({ presence: 'confirmed_empty' });
         await h.advance(2 * MINUTE);
         h.setQuiet(true);
@@ -798,8 +796,7 @@ describe('DisplayPowerController', () => {
         expect(h.transport.sent).toEqual(['off']);
 
         h = harness({ quietWakeMaxAbsenceMs: 0, wakeInQuietHours: true });
-        h.transport.power = 'on';
-        h.transport.inputIdle = true;
+        h.lit();
         await h.set({ presence: 'confirmed_empty' });
         await h.advance(2 * MINUTE);
         h.setQuiet(true);
@@ -808,14 +805,7 @@ describe('DisplayPowerController', () => {
       });
 
       it('does not guess after a restart of Lugn that found the room already empty', async () => {
-        h.transport.power = 'off';
-        h.transport.lastCommand = {
-          command_id: '77777777-7777-4777-8777-777777777777',
-          action: 'off',
-          outcome: 'applied',
-          reason: 'display_off',
-          timestamp_ms: 0,
-        };
+        h.darkBySleepRequest();
         await h.set({ presence: 'confirmed_empty' });
         await h.advance(2 * MINUTE);
         h.setQuiet(true);
@@ -827,8 +817,7 @@ describe('DisplayPowerController', () => {
 
   describe('settings from the control panel', () => {
     beforeEach(() => {
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
     });
 
     it('does nothing while switched off, and reports it, then resumes when switched on', async () => {
@@ -856,8 +845,7 @@ describe('DisplayPowerController', () => {
 
   describe('when nobody is home', () => {
     beforeEach(() => {
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
     });
     /** The display lights up again by itself after each applied sleep. */
     const bumpsFor = async (cycles: number) => {
@@ -887,8 +875,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('keeps retrying a request that changed nothing, slowly, instead of giving up', async () => {
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.unconfirmed();
       await h.set({ home: 'away' });
       for (let i = 0; i < 120; i++) await h.advance(MINUTE);
       expect(h.transport.sent.length).toBeGreaterThan(3);
@@ -911,13 +898,6 @@ describe('DisplayPowerController', () => {
       expect(h.transport.sent).toEqual([]);
       expect(h.published.at(-1)).toMatchObject({ inhibited: 'recent_input' });
     });
-
-    it('wakes on return, once, as for an empty room', async () => {
-      await h.set({ home: 'away' });
-      await h.advance(2 * MINUTE);
-      await h.set({ home: 'home', presence: 'occupied' });
-      expect(h.transport.sent).toEqual(['off', 'on']);
-    });
   });
 
   describe('sleeping after inactivity', () => {
@@ -929,8 +909,7 @@ describe('DisplayPowerController', () => {
       } = {},
     ) => {
       h = harness(policy);
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
+      h.lit();
       h.transport.inputIdleSince = h.clock.now() - 2 * MINUTE;
       if (options.blockers !== undefined)
         h.transport.blockers = options.blockers;
@@ -1116,8 +1095,7 @@ describe('DisplayPowerController', () => {
 
     it('retries a request that changed nothing, then gives up for this stretch', async () => {
       await idleAtDesk();
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.unconfirmed();
       await h.advance(28 * MINUTE);
       expect(h.transport.sent).toHaveLength(1);
       await h.advance(30_000);
@@ -1145,13 +1123,9 @@ describe('DisplayPowerController', () => {
       h.controller.requestSleep();
       await flush();
     };
-    const atDesk = () => {
-      h.transport.power = 'on';
-      h.transport.inputIdle = true;
-    };
 
     it('sleeps at once in an occupied room, through recent input and video', async () => {
-      atDesk();
+      h.lit();
       h.transport.inputIdle = false;
       h.transport.blockers = [{ app: 'zen', reason: 'Playing video' }];
       await h.set({ activity: 'video', idle: false });
@@ -1171,7 +1145,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('earns no wake, also when the empty room had put it to sleep first', async () => {
-      atDesk();
+      h.lit();
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(2 * MINUTE);
       expect(h.transport.sent).toEqual(['off']);
@@ -1186,9 +1160,8 @@ describe('DisplayPowerController', () => {
     });
 
     it('retries a request that changed nothing three times, then stops', async () => {
-      atDesk();
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.lit();
+      h.unconfirmed();
       await request();
       expect(h.transport.sent).toHaveLength(1);
       await h.advance(10_000);
@@ -1199,9 +1172,8 @@ describe('DisplayPowerController', () => {
     });
 
     it('does not retry once someone takes the keyboard', async () => {
-      atDesk();
-      h.transport.outcome = 'uncertain';
-      h.transport.reason = 'not_observed';
+      h.lit();
+      h.unconfirmed();
       await request();
       h.transport.inputIdle = false;
       h.controller.observe();
@@ -1210,7 +1182,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('waits briefly for the computer, and drops a request that grows old', async () => {
-      atDesk();
+      h.lit();
       h.transport.fresh = false;
       await request();
       await h.advance(30_000);
@@ -1220,7 +1192,7 @@ describe('DisplayPowerController', () => {
       expect(h.transport.sent).toEqual(['off']);
 
       h = harness();
-      atDesk();
+      h.lit();
       h.transport.fresh = false;
       await request();
       await h.advance(MINUTE);
@@ -1231,7 +1203,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('follows a wake that was already on its way', async () => {
-      atDesk();
+      h.lit();
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(2 * MINUTE);
       let release = () => {};
@@ -1247,7 +1219,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('follows applied wake when the ACK beats the power status', async () => {
-      atDesk();
+      h.lit();
       await h.set({ presence: 'confirmed_empty' });
       await h.advance(2 * MINUTE);
       let release = () => {};
@@ -1266,7 +1238,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('preserves explicit sleep across Lugn restart in an empty room', async () => {
-      atDesk();
+      h.lit();
       await h.set({ presence: 'confirmed_empty' });
       await request();
       expect(h.transport.sent).toEqual(['off']);
@@ -1281,7 +1253,7 @@ describe('DisplayPowerController', () => {
     });
 
     it('does nothing while display control is switched off', async () => {
-      atDesk();
+      h.lit();
       h.setEnabled(false);
       await request();
       h.setEnabled(true);

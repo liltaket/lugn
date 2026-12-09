@@ -1,52 +1,17 @@
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { flush } from './support/async.js';
 import { runBrowserScript } from './support/browser-script.js';
+import { PanelElement } from './support/panel-dom.js';
 
-class Element {
-  value = '';
-  checked = false;
-  disabled = false;
-  hidden = false;
-  type = '';
-  textContent = '';
-  dataset: Record<string, string> = {};
-  style = {};
-  children: Element[] = [];
-  parent: Element | undefined;
-  attributes = new Map<string, string>();
-  listeners = new Map<
-    string,
-    ((event: { preventDefault(): void }) => void)[]
-  >();
-  append(...children: Element[]) {
-    for (const child of children) {
-      child.parent = this;
-      this.children.push(child);
-    }
-  }
-  replaceChildren(...children: Element[]) {
-    this.children = [];
-    this.append(...children);
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes.set(name, value);
-  }
-  removeAttribute(name: string) {
-    this.attributes.delete(name);
-  }
-  addEventListener(
-    type: string,
-    listener: (event: { preventDefault(): void }) => void,
-  ) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
+/** A control inside a disabled fieldset ignores the user, like the browser. */
+class Element extends PanelElement {
+  declare parent: Element | undefined;
   get unavailable(): boolean {
     return this.disabled || (this.parent?.unavailable ?? false);
   }
-  fire(type: string) {
-    if (this.unavailable) return;
-    for (const listener of this.listeners.get(type) ?? [])
-      listener({ preventDefault() {} });
+  override fire(type: string) {
+    if (!this.unavailable) super.fire(type);
   }
   getContext() {
     return Object.fromEntries(
@@ -88,9 +53,6 @@ const config = (recalibrates: boolean) => ({
     invert_direction: false,
   },
 });
-async function flush() {
-  for (let index = 0; index < 12; index++) await Promise.resolve();
-}
 function setup(recalibrates: boolean) {
   const elements = new Map<string, Element>();
   const inputs: Element[] = [];
@@ -208,7 +170,7 @@ describe('sensor settings save lifecycle', () => {
           JSON.stringify({ ...config(recalibrates), values: changes }),
         ),
       );
-      await flush();
+      await flush(12);
       expect(ui.run('saved')).toEqual(changes);
       expect(ui.run('draft')).toEqual(changes);
       expect(ui.input('passage_deadtime_ms').value).toBe('350');
@@ -239,7 +201,7 @@ describe('sensor settings save lifecycle', () => {
             status: 400,
           }),
         );
-      await flush();
+      await flush(12);
       expect(ui.run('saved.passage_deadtime_ms')).toBe(200);
       expect(ui.run('draft.passage_deadtime_ms')).toBe(350);
       expect(ui.input('passage_deadtime_ms').value).toBe('350');

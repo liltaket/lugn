@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Stl27lPresenceControlAdapter,
@@ -9,6 +8,7 @@ import { CapabilityRegistry } from '../src/application/capabilities.js';
 import { FakeClock } from '../src/core/clock.js';
 import { LugnDisplayServer } from '../src/runtime/display-server.js';
 import { validateRuntimeFileConfig } from '../src/runtime/config.js';
+import { freePort } from './support/net.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -16,16 +16,11 @@ afterEach(async () => {
 });
 
 async function setup(transport?: typeof fetch) {
-  const finder = createServer();
-  await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
-  const address = finder.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Missing test port');
-  await new Promise<void>((resolve) => finder.close(() => resolve()));
+  const port = await freePort();
   const engine = new LugnEngine(new FakeClock(0));
   const server = new LugnDisplayServer({
     host: '127.0.0.1',
-    port: address.port,
+    port,
     hubs: [
       { id: 'bed', role: 'bed', castHost: '127.0.0.1', token: 'a'.repeat(32) },
     ],
@@ -49,11 +44,17 @@ async function setup(transport?: typeof fetch) {
     await server.stop();
     engine.dispose();
   });
-  const origin = `http://127.0.0.1:${address.port}`;
+  const origin = `http://127.0.0.1:${port}`;
   const base = `${origin}/k/${'a'.repeat(32)}/display-api`;
   return {
     engine,
-    base,
+    /** Whether the Hub state offers the correction. */
+    correctionAvailable: async () =>
+      (
+        (await (await fetch(`${base}/state`)).json()) as {
+          presenceCountCorrectionAvailable: boolean;
+        }
+      ).presenceCountCorrectionAvailable,
     post: (body: unknown = {}, source = origin) =>
       fetch(`${base}/presence-count-one`, {
         method: 'POST',
@@ -68,7 +69,7 @@ describe('persistent presence correction from the Hub', () => {
     const transport = vi
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(JSON.stringify({ ok: true, count: 1 })));
-    const { engine, base, post } = await setup(transport);
+    const { engine, post, correctionAvailable } = await setup(transport);
     const before = structuredClone(engine.state);
     const response = await post();
     expect(response.status).toBe(200);
@@ -79,13 +80,7 @@ describe('persistent presence correction from the Hub', () => {
     expect(url).toBe('http://sensor.local:8080/api/manual');
     expect(JSON.parse(options!.body as string)).toMatchObject({ count: 1 });
     expect(options!.signal).toBeInstanceOf(AbortSignal);
-    expect(
-      (
-        (await (await fetch(`${base}/state`)).json()) as {
-          presenceCountCorrectionAvailable: boolean;
-        }
-      ).presenceCountCorrectionAvailable,
-    ).toBe(true);
+    expect(await correctionAvailable()).toBe(true);
   });
 
   it('rejects cross-origin commands and arbitrary count payloads before touching the sensor', async () => {
@@ -97,40 +92,34 @@ describe('persistent presence correction from the Hub', () => {
   });
 
   it.each([
-    new Response('failure', { status: 500 }),
-    new Response(JSON.stringify({ ok: true, count: 0 })),
-    new Response(JSON.stringify({ ok: false, count: 1 })),
-  ])(
-    'does not acknowledge an upstream failure or wrong count',
-    async (upstream) => {
-      const { post } = await setup(
-        vi.fn<typeof fetch>().mockResolvedValue(upstream),
-      );
-      const response = await post();
-      expect(response.status).toBe(502);
-      expect(await response.json()).toEqual({
-        error: 'presence_sensor_unavailable',
-      });
-    },
-  );
-
-  it('handles a disconnected sensor without returning success', async () => {
-    const { post } = await setup(
-      vi.fn<typeof fetch>().mockRejectedValue(new Error('offline')),
-    );
-    expect((await post()).status).toBe(502);
+    ['a failure', () => new Response('failure', { status: 500 })],
+    [
+      'a wrong count',
+      () => new Response(JSON.stringify({ ok: true, count: 0 })),
+    ],
+    [
+      'no acknowledgement',
+      () => new Response(JSON.stringify({ ok: false, count: 1 })),
+    ],
+    [
+      'a disconnected sensor',
+      () => {
+        throw new Error('offline');
+      },
+    ],
+  ])('does not acknowledge %s from upstream', async (_case, upstream) => {
+    const { post } = await setup(vi.fn<typeof fetch>(async () => upstream()));
+    const response = await post();
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      error: 'presence_sensor_unavailable',
+    });
   });
 
   it('keeps the correction disabled when no sensor control URL is configured', async () => {
-    const { base, post } = await setup();
+    const { post, correctionAvailable } = await setup();
     expect((await post()).status).toBe(400);
-    expect(
-      (
-        (await (await fetch(`${base}/state`)).json()) as {
-          presenceCountCorrectionAvailable: boolean;
-        }
-      ).presenceCountCorrectionAvailable,
-    ).toBe(false);
+    expect(await correctionAvailable()).toBe(false);
   });
 
   it('validates optional runtime configuration and rejects URL credentials', () => {

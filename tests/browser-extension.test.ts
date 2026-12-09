@@ -13,56 +13,41 @@ import {
   type WindowSnapshot,
 } from '../agents/browser-extension/src/publisher.js';
 import { classifyUrl } from '../agents/browser-extension/src/sites.js';
+import { flush } from './support/async.js';
 
 describe('browser extension: site classification', () => {
-  it('reduces an address to a fixed category, site and YouTube page kind', () => {
-    expect(classifyUrl('https://www.youtube.com/watch?v=abc')).toEqual({
-      category: 'video',
-      site: 'youtube',
-      page: 'watch',
-    });
-    expect(
-      classifyUrl('https://www.youtube.com/results?search_query=x').page,
-    ).toBe('results');
-    expect(classifyUrl('https://www.youtube.com/').page).toBe('home');
-    expect(classifyUrl('https://www.youtube.com/@someone/videos').page).toBe(
-      'channel',
-    );
-    expect(classifyUrl('https://www.youtube.com/shorts/xyz').page).toBe(
-      'shorts',
-    );
-    expect(classifyUrl('https://music.youtube.com/watch?v=1')).toMatchObject({
-      category: 'music',
-      site: 'youtube_music',
-    });
-    expect(classifyUrl('https://chatgpt.com/c/123')).toMatchObject({
-      category: 'assistant',
-      site: 'chatgpt',
-    });
-    expect(
-      classifyUrl('https://mail.google.com/mail/u/0/#inbox'),
-    ).toMatchObject({
-      category: 'mail',
-      site: 'gmail',
-    });
-    expect(classifyUrl('https://canvas.kth.se/courses/1')).toMatchObject({
-      category: 'learning',
-      site: 'canvas',
-    });
-    expect(classifyUrl('https://kth.instructure.com/')).toMatchObject({
-      category: 'learning',
-      site: 'canvas',
-    });
-    expect(classifyUrl('https://www.google.com/search?q=x').category).toBe(
-      'search',
-    );
-    expect(classifyUrl('https://www.google.com/maps').category).toBe('other');
-  });
+  it.each([
+    ['https://www.youtube.com/watch?v=abc', 'video', 'youtube', 'watch'],
+    [
+      'https://www.youtube.com/results?search_query=x',
+      'video',
+      'youtube',
+      'results',
+    ],
+    ['https://www.youtube.com/', 'video', 'youtube', 'home'],
+    ['https://www.youtube.com/@someone/videos', 'video', 'youtube', 'channel'],
+    ['https://www.youtube.com/shorts/xyz', 'video', 'youtube', 'shorts'],
+    ['https://music.youtube.com/watch?v=1', 'music', 'youtube_music'],
+    ['https://chatgpt.com/c/123', 'assistant', 'chatgpt'],
+    ['https://mail.google.com/mail/u/0/#inbox', 'mail', 'gmail'],
+    ['https://canvas.kth.se/courses/1', 'learning', 'canvas'],
+    ['https://kth.instructure.com/', 'learning', 'canvas'],
+    ['https://www.google.com/search?q=x', 'search'],
+    ['https://www.google.com/maps', 'other'],
+  ] as Array<[string, string, string?, string?]>)(
+    'reduces %s to a fixed category, site and YouTube page kind',
+    (address, category, site, page) => {
+      expect(classifyUrl(address)).toMatchObject({
+        category,
+        ...(site ? { site } : {}),
+        ...(page ? { page } : {}),
+      });
+    },
+  );
 
   it('never lets an unknown host, path or query out', () => {
-    const unknown = classifyUrl('https://secret-bank.example/account?token=1');
-    expect(unknown).toEqual({ category: 'other', site: null, page: null });
     for (const address of [
+      'https://secret-bank.example/account?token=1',
       'about:preferences',
       'moz-extension://x/page.html',
       'file:///home/bruno/x',
@@ -182,6 +167,21 @@ describe('browser extension: snapshot model', () => {
   });
 });
 
+const video = 'https://www.youtube.com/watch?v=x';
+/** One focused window whose only tab shows `url`. */
+const oneTab = (
+  url: string,
+  state: WindowSnapshot['state'] = 'normal',
+  audible = false,
+): WindowSnapshot[] => [
+  {
+    id: 1,
+    focused: true,
+    state,
+    tabs: [{ id: 10, active: true, audible, url }],
+  },
+];
+
 class FakePort implements NativePort {
   sent: Array<Record<string, unknown>> = [];
   messageListener: (m: unknown) => void = () => undefined;
@@ -206,16 +206,7 @@ function publisherFixture() {
   const timers: Array<{ at: number; fn: () => void; id: number }> = [];
   let nextId = 1;
   const ports: FakePort[] = [];
-  let windows: WindowSnapshot[] = [
-    {
-      id: 1,
-      focused: true,
-      state: 'normal',
-      tabs: [
-        { id: 10, active: true, audible: false, url: 'https://chatgpt.com/' },
-      ],
-    },
-  ];
+  let windows = oneTab('https://chatgpt.com/');
   let failConnect = 0;
   let failQuery = 0;
   let queries = 0;
@@ -260,10 +251,10 @@ function publisherFixture() {
       timers.shift();
       now = next.at;
       next.fn();
-      for (let i = 0; i < 20; i++) await Promise.resolve();
+      await flush();
     }
     now = end;
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await flush();
   };
   return {
     publisher,
@@ -274,6 +265,9 @@ function publisherFixture() {
     failNextQueries: (n: number) => void (failQuery = n),
     pendingTimers: () => timers.length,
     queries: () => queries,
+    /** Snapshots sent on the first native port. */
+    snapshots: () =>
+      ports[0]!.sent.filter((message) => message['type'] === 'snapshot'),
   };
 }
 
@@ -291,16 +285,7 @@ describe('browser extension: publisher', () => {
     expect(port.sent[1]).toMatchObject({ type: 'snapshot', seq: 1 });
     const before = port.sent.length;
     // Several changes inside the coalescing window make one snapshot.
-    f.setWindows([
-      {
-        id: 1,
-        focused: true,
-        state: 'fullscreen',
-        tabs: [
-          { id: 10, active: true, audible: true, url: 'https://chatgpt.com/' },
-        ],
-      },
-    ]);
+    f.setWindows(oneTab('https://chatgpt.com/', 'fullscreen', true));
     f.publisher.noteChange();
     f.publisher.noteChange();
     f.publisher.noteUrl(10);
@@ -320,70 +305,39 @@ describe('browser extension: publisher', () => {
     f.publisher.start();
     await f.advance(0);
     await f.advance(1_000);
-    const port = f.ports[0]!;
-    const snapshots = () =>
-      port.sent.filter((message) => message['type'] === 'snapshot');
-    expect(snapshots()).toHaveLength(1);
-    const video = (state: WindowSnapshot['state'], audible: boolean) => [
-      {
-        id: 1,
-        focused: true,
-        state,
-        tabs: [
-          {
-            id: 10,
-            active: true,
-            audible,
-            url: 'https://www.youtube.com/watch?v=x',
-          },
-        ],
-      },
-    ];
+    expect(f.snapshots()).toHaveLength(1);
+
     // The first change after a quiet spell goes out without waiting.
-    f.setWindows(video('normal', false));
+    f.setWindows(oneTab(video, 'normal', false));
     f.publisher.noteUrl(10);
     await f.advance(0);
-    expect(snapshots()).toHaveLength(2);
+    expect(f.snapshots()).toHaveLength(2);
     // A storm of tab and window events inside the window: nothing yet, then
     // one trailing snapshot with the final state.
-    f.setWindows(video('fullscreen', false));
+    f.setWindows(oneTab(video, 'fullscreen', false));
     f.publisher.noteChange();
     await f.advance(40);
-    f.setWindows(video('normal', true));
+    f.setWindows(oneTab(video, 'normal', true));
     f.publisher.noteChange();
     f.publisher.noteTabActivated(10);
     await f.advance(40);
-    f.setWindows(video('fullscreen', true));
+    f.setWindows(oneTab(video, 'fullscreen', true));
     f.publisher.noteChange();
     await f.advance(100);
-    expect(snapshots()).toHaveLength(2);
+    expect(f.snapshots()).toHaveLength(2);
     await f.advance(70);
-    expect(snapshots()).toHaveLength(3);
-    expect(snapshots()[2]).toMatchObject({
+    expect(f.snapshots()).toHaveLength(3);
+    expect(f.snapshots()[2]).toMatchObject({
       windows: [{ state: 'fullscreen', tab: { audible: true } }],
     });
     // Nothing more until the keepalive.
     await f.advance(5_000);
-    expect(snapshots()).toHaveLength(3);
+    expect(f.snapshots()).toHaveLength(3);
   });
 
   it('asks the browser at most every 250 ms in a storm of unchanged tab events, yet sends a pause at once', async () => {
     const f = publisherFixture();
-    f.setWindows([
-      {
-        id: 1,
-        focused: true,
-        state: 'normal',
-        tabs: [
-          {
-            id: 10,
-            active: true,
-            audible: true,
-            url: 'https://www.youtube.com/watch?v=x',
-          },
-        ],
-      },
-    ]);
+    f.setWindows(oneTab(video, 'normal', true));
     f.publisher.start();
     await f.advance(0);
     const media = (state: 'playing' | 'paused') => ({
@@ -398,10 +352,7 @@ describe('browser extension: publisher', () => {
     });
     f.publisher.noteMedia(10, media('playing'));
     await f.advance(1_000);
-    const port = f.ports[0]!;
-    const snapshots = () =>
-      port.sent.filter((message) => message['type'] === 'snapshot');
-    const posted = snapshots().length;
+    const posted = f.snapshots().length;
     const queried = f.queries();
     // 100 tab events that change nothing (background tabs loading) in 500 ms.
     for (let i = 0; i < 100; i++) {
@@ -410,12 +361,12 @@ describe('browser extension: publisher', () => {
     }
     // At most one query per 250 ms, as before leading edges were added.
     expect(f.queries() - queried).toBeLessThanOrEqual(3);
-    expect(snapshots()).toHaveLength(posted);
+    expect(f.snapshots()).toHaveLength(posted);
     // A pause right after the storm waits at most 100 ms for the last query.
     f.publisher.noteMedia(10, media('paused'));
     await f.advance(100);
-    expect(snapshots()).toHaveLength(posted + 1);
-    expect(snapshots()[posted]).toMatchObject({
+    expect(f.snapshots()).toHaveLength(posted + 1);
+    expect(f.snapshots()[posted]).toMatchObject({
       windows: [{ tab: { media: { state: 'paused' } } }],
     });
     // After a quiet spell, an unchanged tab event does not hold up a pause.
@@ -424,24 +375,21 @@ describe('browser extension: publisher', () => {
     await f.advance(150);
     f.publisher.noteMedia(10, media('playing'));
     await f.advance(0);
-    expect(snapshots()).toHaveLength(posted + 2);
+    expect(f.snapshots()).toHaveLength(posted + 2);
   });
 
   it('keeps the keepalive going after the browser refuses one window query', async () => {
     const f = publisherFixture();
     f.publisher.start();
     await f.advance(0);
-    const port = f.ports[0]!;
-    const snapshots = () =>
-      port.sent.filter((message) => message['type'] === 'snapshot').length;
-    expect(snapshots()).toBe(1);
+    expect(f.snapshots()).toHaveLength(1);
     // The keepalive's query fails once; nothing changes in the browser after.
     f.failNextQueries(1);
     await f.advance(15_100);
-    expect(snapshots()).toBe(1);
+    expect(f.snapshots()).toHaveLength(1);
     // The agent drops a feed quiet for 45 s; the keepalive must not stop.
     await f.advance(30_000);
-    expect(snapshots()).toBe(3);
+    expect(f.snapshots()).toHaveLength(3);
     f.publisher.dispose();
     expect(f.pendingTimers()).toBe(0);
   });
