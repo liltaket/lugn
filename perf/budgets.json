@@ -50,6 +50,16 @@
       "baseline": 9908,
       "limit": 10900
     },
+    "hub.file.dial-overlay.css.bytes": {
+      "unit": "bytes",
+      "baseline": 5830,
+      "limit": 6420
+    },
+    "hub.file.dial-overlay.js.bytes": {
+      "unit": "bytes",
+      "baseline": 12376,
+      "limit": 13700
+    },
     "hub.file.display.css.bytes": {
       "unit": "bytes",
       "baseline": 129460,
@@ -64,6 +74,16 @@
       "unit": "bytes",
       "baseline": 174704,
       "limit": 193000
+    },
+    "hub.file.duo-peek.css.bytes": {
+      "unit": "bytes",
+      "baseline": 8993,
+      "limit": 9900
+    },
+    "hub.file.duo-peek.js.bytes": {
+      "unit": "bytes",
+      "baseline": 13515,
+      "limit": 14900
     },
     "hub.file.greeting-page.css.bytes": {
       "unit": "bytes",
@@ -242,13 +262,18 @@
     },
     "rust.lugn-ambilight.lock.packages.count": {
       "unit": "count",
-      "baseline": 99,
-      "limit": 109
+      "baseline": 122,
+      "limit": 135
     },
     "rust.lugn-ambilight.lugn-ambilight.bytes": {
       "unit": "bytes",
       "baseline": 2568624,
       "limit": 2830000
+    },
+    "rust.lugn-ambilight.lugn-audio.bytes": {
+      "unit": "bytes",
+      "baseline": 1685200,
+      "limit": 1860000
     },
     "rust.lugn-hub-pointer.build.ms": {
       "unit": "ms",
@@ -327,8 +352,8 @@
     },
     "server.js.core.bytes": {
       "unit": "bytes",
-      "baseline": 205645,
-      "limit": 227000
+      "baseline": 290281,
+      "limit": 320500
     },
     "server.js.execution.bytes": {
       "unit": "bytes",
@@ -337,8 +362,8 @@
     },
     "server.js.files.count": {
       "unit": "count",
-      "baseline": 150,
-      "limit": 165
+      "baseline": 178,
+      "limit": 196
     },
     "server.js.root.bytes": {
       "unit": "bytes",
@@ -400,6 +425,11 @@
       "baseline": 13296,
       "limit": 14700
     },
+    "web.file.duolingo.js.bytes": {
+      "unit": "bytes",
+      "baseline": 6478,
+      "limit": 7130
+    },
     "web.file.index.html.bytes": {
       "unit": "bytes",
       "baseline": 83493,
@@ -414,6 +444,11 @@
       "unit": "bytes",
       "baseline": 12156,
       "limit": 13400
+    },
+    "web.file.panel-kit.js.bytes": {
+      "unit": "bytes",
+      "baseline": 8577,
+      "limit": 9440
     },
     "web.file.photo-people.js.bytes": {
       "unit": "bytes",
