@@ -122,9 +122,16 @@ fn correlate(a: &[f32; 12], profile: &[f32; 12], shift: usize) -> f32 {
 /// Where the downbeat is: evidence per phase (which beat number mod 4 is one).
 struct Bar {
     score: [f32; 4],
+    /// The drum evidence per phase, and that of each harmony cue (bass note,
+    /// chord) on its own.
+    drums: [f32; 4],
+    cues: [[f32; 4]; 2],
     mean_kick: f32,
     mean_snare: f32,
-    mean_change: f32,
+    mean_change: [f32; 2],
+    /// Which way round the model's two alternating beats are: positive when
+    /// the ones it calls backbeats carry the snares.
+    polarity: f32,
     seen: u32,
     pub phase: usize,
     pub confidence: f32,
@@ -134,17 +141,22 @@ impl Bar {
     fn new() -> Self {
         Self {
             score: [0.0; 4],
+            drums: [0.0; 4],
+            cues: [[0.0; 4]; 2],
             mean_kick: 0.0,
             mean_snare: 0.0,
-            mean_change: 0.0,
+            mean_change: [0.0; 2],
+            polarity: 0.0,
             seen: 0,
             phase: 0,
             confidence: 0.0,
         }
     }
 
-    /// Evidence of a finished beat: kick, snare and chord change at it.
-    fn observe(&mut self, number: u32, kick: f32, snare: f32, change: f32) {
+    /// Evidence of a finished beat: kick and snare at it, how much the bass
+    /// note and the chord changed at it, and the model's probability that it
+    /// is one of its backbeats.
+    fn observe(&mut self, number: u32, kick: f32, snare: f32, change: [f32; 2], backbeat: f32) {
         self.seen += 1;
         let alpha = if self.seen <= 4 {
             1.0 / self.seen as f32
@@ -153,18 +165,47 @@ impl Bar {
         };
         self.mean_kick += (kick - self.mean_kick) * alpha;
         self.mean_snare += (snare - self.mean_snare) * alpha;
-        self.mean_change += (change - self.mean_change) * alpha;
         let dk = kick - self.mean_kick;
         let ds = snare - self.mean_snare;
-        let dc = change - self.mean_change;
-        for (p, s) in self.score.iter_mut().enumerate() {
+        // The model alternates two kinds of beat reliably, but which of them
+        // is the backbeat it does not know: the drum events decide that, and
+        // the alternation then carries the parity through bars without them.
+        let b = backbeat - 0.5;
+        self.polarity = self.polarity * 0.97 + b * (ds - dk);
+        let ds = ds + 0.6 * (self.polarity / 0.3).clamp(-1.0, 1.0) * b;
+        for (p, s) in self.drums.iter_mut().enumerate() {
             *s *= 0.96;
-            let pos = (number as usize + 4 - p) % 4;
-            *s += match pos {
-                0 => 1.4 * dc + 0.7 * dk - 0.5 * ds,
-                2 => 0.4 * dk - 0.3 * ds + 0.1 * dc,
-                _ => 0.7 * ds - 0.3 * dk - 0.2 * dc,
+            *s += match (number as usize + 4 - p) % 4 {
+                0 => 0.7 * dk - 0.5 * ds,
+                2 => 0.4 * dk - 0.3 * ds,
+                _ => 0.7 * ds - 0.3 * dk,
             };
+        }
+        // A harmony cue counts by how clearly it picks one beat of the four:
+        // a bass line that moves on every beat, or a chord that never does,
+        // says nothing and must not drown the cue that does.
+        let mut clarity = [0.0f32; 2];
+        for (c, cue) in self.cues.iter_mut().enumerate() {
+            self.mean_change[c] += (change[c] - self.mean_change[c]) * alpha;
+            let dc = change[c] - self.mean_change[c];
+            for (p, s) in cue.iter_mut().enumerate() {
+                *s *= 0.96;
+                *s += match (number as usize + 4 - p) % 4 {
+                    0 => 1.4 * dc,
+                    2 => 0.1 * dc,
+                    _ => -0.2 * dc,
+                };
+            }
+            let mut sorted = *cue;
+            sorted.sort_by(|a, b| b.total_cmp(a));
+            clarity[c] = ((sorted[0] - sorted[1]) / (sorted[0].abs() + sorted[1].abs() + 0.5))
+                .clamp(0.0, 1.0)
+                + 0.05;
+        }
+        let total = clarity[0] + clarity[1];
+        for (p, s) in self.score.iter_mut().enumerate() {
+            *s = self.drums[p]
+                + (clarity[0] * self.cues[0][p] + clarity[1] * self.cues[1][p]) / total;
         }
         let (best, &bv) = self
             .score
@@ -205,8 +246,11 @@ pub struct Analyser {
     pending_beat: Option<(f64, u32, f32)>,
     /// Number and time (ms) of the last grid beat, trusted or not.
     pub last_grid_beat: (u32, f64),
-    prev_chroma: [f32; 12],
-    beat_chroma: [f32; 12],
+    /// Bar evidence of the last finished beat: number, time (ms), kick,
+    /// snare, chord change, backbeat probability, and the bar phase after it.
+    pub bar_diag: (u32, f64, [f32; 4], usize),
+    /// Bass and mid chroma of the previous beat.
+    prev_chroma: [[f32; 12]; 2],
     key_chroma: [f32; 12],
     loud_db: f32,
     peak_db: f32,
@@ -234,8 +278,8 @@ pub struct Analyser {
     /// True when an event arrived since the last `take_urgent`.
     urgent: bool,
     snare_wait: Vec<(u64, f32, f32)>,
-    /// Chroma of each frame since the last beat.
-    segment: Vec<[f32; 12]>,
+    /// Bass and mid chroma of each frame since the last beat.
+    segment: Vec<[[f32; 12]; 2]>,
     /// Events of the last 2.5 s (for the bar evidence).
     history: Vec<Event>,
     noise_hist: [f32; NOISE_HIST],
@@ -283,8 +327,8 @@ impl Analyser {
             next_id: 0,
             pending_beat: None,
             last_grid_beat: (0, 0.0),
-            prev_chroma: [0.0; 12],
-            beat_chroma: [0.0; 12],
+            bar_diag: (0, 0.0, [0.0; 4], 0),
+            prev_chroma: [[0.0; 12]; 2],
             key_chroma: [0.0; 12],
             loud_db: -120.0,
             peak_db: -90.0,
@@ -507,7 +551,8 @@ impl Analyser {
             }
         }
         if self.segment.len() < 400 {
-            self.segment.push(self.front.chroma);
+            self.segment
+                .push([self.front.bass.chroma, self.front.chroma]);
         }
         for (i, c) in self.front.chroma.iter().enumerate() {
             self.key_chroma[i] += (c - self.key_chroma[i]) * (1.0 / (2.0 * FPS));
@@ -577,34 +622,49 @@ impl Analyser {
             s_cont = s_cont.max(o.snare);
         }
         kick = kick.max(k_cont * 0.7);
-        snare = snare.max(s_cont * 0.7) + (backbeat - 0.5).max(0.0) * 0.6;
-        // Whitened chroma (flat drum noise removed), unit length.
+        snare = snare.max(s_cont * 0.7);
+        // The harmony of the beat, in the bass register and above it: the
+        // median per pitch class over its frames (short drum hits have pitch
+        // too), whitened (flat drum noise removed), unit length. A new bass
+        // note is the clearest mark of a bar's first beat, a new chord the
+        // next clearest; the change is the mean of the two.
         let norm = |c: &[f32; 12]| {
             let mean = c.iter().sum::<f32>() / 12.0;
             let w = c.map(|v| (v - mean).max(0.0));
             let s = w.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
             w.map(|v| v / s)
         };
-        // The beat's chroma: the median per pitch class over its frames, so
-        // short drum hits (which have pitch too) do not count.
-        let mut beat_chroma = [0.0f32; 12];
-        if !self.segment.is_empty() {
-            let mut col: Vec<f32> = Vec::with_capacity(self.segment.len());
-            for (pc, out) in beat_chroma.iter_mut().enumerate() {
-                col.clear();
-                col.extend(self.segment.iter().map(|c| c[pc]));
-                col.sort_by(f32::total_cmp);
-                *out = col[col.len() / 2];
+        let mut col: Vec<f32> = Vec::with_capacity(self.segment.len());
+        let mut change = [0.0f32; 2];
+        for which in 0..2 {
+            let mut now = [0.0f32; 12];
+            if !self.segment.is_empty() {
+                for (pc, out) in now.iter_mut().enumerate() {
+                    col.clear();
+                    col.extend(self.segment.iter().map(|c| c[which][pc]));
+                    col.sort_by(f32::total_cmp);
+                    *out = col[col.len() / 2];
+                }
             }
+            let (a, b) = (norm(&self.prev_chroma[which]), norm(&now));
+            let cos: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+            change[which] = (1.0 - cos).clamp(0.0, 1.0) * 3.0;
+            self.prev_chroma[which] = now;
         }
         self.segment.clear();
-        self.beat_chroma = beat_chroma;
-        let (a, b) = (norm(&self.prev_chroma), norm(&self.beat_chroma));
-        let cos: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
-        let change = (1.0 - cos).clamp(0.0, 1.0) * 3.0;
-        self.prev_chroma = self.beat_chroma;
-        self.bar
-            .observe(number, kick.min(1.5), snare.min(1.5), change.min(1.5));
+        self.bar.observe(
+            number,
+            kick.min(1.5),
+            snare.min(1.5),
+            change.map(|c| c.min(1.5)),
+            backbeat,
+        );
+        self.bar_diag = (
+            number,
+            t_ms,
+            [kick, snare, change[0] + change[1], backbeat],
+            self.bar.phase,
+        );
     }
 
     fn update_key(&mut self) {

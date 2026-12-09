@@ -93,14 +93,23 @@ reported in ms).
   from 2.2 times: a dense, even texture lines up with any grid); a line of
   16-48 beats is let off this in proportion to its length. Until there is a
   line at all, the beats must stand out from the off-beats too; after that
-  they need not, which keeps trust where every eighth note is hit.
-  A held line is trusted no more than it was when the model
-  left it, less the younger it is, and only while onsets keep landing on it.
+  they need not, which keeps trust where every eighth note is hit. A held
+  line is trusted no more than it was when the model left it, less the
+  younger it is, and only while onsets keep landing on it.
   Confidence drops faster than it rises; under 0.35 the grid is not trusted.
-- **Bar**: four beats per bar; the downbeat phase that best explains centered
-  beat-synchronous contrasts of chord changes (median whitened chroma per beat),
-  kicks on 1 and 3, and snares plus the 2-beat HMM's backbeat probability on 2
-  and 4 (decaying evidence over about 8 bars, with hysteresis).
+- **Bar**: four beats per bar; the downbeat phase that best explains, over
+  about 8 bars and with hysteresis, three centred beat-synchronous contrasts:
+  kicks on 1 and 3 and snares on 2 and 4; a new bass note on 1; a new chord
+  on 1. Both harmony cues are the change of the median whitened chroma from
+  one beat to the next. The chord uses the main spectrum; the bass note needs
+  finer pitch resolution than that has, so the signal is low-passed at 600 Hz,
+  decimated to 3 kHz and analysed with a 1024-point window (2.9 Hz bins,
+  55-330 Hz) every 20 ms. Each harmony cue counts by how clearly it picks one
+  beat of the four, so a bass line that moves on every beat, or a chord that
+  never moves, does not drown the other. The 2-beat model's alternation says
+  which beats are alike but not which pair is the backbeat: the drum events
+  settle that polarity while they are there, and the alternation then carries
+  it through bars without them.
 - **Section**: short-term loudness (0.4 s) against the song's long-term level (10 s):
   `energy` 0..1; `build` rises with hat density and high energy over 4-8 s; a
   `drop` event marks the low end returning after at least 2 s without it.

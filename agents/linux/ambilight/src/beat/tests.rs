@@ -17,6 +17,7 @@ enum Hit {
     Snare,
     Hat,
     Bass(f32),
+    Sub(f32),
     Chord(usize),
 }
 
@@ -76,6 +77,16 @@ fn render(hits: &[(f64, Hit)], secs: f64, pad: bool) -> Vec<f32> {
                     let env = (tt / 0.015).min(1.0) * (1.0 - tt / 0.2);
                     if let Some(o) = out.get_mut(start + i) {
                         *o += 0.3 * (2.0 * ph - 1.0) * env;
+                    }
+                }
+            }
+            Hit::Sub(f) => {
+                // A sine sub bass, 200 ms: no harmonics above the bass register.
+                for i in 0..(0.2 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    let env = (tt / 0.015).min(1.0) * (1.0 - tt / 0.2);
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += 0.4 * (std::f32::consts::TAU * f * tt).sin() * env;
                     }
                 }
             }
@@ -331,6 +342,39 @@ fn the_downbeat_follows_chords_and_drums() {
         .iter()
         .filter(|b| b.1 == 0 && b.0 > 15.0)
         .map(|b| b.0 * 1_000.0)
+        .collect();
+    let f = f_measure(&downs, &truth, 70.0);
+    assert!(f > 0.8, "downbeat F {f:.2} ({} found)", downs.len());
+}
+
+/// Four on the floor says nothing about the bar, and there are no chords:
+/// the sub bass alone, a new note each bar, marks the first beat.
+#[test]
+fn the_downbeat_follows_the_bass_note() {
+    let beat = 60.0 / 124.0;
+    let roots = [55.0, 73.4, 82.4, 65.4];
+    let mut hits = Vec::new();
+    let mut truth = Vec::new();
+    let mut i = 0usize;
+    let mut t = 0.5;
+    while t < 39.5 {
+        hits.push((t, Hit::Kick));
+        hits.push((t + beat / 2.0, Hit::Hat));
+        let root = roots[(i / 4) % 4];
+        hits.push((t, Hit::Sub(root)));
+        hits.push((t + beat / 2.0, Hit::Sub(root)));
+        if i.is_multiple_of(4) && t > 20.0 {
+            truth.push(t * 1_000.0);
+        }
+        i += 1;
+        t += beat;
+    }
+    let run = analyse(&render(&hits, 40.0, false));
+    let downs: Vec<f64> = run
+        .beats
+        .iter()
+        .filter(|b| b.1 == EventType::Downbeat && b.0 > 20_000.0)
+        .map(|b| b.0)
         .collect();
     let f = f_measure(&downs, &truth, 70.0);
     assert!(f > 0.8, "downbeat F {f:.2} ({} found)", downs.len());

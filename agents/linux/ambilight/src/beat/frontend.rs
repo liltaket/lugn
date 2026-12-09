@@ -48,6 +48,130 @@ pub fn bands() -> Vec<Band> {
     out
 }
 
+/// Decimation of the bass analysis (48 kHz to 3 kHz).
+const BASS_DECIMATE: usize = 16;
+/// Its window (341 ms: 2.9 Hz per bin, a semitone from about 55 Hz up).
+const BASS_N: usize = 1024;
+/// Input samples between two bass spectra (20 ms).
+const BASS_HOP: usize = 960;
+
+/// One second-order low-pass section (Butterworth pair at 600 Hz).
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [f32; 2],
+}
+
+impl Biquad {
+    fn low_pass(hz: f32, q: f32) -> Self {
+        let w = 2.0 * std::f32::consts::PI * hz / RATE;
+        let alpha = w.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let c = w.cos();
+        Self {
+            b: [(1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0],
+            a: [-2.0 * c / a0, (1.0 - alpha) / a0],
+            z: [0.0; 2],
+        }
+    }
+    fn push(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// Pitch classes of the bass register (55-330 Hz), from a long window on
+/// the decimated signal: the short main window cannot tell bass notes apart.
+pub struct Bass {
+    filters: [Biquad; 2],
+    fft: Arc<dyn RealToComplex<f32>>,
+    window: Vec<f32>,
+    ring: Vec<f32>,
+    pos: usize,
+    count: usize,
+    input: Vec<f32>,
+    spectrum: Vec<realfft::num_complex::Complex<f32>>,
+    scratch: Vec<realfft::num_complex::Complex<f32>>,
+    bin: Vec<i8>,
+    /// Power per pitch class of the newest bass spectrum.
+    pub chroma: [f32; 12],
+}
+
+impl Default for Bass {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bass {
+    pub fn new() -> Self {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(BASS_N);
+        let bin_hz = RATE / BASS_DECIMATE as f32 / BASS_N as f32;
+        let bin = (0..=BASS_N / 2)
+            .map(|k| {
+                let f = k as f32 * bin_hz;
+                if !(55.0..=330.0).contains(&f) {
+                    return -1;
+                }
+                let midi = 69.0 + 12.0 * (f / 440.0).log2();
+                (midi.round() as i32).rem_euclid(12) as i8
+            })
+            .collect();
+        Self {
+            // A fourth-order Butterworth low-pass as two sections.
+            filters: [
+                Biquad::low_pass(600.0, 0.541),
+                Biquad::low_pass(600.0, 1.307),
+            ],
+            spectrum: fft.make_output_vec(),
+            scratch: fft.make_scratch_vec(),
+            fft,
+            window: (0..BASS_N)
+                .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / BASS_N as f32).cos())
+                .collect(),
+            ring: vec![0.0; BASS_N],
+            pos: 0,
+            count: 0,
+            input: vec![0.0; BASS_N],
+            bin,
+            chroma: [0.0; 12],
+        }
+    }
+
+    /// Adds one 48 kHz sample.
+    pub fn push(&mut self, x: f32) {
+        let y = self.filters[0].push(x);
+        let y = self.filters[1].push(y);
+        self.count += 1;
+        if self.count.is_multiple_of(BASS_DECIMATE) {
+            self.ring[self.pos] = y;
+            self.pos = (self.pos + 1) % BASS_N;
+        }
+        if self.count.is_multiple_of(BASS_HOP) {
+            self.compute();
+        }
+    }
+
+    fn compute(&mut self) {
+        for i in 0..BASS_N {
+            self.input[i] = self.ring[(self.pos + i) % BASS_N] * self.window[i];
+        }
+        self.fft
+            .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
+            .ok();
+        self.chroma = [0.0; 12];
+        for (c, &pc) in self.spectrum.iter().zip(&self.bin) {
+            if let Ok(pc) = usize::try_from(pc) {
+                self.chroma[pc] += c.norm_sqr();
+            }
+        }
+    }
+}
+
 pub struct Frontend {
     fft: Arc<dyn RealToComplex<f32>>,
     window: Vec<f32>,
@@ -64,6 +188,7 @@ pub struct Frontend {
     pub mags: Vec<f32>,
     /// Chroma of this frame (power per pitch class, 200 Hz-5 kHz).
     pub chroma: [f32; 12],
+    pub bass: Bass,
     /// Frame energy (mean square of the newest hop, mono).
     pub energy: f32,
     /// Energy in 30-150 Hz and over 5 kHz (from the spectrum, relative).
@@ -113,6 +238,7 @@ impl Frontend {
             mags: vec![0.0; N / 2 + 1],
             bands,
             chroma: [0.0; 12],
+            bass: Bass::new(),
             energy: 0.0,
             low_power: 0.0,
             high_power: 0.0,
@@ -124,6 +250,7 @@ impl Frontend {
     /// Adds one mono sample; true when a new frame was computed.
     pub fn push(&mut self, x: f32) -> bool {
         let x = if x.is_finite() { x } else { 0.0 };
+        self.bass.push(x);
         self.ring[self.pos] = x;
         self.pos = (self.pos + 1) % N;
         self.filled = (self.filled + 1).min(N);
