@@ -6,15 +6,9 @@ import {
   stockholmParts,
 } from './stockholm-time.js';
 import { WakeSettingsSchema, type WakeSettings } from './wake.js';
+import { StatusError } from './status-error.js';
 
-export class RoutineError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class RoutineError extends StatusError {}
 
 export const MAX_ROUTINES = 50;
 export const MAX_ROUTINE_STEPS = 32;

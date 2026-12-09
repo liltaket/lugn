@@ -1,4 +1,5 @@
 import type { CapabilityInvocation } from './capabilities.js';
+import { StatusError } from '../core/status-error.js';
 
 export const experienceRoutes = [
   'routines/save',
@@ -30,11 +31,4 @@ export interface ExperienceApi {
   subscribe(listener: () => void): () => void;
 }
 
-export class ExperienceRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class ExperienceRequestError extends StatusError {}
