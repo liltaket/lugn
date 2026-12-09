@@ -162,9 +162,11 @@ fn main() -> Result<()> {
     let mut seen = HashSet::new();
     let mut events = Vec::new();
     let mut beat_conf: Vec<(f64, f32)> = Vec::new();
+    let mut beat_diag: Vec<Value> = Vec::new();
     let mut states = Vec::new();
     let mut leads = Vec::new();
     let mut frame = 0u64;
+    let mut last_number = 0u32;
     let mut seq = 0u16;
     for chunk in x.chunks(240) {
         a.feed(chunk, |a| {
@@ -183,6 +185,11 @@ fn main() -> Result<()> {
                         beat_conf.push((e.t_ms / 1_000.0, a.state().beat_confidence));
                     }
                 }
+            }
+            if a.last_grid_beat.0 != last_number {
+                last_number = a.last_grid_beat.0;
+                let st = a.state();
+                beat_diag.push(json!({"t": a.last_grid_beat.1 / 1_000.0, "conf": st.beat_confidence, "bpm": st.bpm, "bar": st.bar_confidence, "terms": a.beat_diag().to_vec()}));
             }
             if frame.is_multiple_of(2) {
                 seq = seq.wrapping_add(1);
@@ -417,7 +424,7 @@ fn main() -> Result<()> {
             .collect();
         std::fs::write(
             &path,
-            serde_json::to_string(&json!({"events": ev, "states": st}))?,
+            serde_json::to_string(&json!({"events": ev, "states": st, "beats": beat_diag}))?,
         )?;
     }
     Ok(())

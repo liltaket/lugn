@@ -203,6 +203,8 @@ pub struct Analyser {
     events: Vec<Event>,
     next_id: u16,
     pending_beat: Option<(f64, u32, f32)>,
+    /// Number and time (ms) of the last grid beat, trusted or not.
+    pub last_grid_beat: (u32, f64),
     prev_chroma: [f32; 12],
     beat_chroma: [f32; 12],
     key_chroma: [f32; 12],
@@ -280,6 +282,7 @@ impl Analyser {
             events: Vec::new(),
             next_id: 0,
             pending_beat: None,
+            last_grid_beat: (0, 0.0),
             prev_chroma: [0.0; 12],
             beat_chroma: [0.0; 12],
             key_chroma: [0.0; 12],
@@ -500,6 +503,7 @@ impl Analyser {
                     self.add_event(kind, self.tracker.confidence, t);
                 }
                 self.pending_beat = Some((t, b.number, b.backbeat));
+                self.last_grid_beat = (b.number, t);
             }
         }
         if self.segment.len() < 400 {
@@ -766,6 +770,11 @@ impl Analyser {
             self.spec_db[i] = -120.0;
         }
         p
+    }
+
+    /// The terms of the tracker's last confidence update.
+    pub fn beat_diag(&self) -> [f32; 8] {
+        self.tracker.diag
     }
 
     pub fn tracker_bpm(&self) -> f32 {

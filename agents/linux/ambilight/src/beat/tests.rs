@@ -450,6 +450,118 @@ fn rubato_tempo_drift_drops_confidence() {
     );
 }
 
+/// Runs the tracker alone on an onset function with a pulse at each of
+/// `hits` (100 fps frames, height); returns the beats' frames.
+fn track(hits: &[(usize, f32)], frames: usize) -> (Vec<f64>, tracker::Tracker) {
+    let mut odf = vec![0.02f32; frames];
+    for &(f, v) in hits {
+        if let Some(o) = odf.get_mut(f) {
+            *o = v;
+        }
+        if let Some(o) = odf.get_mut(f + 1) {
+            *o = v * 0.4;
+        }
+    }
+    let mut t = tracker::Tracker::new();
+    let beats = odf
+        .iter()
+        .filter_map(|&v| t.push(v).map(|b| b.frame))
+        .collect();
+    (beats, t)
+}
+
+/// Share of `beats` in `from..to` within 4 frames of the grid `start + k * period`.
+fn on_grid(beats: &[f64], from: f64, to: f64, start: f64, period: f64) -> f64 {
+    let inside: Vec<f64> = beats
+        .iter()
+        .copied()
+        .filter(|b| *b >= from && *b < to)
+        .collect();
+    let hit = inside
+        .iter()
+        .filter(|b| {
+            let d = (*b - start).rem_euclid(period);
+            d.min(period - d) <= 4.0
+        })
+        .count();
+    hit as f64 / inside.len().max(1) as f64
+}
+
+#[test]
+fn an_established_grid_outlasts_an_off_beat_passage() {
+    // 120 BPM for 30 s, then 12 s in which the drums thin out and a stab on
+    // every off-beat is more than twice as strong as what is left on the
+    // beats, then back.
+    let mut hits = Vec::new();
+    for k in 0..200usize {
+        let f = 50 + k * 50;
+        let thin = (3_000..4_200).contains(&f);
+        if thin {
+            hits.push((f, 0.6));
+            hits.push((f + 25, 1.4));
+        } else {
+            hits.push((f, if k % 2 == 0 { 1.6 } else { 1.3 }));
+            if k % 4 == 2 {
+                hits.push((f + 25, 1.2));
+            }
+        }
+    }
+    let (beats, t) = track(&hits, 6_000);
+    let through = on_grid(&beats, 1_000.0, 6_000.0, 50.0, 50.0);
+    assert!(through > 0.97, "on the old grid {through:.2}");
+    let n = beats.iter().filter(|b| **b >= 1_000.0).count();
+    assert!((98..=102).contains(&n), "{n} beats in 50 s at 120 BPM");
+    assert!(t.confidence > 0.5, "confidence {}", t.confidence);
+}
+
+#[test]
+fn an_established_grid_keeps_its_level() {
+    // 75 BPM with a clear pulse, then eighth notes as strong as the beats:
+    // the grid stays at 75 and does not double.
+    let mut hits = Vec::new();
+    for k in 0..75usize {
+        let f = 40 + k * 80;
+        hits.push((f, 1.5));
+        if f >= 2_800 {
+            hits.push((f + 40, 1.5));
+        }
+    }
+    let (beats, t) = track(&hits, 6_000);
+    let late: Vec<f64> = beats.iter().copied().filter(|b| *b >= 3_600.0).collect();
+    assert!(
+        (28..=32).contains(&late.len()),
+        "{} beats in 24 s at 75 BPM",
+        late.len()
+    );
+    assert!(on_grid(&beats, 3_600.0, 6_000.0, 40.0, 80.0) > 0.95);
+    assert!((t.bpm - 75.0).abs() < 2.0, "{} BPM", t.bpm);
+}
+
+#[test]
+fn a_new_tempo_is_followed() {
+    // 120 BPM for 30 s, then 150 BPM at once (no silence between).
+    let mut hits = Vec::new();
+    let mut f = 50usize;
+    while f < 6_000 {
+        hits.push((f, 1.5));
+        f += if f < 3_000 { 50 } else { 40 };
+    }
+    let (beats, t) = track(&hits, 6_000);
+    assert!((t.bpm - 150.0).abs() < 3.0, "{} BPM", t.bpm);
+    // Within 8 s the beats are the new song's.
+    let late: Vec<f64> = beats.iter().copied().filter(|b| *b >= 3_800.0).collect();
+    let ibi_ok = late
+        .windows(2)
+        .filter(|w| ((w[1] - w[0]) - 40.0).abs() <= 3.0)
+        .count();
+    assert!(
+        ibi_ok as f64 >= 0.9 * (late.len() - 1) as f64,
+        "{ibi_ok} of {} intervals at the new tempo",
+        late.len() - 1
+    );
+    assert!(t.confidence > 0.5, "confidence {}", t.confidence);
+}
+
 #[test]
 fn silence_from_the_start() {
     let mut a = Analyser::new();

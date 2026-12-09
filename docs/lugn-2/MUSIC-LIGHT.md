@@ -11,7 +11,7 @@ level, so nothing shimmers with a bass line or a pad.
 ```
 PC output ─▶ lugn-audio (Rust, agents/linux/ambilight/src/beat/)
              STFT 1024/5 ms ─▶ log bands ─▶ flux per band ─▶ events (kick, snare, hat, note)
-                                           └▶ beat ODF ─▶ tempo + beat phase (one forward-filtered HMM, next beat ahead) ─▶ bar
+                                           └▶ beat ODF ─▶ tempo + beat phase (one forward-filtered HMM, next beat ahead) ─▶ established grid ─▶ bar
              ─▶ LGAU v2 datagram, 100/s + at once on an event
 Lugn         ─▶ clock map (sender ms → Lugn ms) ─▶ delay (speaker − lamp) ─▶ BeatClock + event queue
              ─▶ light program (mode + per-lamp tuning) ─▶ frames (rear: 40 LEDs; LB100: one zone)
@@ -67,12 +67,36 @@ reported in ms).
   next beat is read from the filtered distribution every frame, so the next beat
   is known about one beat ahead; a beat is emitted when it is due, and one the
   model moved a frame earlier is emitted, not dropped.
-- **Confidence**: requires clear ODF peaks on the last 8 beats above both the
-  running mean and the off-beats (with a median-height consistency term so a
-  couple of stray hits cannot lift the mean), concentrated HMM tempo and phase
-  posteriors, and a steady tempo over the last 5 beats (dropping trust on rubato
-  and drifting outros). Confidence drops faster than it rises; under 0.35 the
-  grid is not trusted.
+- **Established grid (anchor)**: the model has no memory beyond its current
+  belief, so a passage where the drums thin out and a stab on the off-beats
+  carries the onsets flips it by half a beat, and strong eighth notes double
+  its tempo. Music keeps its pulse through such passages far more often than
+  the pulse really moves, so the beats given out go through a second layer: a
+  line (time against beat index, least squares) through the last 8-64 beats
+  the model and the grid agreed on, kept only while the beats lie within 4 %
+  of a beat of it (older beats are let go when the tempo drifts). While the
+  model agrees with the line (same pulse, or double or half of it, within
+  0.17 beat) its own beat is given out, on the line's metrical level. While
+  it does not, the line's beat is given out, nudged towards the onset peak
+  on each beat so it stays on the music. The line gives way to the model when
+  the model only drifted off (less than 0.3 beat: the tempo moved), after
+  twice its own length (128 beats at most), after a quarter of its length
+  (8 beats at most) at another tempo, or when the model is sure of itself and
+  its beats carry three times the onsets of the line's. Half a second of
+  silence ends the piece and the line with it.
+- **Confidence**: clear ODF peaks on the last 8 beats above the running mean
+  (with a median-height consistency term so a couple of stray hits cannot
+  lift the mean), concentrated HMM tempo and phase posteriors, and a steady
+  tempo over the last 5 beats (dropping trust on rubato and drifting outros).
+  A grid that is not established yet must also have the onset energy clearly
+  denser on its beats than elsewhere (at least 1.2 times the mean, full trust
+  from 2.2 times: a dense, even texture lines up with any grid); a line of
+  16-48 beats is let off this in proportion to its length. Until there is a
+  line at all, the beats must stand out from the off-beats too; after that
+  they need not, which keeps trust where every eighth note is hit.
+  A held line is trusted no more than it was when the model
+  left it, less the younger it is, and only while onsets keep landing on it.
+  Confidence drops faster than it rises; under 0.35 the grid is not trusted.
 - **Bar**: four beats per bar; the downbeat phase that best explains centered
   beat-synchronous contrasts of chord changes (median whitened chroma per beat),
   kicks on 1 and 3, and snares plus the 2-beat HMM's backbeat probability on 2
