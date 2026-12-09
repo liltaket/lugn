@@ -165,12 +165,3 @@ export function youtubePage(url: URL): PageKind {
       return first.startsWith('@') ? 'channel' : 'other';
   }
 }
-
-/** Categories that mean the person is working or communicating, not watching. */
-export const WORK_CATEGORIES: ReadonlySet<Category> = new Set<Category>([
-  'assistant',
-  'mail',
-  'learning',
-  'docs',
-  'code',
-]);

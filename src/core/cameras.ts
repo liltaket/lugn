@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { StatusError } from './status-error.js';
 
 const Id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/);
 const Name = z.string().trim().min(1).max(80);
@@ -109,14 +110,7 @@ export function createCameraSettings(
     viewers: ['bed', 'desk', 'web'],
   };
 }
-export class CameraError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class CameraError extends StatusError {}
 export interface CameraActiveView {
   id: string;
   cameraId: string;

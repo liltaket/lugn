@@ -89,7 +89,8 @@ export class GroupingLightingAdapter implements LightingAdapter {
   }
 }
 
-function serviceFor(command: LightingCommand): {
+/** The HA light service and data a direct adapter call would send. */
+export function serviceFor(command: LightingCommand): {
   service: 'turn_on' | 'turn_off';
   serviceData: Record<string, unknown>;
 } {

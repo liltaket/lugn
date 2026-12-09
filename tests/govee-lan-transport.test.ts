@@ -7,6 +7,7 @@ import {
   type GoveeLanStatus,
   type GoveeLanTransportConfig,
 } from '../src/runtime/govee-lan-transport.js';
+import { flush } from './support/async.js';
 
 const config: GoveeLanTransportConfig = {
   interfaceAddress: '192.168.10.132',
@@ -96,8 +97,18 @@ function fixture() {
   transports.push(transport);
   return { socket, transport };
 }
-async function flush() {
-  for (let i = 0; i < 8; i++) await Promise.resolve();
+async function started() {
+  const f = fixture();
+  await f.transport.start();
+  return f;
+}
+/** Asserts `address` fails as undiscovered once the 1.2 s scan window ends. */
+async function expectNotDiscovered(address: Promise<unknown>) {
+  const assertion = expect(address).rejects.toMatchObject({
+    code: 'not_discovered',
+  });
+  await vi.advanceTimersByTimeAsync(1200);
+  await assertion;
 }
 afterEach(() => {
   for (const transport of transports.splice(0)) transport.stop();
@@ -106,8 +117,7 @@ afterEach(() => {
 
 describe('Govee LAN discovery', () => {
   it('binds the existing reply port and finishes as soon as all configured devices reply', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     expect(socket.bind).toHaveBeenCalledWith(
       4002,
       config.interfaceAddress,
@@ -127,12 +137,11 @@ describe('Govee LAN discovery', () => {
   });
 
   it('resolves a stale target on its first identity reply without waiting for other lamps', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     await vi.advanceTimersByTimeAsync(60001);
     const address = transport.address('ceiling');
-    await flush();
+    await flush(8);
     expect(socket.count('scan')).toBe(4);
     socket.scans([1]);
     expect(await address).toBe(ips[1]);
@@ -155,8 +164,7 @@ describe('Govee LAN discovery', () => {
   });
 
   it('shares background refresh and returns a still-valid cached address immediately', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     await vi.advanceTimersByTimeAsync(30001);
     const a = transport.address('strip'),
@@ -171,8 +179,7 @@ describe('Govee LAN discovery', () => {
   });
 
   it('does not let frequent status extend identity freshness indefinitely', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     await vi.advanceTimersByTimeAsync(59000);
     socket.receive(ips[0]!, 'devStatus', goodStatus());
@@ -184,23 +191,14 @@ describe('Govee LAN discovery', () => {
     const strip = transport.address('strip');
     socket.scans([0]);
     expect(await strip).toBe(ips[0]);
-    const missing = transport.address('ceiling');
-    const assertion = expect(missing).rejects.toMatchObject({
-      code: 'not_discovered',
-    });
-    await vi.advanceTimersByTimeAsync(1200);
-    await assertion;
+    await expectNotDiscovered(transport.address('ceiling'));
   });
 
   it('does not accept a scan with a different ID, SKU or claimed source IP', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     await vi.advanceTimersByTimeAsync(60001);
     const missing = transport.address('ceiling');
-    const assertion = expect(missing).rejects.toMatchObject({
-      code: 'not_discovered',
-    });
     const identity = config.devices[1]!;
     socket.receive(ips[1]!, 'scan', { ...identity, ip: ips[0] });
     socket.receive(ips[1]!, 'scan', { ...identity, ip: ips[1], sku: 'H6022' });
@@ -209,41 +207,33 @@ describe('Govee LAN discovery', () => {
       ip: ips[1],
       device: config.devices[0]!.device,
     });
-    await vi.advanceTimersByTimeAsync(1200);
-    await assertion;
+    await expectNotDiscovered(missing);
   });
 
   it('evicts an old identity when DHCP assigns its address to another configured device', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     socket.receive(ips[0]!, 'scan', { ...config.devices[1], ip: ips[0] });
     expect(await transport.address('ceiling')).toBe(ips[0]);
-    const missing = transport.address('strip');
-    const assertion = expect(missing).rejects.toMatchObject({
-      code: 'not_discovered',
-    });
-    await vi.advanceTimersByTimeAsync(1200);
-    await assertion;
+    await expectNotDiscovered(transport.address('strip'));
   });
 });
 
 describe('Govee LAN status reads', () => {
   it('uses one new query per call and serializes reads to the same IP', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const first = transport.status(ips[0]!),
       second = transport.status(ips[0]!);
     expect(socket.count('devStatus')).toBe(1);
     socket.receive(ips[0]!, 'devStatus', goodStatus(10));
     expect(await first).toEqual(goodStatus(10));
-    await flush();
+    await flush(8);
     expect(socket.count('devStatus')).toBe(2);
     let resolved = false;
     void second.then(() => {
       resolved = true;
     });
-    await flush();
+    await flush(8);
     expect(resolved).toBe(false);
     socket.receive(ips[0]!, 'devStatus', goodStatus(11));
     expect(await second).toEqual(goodStatus(11));
@@ -251,8 +241,7 @@ describe('Govee LAN status reads', () => {
   });
 
   it('lets unrelated device reads progress concurrently', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const first = transport.status(ips[0]!),
       second = transport.status(ips[1]!);
     expect(socket.count('devStatus')).toBe(2);
@@ -263,8 +252,7 @@ describe('Govee LAN status reads', () => {
   });
 
   it('ignores malformed or unrelated status until a valid requested peer replies', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const status = transport.status(ips[0]!);
     let resolved = false;
     void status.then(() => {
@@ -283,15 +271,14 @@ describe('Govee LAN status reads', () => {
     socket.receive(ips[0]!, 'ptReal', goodStatus());
     socket.emit('message', Buffer.from('{'), { address: ips[0] });
     socket.emit('message', Buffer.alloc(16385), { address: ips[0] });
-    await flush();
+    await flush(8);
     expect(resolved).toBe(false);
     socket.receive(ips[0]!, 'devStatus', goodStatus());
     expect(await status).toEqual(goodStatus());
   });
 
   it('times out and advances the queue without leaking the earlier listener', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const first = transport.status(ips[0]!),
       second = transport.status(ips[0]!);
     const assertion = expect(first).rejects.toMatchObject({
@@ -306,8 +293,7 @@ describe('Govee LAN status reads', () => {
   });
 
   it('bounds per-IP waiters and rejects them immediately on stop', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const reads = Array.from({ length: 8 }, () => transport.status(ips[0]!));
     const outcomes = Promise.allSettled(reads);
     await expect(transport.status(ips[0]!)).rejects.toMatchObject({
@@ -327,8 +313,7 @@ describe('Govee LAN status reads', () => {
   });
 
   it('rediscoveries a timed-out cached device and retries its new address once', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const movedIp = '192.168.10.190';
     socket.onSend = (packet) => {
       if (packet.msg.cmd === 'scan')
@@ -337,7 +322,7 @@ describe('Govee LAN status reads', () => {
         socket.receive(movedIp, 'devStatus', goodStatus(44));
     };
     const reachable = transport.ensureReachable('strip');
-    await flush();
+    await flush(8);
     await vi.advanceTimersByTimeAsync(2000);
     expect(await reachable).toEqual({ ip: movedIp, status: goodStatus(44) });
     expect(
@@ -348,11 +333,10 @@ describe('Govee LAN status reads', () => {
   });
 
   it('does not return a valid status from an address reassigned to another identity mid-query', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     const movedIp = '192.168.10.190';
     const reachable = transport.ensureReachable('strip');
-    await flush();
+    await flush(8);
     socket.receive(ips[0]!, 'scan', { ...config.devices[1], ip: ips[0] });
     socket.onSend = (packet) => {
       if (packet.msg.cmd === 'scan')
@@ -367,8 +351,7 @@ describe('Govee LAN status reads', () => {
 
 describe('Govee LAN lifecycle', () => {
   it('rejects pending discovery, status and sends on a socket error and can retry later reads', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.onSend = () => undefined;
     await vi.advanceTimersByTimeAsync(60001);
     const address = transport.address('strip');
@@ -391,8 +374,7 @@ describe('Govee LAN lifecycle', () => {
   });
 
   it('bounds missing send callbacks and safely ignores a callback arriving after stop', async () => {
-    const { socket, transport } = fixture();
-    await transport.start();
+    const { socket, transport } = await started();
     socket.holdSends = true;
     const pending = transport.send(ips[0]!, { msg: { cmd: 'test', data: {} } });
     const assertion = expect(pending).rejects.toMatchObject({

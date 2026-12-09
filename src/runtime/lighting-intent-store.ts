@@ -12,6 +12,7 @@ import {
   SemanticMusicIdSchema,
   type MusicIntentSnapshot,
 } from '../core/schemas.js';
+import { isMissingFile } from './private-file.js';
 
 const currentVersion = 2;
 const maxSnapshotBytes = 1024 * 1024;
@@ -447,13 +448,4 @@ async function fileIdentity(path: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
-}
-
-function isMissingFile(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 'ENOENT'
-  );
 }

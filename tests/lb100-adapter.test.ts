@@ -9,9 +9,9 @@ import { DeviceInfoApi } from '../src/application/device-info-api.js';
 import { FakeClock } from '../src/core/clock.js';
 import { rgbToLinear16 } from '../src/core/lb100.js';
 import { Lb100Controller, Lb100ConfigSchema } from '../src/adapters/lb100.js';
-import { createSocket } from 'node:dgram';
 import { createLb100Transport } from '../src/runtime/lb100-transport.js';
 import { FakeLb100 } from './support/fake-lb100.js';
+import { freeUdpPort } from './support/net.js';
 
 const target = 'lighting.cleverio_bar';
 const other = 'lighting.desk';
@@ -150,6 +150,14 @@ describe('LB100 native strip', () => {
     // A brightness-only change keeps the colour.
     await s.adapter.dispatch({ id: 'dim', target, values: { brightness: 50 } });
     expect(s.lamp.sent(0x02)).toHaveLength(2);
+    // A command's own fade (the dial's turns) replaces the configured one.
+    await s.adapter.dispatch({
+      id: 'turn',
+      target,
+      values: { brightness: 50 },
+      transitionMs: 100,
+    });
+    expect(s.lamp.sent(0x02).at(-1)!.readUInt16LE(13)).toBe(100);
     expect(latest(s.observations)).toMatchObject({
       values: { power: true, brightness: 50, rgb: [255, 40, 0] },
     });
@@ -371,15 +379,6 @@ describe('LB100 native strip', () => {
   });
 });
 
-/** A UDP port free right now on 127.0.0.1. */
-async function freePort(): Promise<number> {
-  const socket = createSocket('udp4');
-  await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
-  const port = socket.address().port;
-  await new Promise<void>((resolve) => socket.close(() => resolve()));
-  return port;
-}
-
 describe('LB100 announces (firmware 0.1.25+)', () => {
   const mac = 'D8:1F:12:30:45:9E';
 
@@ -391,7 +390,7 @@ describe('LB100 announces (firmware 0.1.25+)', () => {
     const stranger = new FakeLb100('127.0.0.3');
     stranger.mac = otherMac;
     await stranger.start();
-    const announcePort = await freePort();
+    const announcePort = await freeUdpPort();
     const logs: string[] = [];
     const clock = new FakeClock(1_000);
     const controller = new Lb100Controller(

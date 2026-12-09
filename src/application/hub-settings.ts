@@ -31,6 +31,8 @@ export type HubSettingsDependencies = {
   musicLight?: boolean;
   /** Beat settings offered for the lamps that can follow the beat. */
   beat?: { rear: boolean; under: boolean };
+  /** Offered only when the Duolingo reminder is set up. */
+  duolingo?: boolean;
   /** Told after every change to Lugn's own settings. */
   onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
@@ -248,6 +250,16 @@ export class HubSettingsService {
           },
           apply: (value) => this.saveOwn({ [id]: value as number }),
         });
+    if (this.options.duolingo)
+      entries.push({
+        item: {
+          id: 'duolingo',
+          label: 'Duolingo-påminnelser',
+          kind: 'toggle',
+          value: this.settings.duolingo ?? true,
+        },
+        apply: (value) => this.saveOwn({ duolingo: value as boolean }),
+      });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],
       ['away', 'Mörka skärmar när ingen är hemma'],

@@ -90,6 +90,8 @@ export class MqttJsSubscriber implements PresenceMqttSubscriber {
         ...(this.config.will === undefined ? {} : { will: this.config.will }),
       });
       this.client = client;
+      // Events of a client this subscriber has since replaced or stopped.
+      const stale = () => !this.active || this.client !== client;
       // MQTT.js can defer publish() while its outgoing store is processing.
       // Reject that deferred operation if its connection or caller has gone
       // away, before the packet can enter the QoS 1 reconnect store.
@@ -100,12 +102,7 @@ export class MqttJsSubscriber implements PresenceMqttSubscriber {
           const guard = this.publicationGuards.get(
             JSON.stringify([packet.topic, String(packet.payload)]),
           );
-          if (
-            !guard ||
-            !this.active ||
-            this.client !== client ||
-            !client.connected
-          ) {
+          if (!guard || stale() || !client.connected) {
             callback(new Error('MQTT publication no longer authorized'));
             if (packet.messageId !== undefined)
               client.removeOutgoingMessage(packet.messageId);
@@ -116,29 +113,24 @@ export class MqttJsSubscriber implements PresenceMqttSubscriber {
         put(packet, callback);
         return store;
       };
+      const disconnected = () => {
+        if (!stale()) this.setStatus('disconnected');
+      };
       client.on('connect', () => {
-        if (!this.active || this.client !== client) return;
+        if (stale()) return;
         this.setStatus('connected');
         this.subscribeRegisteredTopics(client);
       });
       client.on('reconnect', () => {
-        if (!this.active || this.client !== client) return;
-        this.setStatus('reconnecting');
+        if (!stale()) this.setStatus('reconnecting');
       });
-      client.on('offline', () => {
-        if (!this.active || this.client !== client) return;
-        this.setStatus('disconnected');
-      });
-      client.on('close', () => {
-        if (!this.active || this.client !== client) return;
-        this.setStatus('disconnected');
-      });
+      client.on('offline', disconnected);
+      client.on('close', disconnected);
       client.on('error', () => {
-        if (!this.active || this.client !== client) return;
-        this.reportError();
+        if (!stale()) this.reportError();
       });
       client.on('message', (topic, payload, packet) => {
-        if (!this.active || this.client !== client) return;
+        if (stale()) return;
         for (const subscription of this.subscriptions.values()) {
           if (subscription.topic !== topic) continue;
           try {

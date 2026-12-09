@@ -1,0 +1,74 @@
+name: Performance budgets
+# Measures what Lugn ships (bytes) and how long it takes (ms) and compares with
+# perf/budgets.json. See docs/PERFORMANCE-BUDGETS.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: performance-budgets-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node:
+    name: Server, web, Hub, extension, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          # 24.22 and older never settle a recursive mkdir under /proc, which
+          # the photo frame's unusable-cache test relies on.
+          check-latest: true
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y zip
+      - run: npm ci
+      - run: node scripts/perf-measure.mjs node --out perf-results/node.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-node
+          path: perf-results/node.json
+
+  rust:
+    name: Rust ${{ matrix.dir }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-agent, dir: agents/linux }
+          - { name: hub-pointer, dir: agents/linux/hub-pointer }
+          - { name: ambilight, dir: agents/linux/ambilight }
+          - { name: photo-brain, dir: agents/linux/photo-brain }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libheif-dev pkg-config
+      # A cold build on purpose: no cache, so the build time means the same thing every run.
+      - run: node scripts/perf-measure.mjs rust ${{ matrix.dir }} --out perf-results/rust-${{ matrix.name }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-rust-${{ matrix.name }}
+          path: perf-results/rust-${{ matrix.name }}.json
+
+  budgets:
+    name: Compare with budgets
+    needs: [node, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: perf-*
+          path: perf-results
+          merge-multiple: true
+      - run: node scripts/perf-check.mjs check perf-results/*.json

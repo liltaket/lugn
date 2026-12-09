@@ -36,6 +36,7 @@ import {
   type GreetingsConfig,
 } from '../core/greetings.js';
 import { HubRulesSchema, type HubRule } from '../core/hub-rules.js';
+import { DuolingoConfigSchema, type DuolingoConfig } from '../core/duolingo.js';
 import { PresenceControlConfigSchema } from '../adapters/stl27l-presence-control.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -695,6 +696,8 @@ const FileConfigSchema = z
     presenceFeedback: PresenceFeedbackConfigSchema.optional(),
     display: DisplayConfigSchema.optional(),
     cameraDashboard: CameraDashboardConfigSchema.optional(),
+    /** The optional Duolingo reminder (docs/DUOLINGO.md). */
+    duolingo: DuolingoConfigSchema.optional(),
     /** A public iCloud shared album shown on the Hubs' photo page. */
     photoFrame: z
       .object({
@@ -1036,6 +1039,36 @@ const FileConfigSchema = z
         message: 'Window light must be mapped in homeAssistant.entities',
       });
     }
+    const duolingo = config.duolingo;
+    const duolingoTarget = duolingo?.lighting?.target;
+    if (duolingoTarget !== undefined) {
+      if (
+        !configuredLights.has(duolingoTarget) &&
+        duolingoTarget !== config.lb100?.target
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'lighting', 'target'],
+          message: `Duolingo light ${duolingoTarget} is not a configured light`,
+        });
+      if (
+        duolingoTarget === config.windowLighting?.target ||
+        duolingoTarget in config.homeAssistant.wledCct
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'lighting', 'target'],
+          message:
+            'The Duolingo light must be an RGB room light, not the window light or a WLED CCT strip',
+        });
+    }
+    for (const [index, hubId] of (duolingo?.hub.hubs ?? []).entries())
+      if (!config.display?.hubs.some((hub) => hub.id === hubId))
+        context.addIssue({
+          code: 'custom',
+          path: ['duolingo', 'hub', 'hubs', index],
+          message: `Hub ${hubId} is not in display.hubs`,
+        });
     for (const target of config.windowLighting?.seasonal?.switches ?? [])
       if (!(target in config.homeAssistant.switches))
         context.addIssue({
@@ -1080,6 +1113,7 @@ export type RuntimeConfig = {
   };
   windowLighting?: WindowLighting;
   dynamicLighting?: z.output<typeof DynamicLightingConfigSchema>;
+  duolingo?: DuolingoConfig;
   presenceControl?: z.output<typeof PresenceControlConfigSchema>;
   presenceFeedback?: z.output<typeof PresenceFeedbackConfigSchema>;
   lightingControlModes?: LightingControlModes;
@@ -1354,6 +1388,9 @@ export function loadRuntimeConfig(
     ...(fileConfig.dynamicLighting === undefined
       ? {}
       : { dynamicLighting: fileConfig.dynamicLighting }),
+    ...(fileConfig.duolingo === undefined
+      ? {}
+      : { duolingo: fileConfig.duolingo }),
     ...(fileConfig.scenes === undefined ? {} : { scenes: fileConfig.scenes }),
     ...(fileConfig.defaultSceneId === undefined
       ? {}

@@ -14,8 +14,9 @@ use std::collections::{BinaryHeap, HashMap};
 use rayon::prelude::*;
 
 use super::events::Events;
-use super::score::{distance_km, dot, place_score, time_score, visual_score};
+use super::score::{distance_km, place_score, time_score, visual_score};
 use super::{Cand, LatLon, Picture};
+use crate::vector::dot;
 
 pub const MIN_SCORE: f32 = 0.30;
 pub const MAX_CANDIDATES: usize = 48;

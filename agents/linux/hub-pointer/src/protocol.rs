@@ -33,27 +33,42 @@ impl ButtonName {
     }
 }
 
+/// Hundredths of a CSS px are plenty and keep frames short.
+fn hundredths<S: serde::Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64((v * 100.0).round() / 100.0)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum AgentMsg {
     Enter {
+        #[serde(serialize_with = "hundredths")]
         x: f64,
+        #[serde(serialize_with = "hundredths")]
         y: f64,
     },
     Move {
+        #[serde(serialize_with = "hundredths")]
         x: f64,
+        #[serde(serialize_with = "hundredths")]
         y: f64,
     },
     Button {
         button: ButtonName,
         down: bool,
+        #[serde(serialize_with = "hundredths")]
         x: f64,
+        #[serde(serialize_with = "hundredths")]
         y: f64,
     },
     Wheel {
+        #[serde(serialize_with = "hundredths")]
         dx: f64,
+        #[serde(serialize_with = "hundredths")]
         dy: f64,
+        #[serde(serialize_with = "hundredths")]
         x: f64,
+        #[serde(serialize_with = "hundredths")]
         y: f64,
     },
     Leave,
@@ -67,31 +82,7 @@ pub enum AgentMsg {
 
 impl AgentMsg {
     pub fn encode(&self) -> String {
-        serde_json::to_string(&self.rounded()).expect("agent messages always serialize")
-    }
-
-    /// Hundredths of a CSS px are plenty and keep frames short.
-    fn rounded(&self) -> Self {
-        let r = |v: f64| (v * 100.0).round() / 100.0;
-        match *self {
-            Self::Enter { x, y } => Self::Enter { x: r(x), y: r(y) },
-            Self::Move { x, y } => Self::Move { x: r(x), y: r(y) },
-            Self::Button { button, down, x, y } => Self::Button {
-                button,
-                down,
-                x: r(x),
-                y: r(y),
-            },
-            Self::Wheel { dx, dy, x, y } => Self::Wheel {
-                dx: r(dx),
-                dy: r(dy),
-                x: r(x),
-                y: r(y),
-            },
-            Self::Leave => Self::Leave,
-            Self::Warm { on } => Self::Warm { on },
-            Self::Ping { id } => Self::Ping { id },
-        }
+        serde_json::to_string(self).expect("agent messages always serialize")
     }
 }
 

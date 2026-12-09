@@ -1,9 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
-import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
+import { expect, it } from 'vitest';
 import { defaultMusicVolumeSettings } from '../src/core/music-volume-settings.js';
-import type { Presence } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import { musicRoom, ROOM } from './support/music.js';
 
 const values = {
   playback: 'playing' as const,
@@ -11,46 +9,31 @@ const values = {
   source: 'PC',
   title: null,
 };
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-async function flush() {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
-}
 
 // The WiiM stores whole percent and truncates; HA REST carries no command id.
 const wiim = (requested: number) => Math.floor(requested * 100 + 1e-9) / 100;
 
 function setup() {
-  const clock = new FakeClock(Date.parse('2026-11-09T23:07:00+01:00'));
-  const adapter = new SimulatedMusicAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
+  const s = musicRoom({
+    start: '2026-11-09T23:07:00+01:00',
     scenes: [{ id: 'scene.all_off', name: 'Off', lighting: {} }],
     musicVolumeSettings: structuredClone(defaultMusicVolumeSettings),
-    music: { targets: { 'music.room': [] }, adapter },
     // These cases pin whole-percent truncation of exact policy commands.
     musicAutomaticFades: false,
+    observe: values,
   });
-  engines.push(engine);
-  adapter.observe('music.room', values);
-  const policy = () => engine.getMusicVolumePolicySnapshots()['music.room']!;
-  const presence = async (count: number, state: Presence = 'occupied') => {
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: state,
-      personCount: count,
-    });
+  const presence = async (count: number) => {
+    await s.presence('occupied', count);
     await flush();
   };
   const lastRequested = () =>
-    adapter.dispatched.filter((c) => c.requested.property === 'volume').at(-1)!
-      .requested.value as number;
+    s.volumeCommands().at(-1)!.requested.value as number;
   const feedback = async (volume: number) => {
-    clock.advanceBy(50);
-    adapter.observe('music.room', { ...values, volume });
+    s.clock.advanceBy(50);
+    s.adapter.observe(ROOM, { ...values, volume });
     await flush();
   };
-  return { clock, adapter, engine, policy, presence, lastRequested, feedback };
+  return { ...s, presence, lastRequested, feedback };
 }
 
 it('keeps Auto when the receiver truncates an automatic volume to whole percent', async () => {
@@ -90,17 +73,14 @@ it('does not resend an automatic volume the receiver already truncated to', asyn
   await s.presence(1);
   const requested = s.lastRequested();
   await s.feedback(wiim(requested));
-  const sent = () =>
-    s.adapter.dispatched.filter((c) => c.requested.property === 'volume')
-      .length;
-  const before = sent();
+  const before = s.volumeCommands().length;
 
   await s.presence(1);
   s.clock.advanceBy(30_000);
   await flush();
   await s.presence(1);
 
-  expect(sent()).toBe(before);
+  expect(s.volumeCommands()).toHaveLength(before);
   expect(s.policy().mode).toBe('auto');
 });
 

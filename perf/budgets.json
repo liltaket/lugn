@@ -1,0 +1,489 @@
+{
+  "metrics": {
+    "extension.build.ms": {
+      "unit": "ms",
+      "baseline": 678.838,
+      "limit": 2040
+    },
+    "extension.js.bytes": {
+      "unit": "bytes",
+      "baseline": 27924,
+      "limit": 30800
+    },
+    "extension.xpi.bytes": {
+      "unit": "bytes",
+      "baseline": 10103,
+      "limit": 11200
+    },
+    "hub.core.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 76422,
+      "limit": 84100
+    },
+    "hub.css.bytes": {
+      "unit": "bytes",
+      "baseline": 193941,
+      "limit": 214000
+    },
+    "hub.css.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 44724,
+      "limit": 49200
+    },
+    "hub.file.cameras-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 2499,
+      "limit": 2750
+    },
+    "hub.file.cameras-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 26339,
+      "limit": 29000
+    },
+    "hub.file.computer-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 4737,
+      "limit": 5220
+    },
+    "hub.file.computer-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 9908,
+      "limit": 10900
+    },
+    "hub.file.display.css.bytes": {
+      "unit": "bytes",
+      "baseline": 129460,
+      "limit": 143000
+    },
+    "hub.file.display.html.bytes": {
+      "unit": "bytes",
+      "baseline": 34117,
+      "limit": 37600
+    },
+    "hub.file.display.js.bytes": {
+      "unit": "bytes",
+      "baseline": 174704,
+      "limit": 193000
+    },
+    "hub.file.greeting-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 8797,
+      "limit": 9680
+    },
+    "hub.file.greeting-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 21194,
+      "limit": 23400
+    },
+    "hub.file.hub-history.js.bytes": {
+      "unit": "bytes",
+      "baseline": 4355,
+      "limit": 4800
+    },
+    "hub.file.hub-policy.js.bytes": {
+      "unit": "bytes",
+      "baseline": 18090,
+      "limit": 19900
+    },
+    "hub.file.hub-probe.js.bytes": {
+      "unit": "bytes",
+      "baseline": 42347,
+      "limit": 46600
+    },
+    "hub.file.lyrics-view.css.bytes": {
+      "unit": "bytes",
+      "baseline": 4523,
+      "limit": 4980
+    },
+    "hub.file.lyrics-view.js.bytes": {
+      "unit": "bytes",
+      "baseline": 33310,
+      "limit": 36700
+    },
+    "hub.file.page-views.js.bytes": {
+      "unit": "bytes",
+      "baseline": 54397,
+      "limit": 59900
+    },
+    "hub.file.pages.css.bytes": {
+      "unit": "bytes",
+      "baseline": 14786,
+      "limit": 16300
+    },
+    "hub.file.pages.js.bytes": {
+      "unit": "bytes",
+      "baseline": 32621,
+      "limit": 35900
+    },
+    "hub.file.photos-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 8601,
+      "limit": 9470
+    },
+    "hub.file.photos-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 52395,
+      "limit": 57700
+    },
+    "hub.file.pointer-bridge.js.bytes": {
+      "unit": "bytes",
+      "baseline": 32306,
+      "limit": 35600
+    },
+    "hub.file.presence-chip.css.bytes": {
+      "unit": "bytes",
+      "baseline": 4879,
+      "limit": 5370
+    },
+    "hub.file.presence-chip.js.bytes": {
+      "unit": "bytes",
+      "baseline": 5733,
+      "limit": 6310
+    },
+    "hub.file.quick-menu.css.bytes": {
+      "unit": "bytes",
+      "baseline": 6521,
+      "limit": 7180
+    },
+    "hub.file.quick-menu.js.bytes": {
+      "unit": "bytes",
+      "baseline": 14787,
+      "limit": 16300
+    },
+    "hub.file.settings-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 3487,
+      "limit": 3840
+    },
+    "hub.file.settings-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 5581,
+      "limit": 6140
+    },
+    "hub.file.wake-page.css.bytes": {
+      "unit": "bytes",
+      "baseline": 5651,
+      "limit": 6220
+    },
+    "hub.file.wake-page.js.bytes": {
+      "unit": "bytes",
+      "baseline": 16880,
+      "limit": 18600
+    },
+    "hub.files.count": {
+      "unit": "count",
+      "baseline": 32,
+      "limit": 35
+    },
+    "hub.html.bytes": {
+      "unit": "bytes",
+      "baseline": 34117,
+      "limit": 37600
+    },
+    "hub.html.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 6362,
+      "limit": 7000
+    },
+    "hub.js.bytes": {
+      "unit": "bytes",
+      "baseline": 544947,
+      "limit": 600000
+    },
+    "hub.js.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 162676,
+      "limit": 179000
+    },
+    "hub.other.bytes": {
+      "unit": "bytes",
+      "baseline": 0,
+      "limit": 0
+    },
+    "hub.total.bytes": {
+      "unit": "bytes",
+      "baseline": 773005,
+      "limit": 851000
+    },
+    "hub.total.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 213762,
+      "limit": 236000
+    },
+    "latency.lighting.decisionToFirstSent.p50.ms": {
+      "unit": "ms",
+      "baseline": 1.194,
+      "limit": 4
+    },
+    "latency.lighting.decisionToFirstSent.p95.ms": {
+      "unit": "ms",
+      "baseline": 5.237,
+      "limit": 16
+    },
+    "latency.lighting.eventToDecision.p50.ms": {
+      "unit": "ms",
+      "baseline": 1.423,
+      "limit": 5
+    },
+    "latency.lighting.eventToDecision.p95.ms": {
+      "unit": "ms",
+      "baseline": 2.337,
+      "limit": 8
+    },
+    "rust.lugn-ambilight.ambisim.bytes": {
+      "unit": "bytes",
+      "baseline": 677144,
+      "limit": 745000
+    },
+    "rust.lugn-ambilight.build.ms": {
+      "unit": "ms",
+      "baseline": 50505.955,
+      "limit": 152000
+    },
+    "rust.lugn-ambilight.lock.packages.count": {
+      "unit": "count",
+      "baseline": 99,
+      "limit": 109
+    },
+    "rust.lugn-ambilight.lugn-ambilight.bytes": {
+      "unit": "bytes",
+      "baseline": 2568624,
+      "limit": 2830000
+    },
+    "rust.lugn-hub-pointer.build.ms": {
+      "unit": "ms",
+      "baseline": 44931.241,
+      "limit": 135000
+    },
+    "rust.lugn-hub-pointer.lock.packages.count": {
+      "unit": "count",
+      "baseline": 96,
+      "limit": 106
+    },
+    "rust.lugn-hub-pointer.lugn-hub-pointer.bytes": {
+      "unit": "bytes",
+      "baseline": 3597128,
+      "limit": 3960000
+    },
+    "rust.lugn-linux-agent.build.ms": {
+      "unit": "ms",
+      "baseline": 135937.062,
+      "limit": 408000
+    },
+    "rust.lugn-linux-agent.lock.packages.count": {
+      "unit": "count",
+      "baseline": 163,
+      "limit": 180
+    },
+    "rust.lugn-linux-agent.lugn-browser-host.bytes": {
+      "unit": "bytes",
+      "baseline": 364424,
+      "limit": 401000
+    },
+    "rust.lugn-linux-agent.lugn-linux-agent.bytes": {
+      "unit": "bytes",
+      "baseline": 8336640,
+      "limit": 9180000
+    },
+    "rust.lugn-photo-brain.build.ms": {
+      "unit": "ms",
+      "baseline": 130974.886,
+      "limit": 393000
+    },
+    "rust.lugn-photo-brain.lock.packages.count": {
+      "unit": "count",
+      "baseline": 248,
+      "limit": 273
+    },
+    "rust.lugn-photo-brain.lugn-photo-brain.bytes": {
+      "unit": "bytes",
+      "baseline": 10420856,
+      "limit": 11500000
+    },
+    "server.build.ms": {
+      "unit": "ms",
+      "baseline": 7203.461,
+      "limit": 21700
+    },
+    "server.deps.production.count": {
+      "unit": "count",
+      "baseline": 102,
+      "limit": 113
+    },
+    "server.dist.bytes": {
+      "unit": "bytes",
+      "baseline": 4613121,
+      "limit": 5080000
+    },
+    "server.js.adapters.bytes": {
+      "unit": "bytes",
+      "baseline": 401557,
+      "limit": 442000
+    },
+    "server.js.application.bytes": {
+      "unit": "bytes",
+      "baseline": 681046,
+      "limit": 750000
+    },
+    "server.js.core.bytes": {
+      "unit": "bytes",
+      "baseline": 205645,
+      "limit": 227000
+    },
+    "server.js.execution.bytes": {
+      "unit": "bytes",
+      "baseline": 8030,
+      "limit": 8840
+    },
+    "server.js.files.count": {
+      "unit": "count",
+      "baseline": 150,
+      "limit": 165
+    },
+    "server.js.root.bytes": {
+      "unit": "bytes",
+      "baseline": 1024,
+      "limit": 1130
+    },
+    "server.js.runtime.bytes": {
+      "unit": "bytes",
+      "baseline": 722122,
+      "limit": 795000
+    },
+    "server.js.total.bytes": {
+      "unit": "bytes",
+      "baseline": 2019424,
+      "limit": 2230000
+    },
+    "server.startup.import.ms": {
+      "unit": "ms",
+      "baseline": 309.761,
+      "limit": 930
+    },
+    "server.startup.rss.bytes": {
+      "unit": "bytes",
+      "baseline": 112152576,
+      "limit": 124000000
+    },
+    "tests.vitest.ms": {
+      "unit": "ms",
+      "baseline": 71244.462,
+      "limit": 214000
+    },
+    "web.core.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 82421,
+      "limit": 90700
+    },
+    "web.css.bytes": {
+      "unit": "bytes",
+      "baseline": 65811,
+      "limit": 72400
+    },
+    "web.css.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 12415,
+      "limit": 13700
+    },
+    "web.file.app.js.bytes": {
+      "unit": "bytes",
+      "baseline": 229027,
+      "limit": 252000
+    },
+    "web.file.device-info.js.bytes": {
+      "unit": "bytes",
+      "baseline": 4278,
+      "limit": 4710
+    },
+    "web.file.display-power.js.bytes": {
+      "unit": "bytes",
+      "baseline": 13296,
+      "limit": 14700
+    },
+    "web.file.index.html.bytes": {
+      "unit": "bytes",
+      "baseline": 83493,
+      "limit": 91900
+    },
+    "web.file.offline.html.bytes": {
+      "unit": "bytes",
+      "baseline": 1561,
+      "limit": 1720
+    },
+    "web.file.optical-switch.js.bytes": {
+      "unit": "bytes",
+      "baseline": 12156,
+      "limit": 13400
+    },
+    "web.file.photo-people.js.bytes": {
+      "unit": "bytes",
+      "baseline": 10755,
+      "limit": 11900
+    },
+    "web.file.photo-review-logic.js.bytes": {
+      "unit": "bytes",
+      "baseline": 8560,
+      "limit": 9420
+    },
+    "web.file.photo-review.js.bytes": {
+      "unit": "bytes",
+      "baseline": 25858,
+      "limit": 28500
+    },
+    "web.file.presence.js.bytes": {
+      "unit": "bytes",
+      "baseline": 31200,
+      "limit": 34400
+    },
+    "web.file.styles.css.bytes": {
+      "unit": "bytes",
+      "baseline": 65811,
+      "limit": 72400
+    },
+    "web.file.sw.js.bytes": {
+      "unit": "bytes",
+      "baseline": 1252,
+      "limit": 1380
+    },
+    "web.files.count": {
+      "unit": "count",
+      "baseline": 22,
+      "limit": 25
+    },
+    "web.html.bytes": {
+      "unit": "bytes",
+      "baseline": 85054,
+      "limit": 93600
+    },
+    "web.html.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 15311,
+      "limit": 16900
+    },
+    "web.js.bytes": {
+      "unit": "bytes",
+      "baseline": 336382,
+      "limit": 371000
+    },
+    "web.js.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 89608,
+      "limit": 98600
+    },
+    "web.other.bytes": {
+      "unit": "bytes",
+      "baseline": 586925,
+      "limit": 646000
+    },
+    "web.total.bytes": {
+      "unit": "bytes",
+      "baseline": 1074172,
+      "limit": 1190000
+    },
+    "web.total.gzip.bytes": {
+      "unit": "bytes",
+      "baseline": 117334,
+      "limit": 130000
+    }
+  }
+}

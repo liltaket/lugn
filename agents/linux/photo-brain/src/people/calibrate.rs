@@ -6,8 +6,8 @@ use std::fmt;
 
 use rayon::prelude::*;
 
-use super::vector::dot;
 use super::{Assigned, FaceId, FaceRec, Labels, PersonId, Thresholds, cluster, prepare};
+use crate::vector::{add_scaled, dot};
 
 /// The false-merge rate the proposed thresholds aim for.
 pub const FALSE_MERGE_TARGET: f64 = 0.01;
@@ -141,7 +141,7 @@ pub fn calibrate_with(
     let mut sums = vec![vec![0f32; dim]; people];
     let mut sizes = vec![0usize; people];
     for i in 0..n {
-        super::vector::add_scaled(&mut sums[person_of[i]], data.e(i), 1.0);
+        add_scaled(&mut sums[person_of[i]], data.e(i), 1.0);
         sizes[person_of[i]] += 1;
     }
     let norms: Vec<f32> = sums.iter().map(|s| dot(s, s)).collect();

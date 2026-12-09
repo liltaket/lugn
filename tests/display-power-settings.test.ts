@@ -186,12 +186,9 @@ describe('display power settings', () => {
       const reset = await service.update('kuffe', null, saved.generation);
       expect(listener).toHaveBeenCalledTimes(2);
       expect(reset.computers['kuffe']?.customized).toBe(false);
-    });
-
-    it('does not accept a computer without a display entry', async () => {
-      const { service } = await fixture();
+      // A computer without a display entry has nothing to save.
       await expect(
-        service.update('stranger', changed, service.snapshot().generation),
+        service.update('stranger', changed, reset.generation),
       ).rejects.toBeInstanceOf(DisplayPowerSettingsError);
     });
 
@@ -213,63 +210,28 @@ describe('display power settings', () => {
     it('saves through the route, maps conflicts to HTTP errors and validates bodies', async () => {
       const { api, service } = await fixture();
       const generation = service.snapshot().generation;
-      const result = (await api.request(
-        'display/settings',
-        {
-          deviceId: 'kuffe',
-          settings: changed,
-          expectedGeneration: generation,
-        },
-        invocation,
-      )) as { computers: Record<string, { settings: DisplayPowerSettings }> };
-      expect(result.computers['kuffe']?.settings).toEqual(changed);
-      await expect(
+      const save = (body: Record<string, unknown>) =>
         api.request(
           'display/settings',
-          {
-            deviceId: 'kuffe',
-            settings: defaults,
-            expectedGeneration: generation,
-          },
+          { deviceId: 'kuffe', expectedGeneration: generation, ...body },
           invocation,
-        ),
-      ).rejects.toMatchObject({
+        );
+      const result = (await save({ settings: changed })) as {
+        computers: Record<string, { settings: DisplayPowerSettings }>;
+      };
+      expect(result.computers['kuffe']?.settings).toEqual(changed);
+      await expect(save({ settings: defaults })).rejects.toMatchObject({
         status: 409,
         code: 'display_settings_changed',
       });
       await expect(
-        api.request(
-          'display/settings',
-          {
-            deviceId: 'nope',
-            settings: defaults,
-            expectedGeneration: generation,
-          },
-          invocation,
-        ),
+        save({ deviceId: 'nope', settings: defaults }),
       ).rejects.toBeInstanceOf(ExperienceRequestError);
       await expect(
-        api.request(
-          'display/settings',
-          {
-            deviceId: 'kuffe',
-            settings: { enabled: true },
-            expectedGeneration: generation,
-          },
-          invocation,
-        ),
+        save({ settings: { enabled: true } }),
       ).rejects.toBeInstanceOf(ZodError);
       await expect(
-        api.request(
-          'display/settings',
-          {
-            deviceId: 'kuffe',
-            settings: defaults,
-            expectedGeneration: generation,
-            extra: 1,
-          },
-          invocation,
-        ),
+        save({ settings: defaults, extra: 1 }),
       ).rejects.toBeInstanceOf(ZodError);
     });
   });

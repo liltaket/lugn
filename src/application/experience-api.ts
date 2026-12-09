@@ -1,4 +1,5 @@
 import type { CapabilityInvocation } from './capabilities.js';
+import { StatusError } from '../core/status-error.js';
 
 export const experienceRoutes = [
   'routines/save',
@@ -10,6 +11,7 @@ export const experienceRoutes = [
   'intelligence/suggestion',
   'display/settings',
   'optical/settings',
+  'duolingo/action',
 ] as const;
 export type ExperienceRoute = (typeof experienceRoutes)[number];
 
@@ -21,6 +23,7 @@ export interface ExperienceApi {
     displayPower?: unknown;
     opticalSwitch?: unknown;
     deviceInfo?: unknown;
+    duolingo?: unknown;
   };
   request(
     route: ExperienceRoute,
@@ -30,11 +33,4 @@ export interface ExperienceApi {
   subscribe(listener: () => void): () => void;
 }
 
-export class ExperienceRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class ExperienceRequestError extends StatusError {}

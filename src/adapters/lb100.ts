@@ -580,7 +580,9 @@ export class Lb100Controller {
   private async execute(command: LightingCommand): Promise<void> {
     const values = command.values;
     const off = values.power === false || values.brightness === 0;
-    const transitionMs = command.immediate ? 0 : this.config.transitionMs;
+    const transitionMs = command.immediate
+      ? 0
+      : (command.transitionMs ?? this.config.transitionMs);
     const curve = this.curveByte;
     this.commandGeneration++;
     let build: (seq: number) => Uint8Array;

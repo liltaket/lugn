@@ -58,6 +58,14 @@ function setup(
         },
       },
       {
+        id: 'scene.window_off',
+        name: 'Window off, warm desk',
+        lighting: {
+          [windowTarget]: { power: false },
+          [desk]: { power: true, brightness: 60, colorTemperature: 3000 },
+        },
+      },
+      {
         id: 'scene.omitted_rgb',
         name: 'Red',
         lighting: { [desk]: { power: true, brightness: 60, rgb: [200, 0, 0] } },
@@ -250,5 +258,203 @@ describe('outward-facing window lighting', () => {
     current = false;
     await engine.handleSunElevation(10);
     expect(adapter.observed.get(windowTarget)?.power).toBe(false);
+  });
+});
+
+describe('window light explicit intent and bedtime regressions', () => {
+  const asUser = { actor: { type: 'user' as const } };
+  const night = { actor: { type: 'routine' as const, id: 'bedtime-night' } };
+  /** Dark outside, `always` mode, with the white scene lit. */
+  const lit = async (scene = 'scene.white') => {
+    const fixture = setup('always');
+    await fixture.engine.handleSunElevation(-5);
+    await fixture.engine.activateScene(scene, { type: 'user' });
+    return fixture;
+  };
+  it.each(['user', 'routine'] as const)(
+    'retains %s OFF through feedback, enforcement and sun changes',
+    async (type) => {
+      const { engine, adapter, clock } = await lit();
+      await engine.setLighting(
+        windowTarget,
+        { power: false, brightness: 0 },
+        type === 'routine' ? night : asUser,
+      );
+      clock.advanceBy(30001);
+      await engine.handleSunElevation(5);
+      await engine.handleSunElevation(-5);
+      expect(adapter.observed.get(windowTarget)?.power).toBe(false);
+      expect(
+        engine.state.intent.holds.some(
+          (hold) =>
+            hold.scope === 'lighting.activation' &&
+            hold.target === windowTarget,
+        ),
+      ).toBe(true);
+      expect(
+        engine.state.intent.holds.some(
+          (hold) =>
+            hold.scope === 'lighting.property' &&
+            hold.target === windowTarget &&
+            hold.property === 'power' &&
+            hold.intent === true,
+        ),
+      ).toBe(false);
+      await engine.activateScene('scene.omitted_rgb', { type: 'user' });
+      expect(adapter.observed.get(windowTarget)).toMatchObject({
+        power: true,
+        brightness: 35,
+        rgb: [200, 0, 0],
+      });
+    },
+  );
+  it('clears all-off activation hold for a new scene omitting the window', async () => {
+    const { engine, adapter } = await lit('scene.all_off');
+    expect(adapter.observed.get(windowTarget)?.power).toBe(false);
+    await engine.activateScene('scene.omitted_rgb', { type: 'user' });
+    expect(adapter.observed.get(windowTarget)).toMatchObject({
+      power: true,
+      rgb: [200, 0, 0],
+    });
+  });
+  it('releases a finished bedtime guard on a new scene omitting the window', async () => {
+    const { engine, adapter } = await lit();
+    let current = true;
+    await engine.setLighting(
+      windowTarget,
+      { power: false, brightness: 0 },
+      night,
+      () => current,
+    );
+    current = false;
+    await engine.activateScene('scene.omitted_rgb', { type: 'user' });
+    expect(adapter.observed.get(windowTarget)?.power).toBe(true);
+  });
+  it('allows explicit ON to restore configured brightness after bedtime OFF', async () => {
+    const { engine, adapter } = await lit();
+    await engine.setLighting(
+      windowTarget,
+      { power: false, brightness: 0 },
+      asUser,
+    );
+    await engine.setLighting(windowTarget, { power: true }, asUser);
+    expect(adapter.observed.get(windowTarget)).toMatchObject({
+      power: true,
+      brightness: 35,
+    });
+  });
+  it('allows routine brightness fades before final OFF', async () => {
+    const { engine, adapter } = await lit();
+    await engine.setLighting(windowTarget, { brightness: 10 }, night);
+    await engine.handleSunElevation(-6);
+    expect(adapter.observed.get(windowTarget)).toMatchObject({
+      power: true,
+      brightness: 10,
+    });
+    await engine.setLighting(
+      windowTarget,
+      { power: false, brightness: 0 },
+      night,
+    );
+    expect(adapter.observed.get(windowTarget)?.power).toBe(false);
+  });
+  it('does not bypass daylight for explicit power or brightness updates', async () => {
+    const { engine, adapter } = setup('always');
+    await engine.handleSunElevation(10);
+    await engine.setLighting(
+      windowTarget,
+      { power: true, brightness: 90 },
+      asUser,
+    );
+    expect(adapter.observed.get(windowTarget)?.power).toBe(false);
+    await engine.handleSunElevation(-5);
+    expect(adapter.observed.get(windowTarget)).toMatchObject({
+      power: true,
+      brightness: 90,
+    });
+  });
+  it('synchronizes the active window Kelvin while empty even if its scene entry is OFF', async () => {
+    const { engine, adapter } = await lit('scene.window_off');
+    await engine.handlePresence(empty);
+    await engine.setLighting(desk, { colorTemperature: 4000 }, asUser);
+    expect(adapter.observed.get(windowTarget)?.colorTemperature).toBe(4000);
+  });
+});
+
+describe('window lighting restart review regressions', () => {
+  const homeSetup = (extra: Partial<EngineOptions> = {}) =>
+    setup('home', { continuityMs: 1000, ...extra });
+  it.each(['before entry', 'after continuity expiry'])(
+    'preserves default room entry after restart %s',
+    async (when) => {
+      const original = homeSetup();
+      await original.engine.handleSunElevation(-5);
+      if (when === 'after continuity expiry') {
+        await original.engine.handlePresence(occupied);
+        await original.engine.handlePresence(empty);
+        original.clock.advanceBy(1001);
+      }
+      const restarted = homeSetup({
+        restoredLightingIntent: original.engine.getLightingIntentSnapshot(),
+      });
+      await restarted.engine.handleSunElevation(-5);
+      expect(restarted.adapter.observed.get(desk)?.power).not.toBe(true);
+      await restarted.engine.handlePresence(occupied);
+      expect(restarted.adapter.observed.get(desk)?.power).toBe(true);
+    },
+  );
+  it('promptly turns off a restored room-mode light without sun data or occupancy', async () => {
+    const original = homeSetup();
+    await original.engine.handleSunElevation(-5);
+    await original.engine.handlePresence(occupied);
+    const restarted = homeSetup({
+      restoredLightingIntent: original.engine.getLightingIntentSnapshot(),
+      windowLighting: {
+        target: windowTarget,
+        presenceMode: 'room',
+        brightness: 35,
+        maxSunElevation: 0,
+      },
+    });
+    restarted.adapter.externalChange(windowTarget, {
+      power: true,
+      brightness: 35,
+      colorTemperature: 2700,
+    });
+    await Promise.resolve();
+    expect(restarted.power()).toBe(false);
+    expect(
+      restarted.adapter.dispatched.filter((command) => command.target === desk),
+    ).toEqual([]);
+  });
+  it('keeps the last scene window colour after a long absence', async () => {
+    const { engine, clock, adapter } = homeSetup({
+      scenes: [
+        {
+          id: 'scene.white',
+          name: 'White',
+          lighting: {
+            [windowTarget]: { power: true, colorTemperature: 2700 },
+            [desk]: { power: true, colorTemperature: 2700 },
+          },
+        },
+        {
+          id: 'scene.party',
+          name: 'Party',
+          lighting: {
+            [windowTarget]: { power: true, rgb: [200, 0, 100] },
+            [desk]: { power: true, rgb: [200, 0, 100] },
+          },
+        },
+      ],
+    });
+    await engine.handleSunElevation(-5);
+    await engine.handlePresence(occupied);
+    await engine.activateScene('scene.party', { type: 'user' });
+    await engine.handlePresence(empty);
+    clock.advanceBy(1001);
+    await engine.handleSunElevation(5);
+    await engine.handleSunElevation(-5);
+    expect(adapter.observed.get(windowTarget)?.rgb).toEqual([200, 0, 100]);
   });
 });

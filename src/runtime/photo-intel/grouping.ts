@@ -68,6 +68,20 @@ export function distanceKm(
 const clamp01 = (value: number): number =>
   value < 0 ? 0 : value > 1 ? 1 : value;
 
+/** The items by key, each list in the order the items came. */
+export function groupBy<T>(
+  items: Iterable<T>,
+  key: (item: T) => string,
+): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const item of items) {
+    const list = out.get(key(item));
+    if (list) list.push(item);
+    else out.set(key(item), [item]);
+  }
+  return out;
+}
+
 type Knots = ReadonlyArray<readonly [x: number, score: number, log: number]>;
 const knots = (points: ReadonlyArray<readonly [number, number]>): Knots =>
   points.map(([x, score]) => [x, score, Math.log(x)] as const);
@@ -182,13 +196,17 @@ export function loadSceneNames(path?: string): Record<string, string> {
 
 // ── Trips ──
 
-const localDay = (input: GroupingInput): string | null => {
-  if (input.t === null) return null;
-  const shifted = new Date(input.t + (input.utcOffsetSeconds ?? 0) * 1000);
+/** Local date `YYYY-MM-DD` where a picture taken at `t` was taken, or null. */
+export function localDate(
+  t: number | null,
+  utcOffsetSeconds: number,
+): string | null {
+  if (t === null) return null;
+  const shifted = new Date(t + utcOffsetSeconds * 1000);
   return Number.isNaN(shifted.getTime())
     ? null
     : shifted.toISOString().slice(0, 10);
-};
+}
 
 /**
  * The most photographed place; where the pictures are usually taken. Pictures
@@ -212,20 +230,13 @@ export function findHome(
   if (located < 5) return null;
   // Squares of a quarter degree: at least 25 km north to south.
   const SQUARE = 0.25;
-  const squares = new Map<
-    string,
-    Array<{ lat: number; lon: number; count: number }>
-  >();
   const squareOf = (lat: number, lon: number): [number, number] => [
     Math.floor(lat / SQUARE),
     Math.floor(lon / SQUARE),
   ];
-  for (const cell of cells.values()) {
-    const [y, x] = squareOf(cell.lat, cell.lon);
-    const list = squares.get(`${y}:${x}`) ?? [];
-    list.push(cell);
-    squares.set(`${y}:${x}`, list);
-  }
+  const squares = groupBy(cells.values(), (cell) =>
+    squareOf(cell.lat, cell.lon).join(':'),
+  );
   let best: { lat: number; lon: number; count: number } | null = null;
   for (const centre of cells.values()) {
     const [y, x] = squareOf(centre.lat, centre.lon);
@@ -310,7 +321,7 @@ export function findTrips(
     if (chain.length === 0) return;
     const entries = chain.flat();
     const days = entries
-      .map((e) => localDay(e.photo))
+      .map((e) => localDate(e.photo.t, e.photo.utcOffsetSeconds ?? 0))
       .filter((d): d is string => d !== null)
       .sort();
     const first = days[0];
@@ -363,17 +374,15 @@ export function swedishCountryName(cc: string): string {
 
 /** Adds `[j, score]` to a best-first list of at most NEIGHBOURS. */
 export function keepBest(list: Neighbour[], j: number, score: number): void {
-  let at = list.length;
-  if (at >= NEIGHBOURS) {
-    const last = list[at - 1]!;
-    if (last[1] > score || (last[1] === score && last[0] < j)) return;
-  }
   // Insertion from the end: lists are short and mostly arrive best first.
+  let at = list.length;
   while (at > 0) {
     const x = list[at - 1]!;
     if (x[1] > score || (x[1] === score && x[0] < j)) break;
     at -= 1;
   }
+  // Behind a full list's last: not among the best.
+  if (at >= NEIGHBOURS) return;
   list.splice(at, 0, [j, score]);
   if (list.length > NEIGHBOURS) list.pop();
 }

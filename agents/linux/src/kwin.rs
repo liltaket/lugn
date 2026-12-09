@@ -124,14 +124,17 @@ impl Bridge {
             .map_err(|_| zbus::fdo::Error::Failed("agent stopping".into()))
     }
 }
-async fn load(connection: &Connection, file: &str) -> Result<()> {
-    let scripting = Proxy::new(
+async fn scripting(connection: &Connection) -> zbus::Result<Proxy<'_>> {
+    Proxy::new(
         connection,
         "org.kde.KWin",
         "/Scripting",
         "org.kde.kwin.Scripting",
     )
-    .await?;
+    .await
+}
+async fn load(connection: &Connection, file: &str) -> Result<()> {
+    let scripting = scripting(connection).await?;
     let _: bool = scripting.call("unloadScript", &(PLUGIN,)).await?;
     // unloadScript deletes asynchronously. If deferred deletion has not run yet,
     // loadScript returns -1 and the outer failure backoff retries.
@@ -150,14 +153,8 @@ const WATCHDOG: Duration = Duration::from_secs(2);
 
 async fn script_lost(connection: &Connection) -> bool {
     let check = async {
-        let scripting = Proxy::new(
-            connection,
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting",
-        )
-        .await?;
-        scripting
+        scripting(connection)
+            .await?
             .call::<_, _, bool>("isScriptLoaded", &(PLUGIN,))
             .await
     };
@@ -231,31 +228,28 @@ async fn monitor_in(tx: &Sender<Event>, runtime: &std::path::Path, visible: bool
     let mut watchdog = tokio::time::interval(WATCHDOG);
     watchdog.tick().await;
     loop {
-        tokio::select! {
+        let reload = tokio::select! {
             message = owners.next() => {
                 let Some(message) = message else { break };
-                let message = message?;
-                let (_, _, new): (String, String, String) = message.body().deserialize()?;
-                tx.send(Event::Application(None)).await?;
-                if let Some(windows) = &windows {
-                    windows.send_replace(None);
-                }
-                if !new.is_empty() {
-                    load(&connection, file_path).await?;
-                }
+                let (_, _, new): (String, String, String) = message?.body().deserialize()?;
+                !new.is_empty()
             }
             _ = watchdog.tick() => {
                 // Other tools can unload our script without telling us, which
                 // would leave the last window (and its full-screen state)
                 // stale for good. Forget it and load the script again.
-                if script_lost(&connection).await {
-                    tx.send(Event::Application(None)).await?;
-                    if let Some(windows) = &windows {
-                        windows.send_replace(None);
-                    }
-                    load(&connection, file_path).await?;
+                if !script_lost(&connection).await {
+                    continue;
                 }
+                true
             }
+        };
+        tx.send(Event::Application(None)).await?;
+        if let Some(windows) = &windows {
+            windows.send_replace(None);
+        }
+        if reload {
+            load(&connection, file_path).await?;
         }
     }
     anyhow::bail!("KWin bus disconnected")
@@ -287,14 +281,8 @@ pub async fn cleanup() {
             .method_timeout(Duration::from_secs(2))
             .build()
             .await?;
-        let scripting = Proxy::new(
-            &connection,
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting",
-        )
-        .await?;
-        scripting
+        scripting(&connection)
+            .await?
             .call::<_, _, bool>("unloadScript", &(PLUGIN,))
             .await
     };

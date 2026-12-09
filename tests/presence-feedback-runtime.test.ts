@@ -1,41 +1,17 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Stl27lMqttMessageMetadata } from '../src/adapters/stl27l-mqtt-presence.js';
 import { startRuntime } from '../src/runtime/main.js';
-import type { MqttSubscriberStatus } from '../src/runtime/mqttjs-subscriber.js';
 import { defaultPresenceFeedbackSettings } from '../src/core/presence-feedback.js';
+import { FakeMqttSubscriber } from './support/mqtt.js';
+import { freePort } from './support/net.js';
 
-type Handler = (
-  topic: string,
-  payload: unknown,
-  metadata: Stl27lMqttMessageMetadata,
-) => void;
-
-class FakeMqtt {
-  private readonly handlers = new Map<string, Set<Handler>>();
-  private readonly listeners = new Set<(s: MqttSubscriberStatus) => void>();
-  status: MqttSubscriberStatus = 'stopped';
-  subscribe(topic: string, _options: { qos: 0 | 1 }, handler: Handler) {
-    const set = this.handlers.get(topic) ?? new Set();
-    set.add(handler);
-    this.handlers.set(topic, set);
-    return () => set.delete(handler);
-  }
-  onStatus(listener: (status: MqttSubscriberStatus) => void) {
-    this.listeners.add(listener);
-    listener(this.status);
-    return () => this.listeners.delete(listener);
-  }
-  start() {
-    this.status = 'connected';
-    for (const listener of this.listeners) listener(this.status);
+/** The doorway sensor: online at once, then counts as the test reports them. */
+class DoorwayMqtt extends FakeMqttSubscriber {
+  override start() {
+    super.start();
     this.emit('bruno/doorway/availability', 'online', true);
-  }
-  async stop() {
-    this.status = 'stopped';
   }
   count(count: number) {
     this.emit(
@@ -47,12 +23,7 @@ class FakeMqtt {
         confidence: 1,
         updated_at: new Date().toISOString(),
       }),
-      false,
     );
-  }
-  private emit(topic: string, payload: unknown, retain: boolean) {
-    for (const handler of this.handlers.get(topic) ?? [])
-      handler(topic, payload, { retain });
   }
 }
 
@@ -72,10 +43,7 @@ it('holds a sensor-reported exit for the saved grace and applies setting changes
     feedbackPath,
     JSON.stringify({ version: 1, settings: saved }),
   );
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const port = await freePort();
   vi.stubEnv('LUGN_TEST_HA_TOKEN', 'test-ha-token');
   const configPath = join(directory, 'runtime.json');
   await writeFile(
@@ -91,7 +59,7 @@ it('holds a sensor-reported exit for the saved grace and applies setting changes
       scenes: [],
     }),
   );
-  const mqtt = new FakeMqtt();
+  const mqtt = new DoorwayMqtt();
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
   const capability = async (name: string, input: unknown) => {
     const response = await fetch(

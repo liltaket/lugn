@@ -1,13 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
-import { LugnHttpServer } from '../src/runtime/http-server.js';
 import { PeopleError } from '../src/runtime/photo-intel/people.js';
+import { runBrowserScript } from './support/browser-script.js';
+import { signIn, startHttpServer } from './support/photo-camera.js';
 import type {
   PhotoLibrary,
   PhotoPeopleApi,
@@ -86,56 +81,36 @@ function fakeApi(calls: unknown[][]): PhotoPeopleApi {
   };
 }
 
-describe('the photo people panel API', () => {
-  let server: LugnHttpServer | undefined;
-  let engine: LugnEngine | undefined;
-  afterEach(async () => {
-    await server?.stop();
-    engine?.dispose();
-    server = undefined;
-    engine = undefined;
-  });
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+const ATTACKER = 'http://attacker.example';
 
+describe('the photo people panel API', () => {
   async function start(withLibrary = true) {
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const clock = new FakeClock();
-    engine = new LugnEngine(clock, {
-      deviceIds: ['lighting.ceiling'],
-      scenes: [],
-      adapter: new SimulatedLightingAdapter(clock),
-    });
     const calls: unknown[][] = [];
     const library = {
       peopleApi: () => fakeApi(calls),
       readMain: async (id: string) => (id === PHOTO ? JPEG : null),
     } as unknown as PhotoLibrary;
-    server = new LugnHttpServer({
-      host: '127.0.0.1',
-      port,
+    const { base } = await startHttpServer(cleanups, {
       bearerToken: 'local-test-token',
-      engine,
-      capabilities: new CapabilityRegistry(engine),
-      integrations: () => ({}),
       ...(withLibrary ? { photoLibrary: library } : {}),
     });
-    await server.start();
-    const base = `http://127.0.0.1:${port}`;
-    const login = await fetch(`${base}/ui/api/session`, {
-      method: 'POST',
-      headers: { Origin: base, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: 'local-test-token' }),
-    });
-    const csrf = ((await login.json()) as { csrfToken: string }).csrfToken;
-    const cookie = `lugn_ui_session=${login.headers.get('set-cookie')?.match(/lugn_ui_session=([^;]+)/)?.[1]}`;
+    const { cookie, csrf } = await signIn(base, 'local-test-token');
+    const api = `${base}/ui/api/photo-people`;
+    /** GET under the panel API, signed in unless `headers` say otherwise. */
+    const get = (path: string, headers: Record<string, string> = {}) =>
+      fetch(`${api}${path}`, { headers: { Cookie: cookie, ...headers } });
+    const status = async (path: string, headers?: Record<string, string>) =>
+      (await get(path, headers)).status;
     const post = (
       path: string,
       body: unknown,
       headers: Record<string, string> = {},
     ) =>
-      fetch(`${base}/ui/api/photo-people${path}`, {
+      fetch(`${api}${path}`, {
         method: 'POST',
         headers: {
           Origin: base,
@@ -146,19 +121,17 @@ describe('the photo people panel API', () => {
         },
         body: JSON.stringify(body),
       });
-    return { base, cookie, csrf, calls, post };
+    const posted = async (path: string, body: unknown) =>
+      (await post(path, body)).status;
+    return { base, api, cookie, calls, get, status, post, posted };
   }
 
   it('needs a signed-in session and tells the page when the frame is off', async () => {
-    const { base } = await start();
-    expect((await fetch(`${base}/ui/api/photo-people`)).status).toBe(401);
+    const { api, base } = await start();
+    expect((await fetch(api)).status).toBe(401);
     expect((await fetch(`${base}/ui/photo-people.js`)).status).toBe(200);
-    await server!.stop();
     const off = await start(false);
-    const response = await fetch(`${off.base}/ui/api/photo-people`, {
-      headers: { Cookie: off.cookie },
-    });
-    expect(response.status).toBe(404);
+    expect(await off.status('')).toBe(404);
     const overview = (await (
       await fetch(`${off.base}/ui/api/overview`, {
         headers: { Cookie: off.cookie },
@@ -168,19 +141,14 @@ describe('the photo people panel API', () => {
   });
 
   it('lists people, serves face crops and pictures, and announces itself in the overview', async () => {
-    const { base, cookie } = await start();
-    const headers = { Cookie: cookie };
-    const list = (await (
-      await fetch(`${base}/ui/api/photo-people`, { headers })
-    ).json()) as {
+    const { base, cookie, get, status } = await start();
+    const list = (await (await get('')).json()) as {
       status: { brain: { photos: number } };
       people: Array<{ id: string }>;
     };
     expect(list.people[0]?.id).toBe('p1');
     expect(list.status.brain.photos).toBe(1);
-    const crop = await fetch(`${base}/ui/api/photo-people/faces/${FACE}.jpg`, {
-      headers,
-    });
+    const crop = await get(`/faces/${FACE}.jpg`);
     expect(crop.status).toBe(200);
     expect(crop.headers.get('content-type')).toBe('image/jpeg');
     expect(crop.headers.get('cross-origin-resource-policy')).toBe(
@@ -193,94 +161,41 @@ describe('the photo people panel API', () => {
     expect(crop.headers.get('cache-control')).toBe('private, no-cache');
     const etag = crop.headers.get('etag')!;
     expect(etag).toMatch(/^"[\w-]+"$/);
-    const again = await fetch(`${base}/ui/api/photo-people/faces/${FACE}.jpg`, {
-      headers: { ...headers, 'If-None-Match': etag },
-    });
-    expect(again.status).toBe(304);
-    const picture = await fetch(
-      `${base}/ui/api/photo-people/photos/${PHOTO}.jpg`,
-      { headers },
+    expect(await status(`/faces/${FACE}.jpg`, { 'If-None-Match': etag })).toBe(
+      304,
     );
+    const picture = await get(`/photos/${PHOTO}.jpg`);
+    expect(picture.status).toBe(200);
     expect(picture.headers.get('cache-control')).toBe('private, max-age=3600');
-    expect(
-      (
-        await fetch(
-          `${base}/ui/api/photo-people/faces/${'b'.repeat(24)}.0.jpg`,
-          { headers },
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await fetch(`${base}/ui/api/photo-people/photos/${PHOTO}.jpg`, {
-          headers,
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await fetch(
-          `${base}/ui/api/photo-people/photos/${'c'.repeat(24)}.jpg`,
-          { headers },
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await fetch(`${base}/ui/api/photo-people/photos/..%2F..%2Fetc.jpg`, {
-          headers,
-        })
-      ).status,
-    ).toBe(404);
+    for (const path of [
+      `/faces/${'b'.repeat(24)}.0.jpg`,
+      `/photos/${'c'.repeat(24)}.jpg`,
+      '/photos/..%2F..%2Fetc.jpg',
+    ])
+      expect(await status(path)).toBe(404);
     const overview = (await (
-      await fetch(`${base}/ui/api/overview`, { headers })
-    ).json()) as {
-      photoPeople: { people: number };
-    };
+      await fetch(`${base}/ui/api/overview`, { headers: { Cookie: cookie } })
+    ).json()) as { photoPeople: { people: number } };
     expect(overview.photoPeople).toEqual({ people: 1, pending: 0 });
     // A page from another site cannot read faces.
-    const cross = await fetch(`${base}/ui/api/photo-people`, {
-      headers: { ...headers, Origin: 'http://attacker.example' },
-    });
-    expect(cross.status).toBe(403);
+    expect(await status('', { Origin: ATTACKER })).toBe(403);
   });
 
   it('hands a review the pictures waiting for somebody and any one picture, and answers each correction with its picture', async () => {
-    const { base, cookie, post } = await start();
-    const headers = { Cookie: cookie };
-    const queue = (await (
-      await fetch(`${base}/ui/api/photo-people/review`, { headers })
-    ).json()) as { photos: Array<{ id: string }> };
+    const { api, get, status, post } = await start();
+    const queue = (await (await get('/review')).json()) as {
+      photos: Array<{ id: string }>;
+    };
     expect(queue.photos.map((p) => p.id)).toEqual([PHOTO]);
-    const one = await fetch(
-      `${base}/ui/api/photo-people/photos/${PHOTO}.json`,
-      {
-        headers,
-      },
-    );
+    const one = await get(`/photos/${PHOTO}.json`);
     expect(one.status).toBe(200);
     expect(((await one.json()) as { photo: { id: string } }).photo.id).toBe(
       PHOTO,
     );
-    expect(
-      (
-        await fetch(
-          `${base}/ui/api/photo-people/photos/${'c'.repeat(24)}.json`,
-          { headers },
-        )
-      ).status,
-    ).toBe(404);
+    expect(await status(`/photos/${'c'.repeat(24)}.json`)).toBe(404);
     // Not for another site, and not without signing in.
-    expect((await fetch(`${base}/ui/api/photo-people/review`)).status).toBe(
-      401,
-    );
-    expect(
-      (
-        await fetch(`${base}/ui/api/photo-people/review`, {
-          headers: { ...headers, Origin: 'http://attacker.example' },
-        })
-      ).status,
-    ).toBe(403);
+    expect((await fetch(`${api}/review`)).status).toBe(401);
+    expect(await status('/review', { Origin: ATTACKER })).toBe(403);
     // A correction comes back with the picture it was made in.
     const moved = (await (
       await post(`/faces/${FACE}`, { none: true })
@@ -298,88 +213,62 @@ describe('the photo people panel API', () => {
   });
 
   it('makes each correction through the one door, with the same checks as the rest of the panel', async () => {
-    const { calls, post, base, cookie } = await start();
-    expect((await post('/people/p1', { name: 'Anna' })).status).toBe(200);
-    expect((await post('/people/p1', { confirm: true })).status).toBe(200);
-    expect((await post('/people/p1', { hidden: true })).status).toBe(200);
-    expect((await post('/merge', { from: 'p2', into: 'p1' })).status).toBe(200);
-    expect((await post(`/faces/${FACE}`, { person: 'p1' })).status).toBe(200);
-    expect((await post(`/faces/${FACE}`, { new: true })).status).toBe(200);
-    expect((await post(`/faces/${FACE}`, { none: true })).status).toBe(200);
-    expect((await post(`/faces/${FACE}`, { open: true })).status).toBe(200);
-    expect((await post(`/faces/${FACE}`, { named: 'Anna' })).status).toBe(200);
-    expect(
-      (await post(`/faces/${FACE}`, { box: [0.2, 0.3, 0.1, 0.1] })).status,
-    ).toBe(200);
-    expect((await post(`/faces/${FACE}`, { box: null })).status).toBe(200);
-    expect((await post(`/photos/${PHOTO}`, { skip: true })).status).toBe(200);
-    expect((await post(`/photos/${PHOTO}`, { skip: false })).status).toBe(200);
-    expect(calls).toEqual([
-      ['rename', 'p1', 'Anna'],
-      ['confirm', 'p1'],
-      ['hide', 'p1', true],
-      ['merge', 'p2', 'p1'],
-      ['move', FACE, { person: 'p1' }],
-      ['move', FACE, 'new'],
-      ['move', FACE, 'none'],
-      ['move', FACE, 'open'],
-      ['move', FACE, { named: 'Anna' }],
-      ['box', FACE, [0.2, 0.3, 0.1, 0.1]],
-      ['box', FACE, null],
-      ['skip', PHOTO, true],
-      ['skip', PHOTO, false],
-    ]);
+    const { calls, post, posted, api, base, cookie } = await start();
+    const face = `/faces/${FACE}`;
+    const photo = `/photos/${PHOTO}`;
+    const accepted: Array<[string, unknown, unknown[]]> = [
+      ['/people/p1', { name: 'Anna' }, ['rename', 'p1', 'Anna']],
+      ['/people/p1', { confirm: true }, ['confirm', 'p1']],
+      ['/people/p1', { hidden: true }, ['hide', 'p1', true]],
+      ['/merge', { from: 'p2', into: 'p1' }, ['merge', 'p2', 'p1']],
+      [face, { person: 'p1' }, ['move', FACE, { person: 'p1' }]],
+      [face, { new: true }, ['move', FACE, 'new']],
+      [face, { none: true }, ['move', FACE, 'none']],
+      [face, { open: true }, ['move', FACE, 'open']],
+      [face, { named: 'Anna' }, ['move', FACE, { named: 'Anna' }]],
+      [
+        face,
+        { box: [0.2, 0.3, 0.1, 0.1] },
+        ['box', FACE, [0.2, 0.3, 0.1, 0.1]],
+      ],
+      [face, { box: null }, ['box', FACE, null]],
+      [photo, { skip: true }, ['skip', PHOTO, true]],
+      [photo, { skip: false }, ['skip', PHOTO, false]],
+    ];
+    for (const [path, body] of accepted)
+      expect(await posted(path, body)).toBe(200);
+    expect(calls).toEqual(accepted.map(([, , call]) => call));
     // Unknown things and bad bodies are refused without touching anything.
     calls.length = 0;
-    expect((await post('/people/p9', { name: 'X' })).status).toBe(404);
-    expect((await post('/people/p1', { name: 'x'.repeat(200) })).status).toBe(
-      400,
-    );
-    expect((await post('/people/p1', { surprise: true })).status).toBe(400);
-    expect((await post('/merge', { from: 'p1', into: '../p2' })).status).toBe(
-      400,
-    );
-    expect(
-      (await post(`/faces/${FACE}`, { person: 'p1', none: true })).status,
-    ).toBe(400);
-    expect((await post('/nothing', {})).status).toBe(404);
-    expect(
-      (await post(`/faces/${FACE}`, { box: [0.1, 0.1, 0.2] })).status,
-    ).toBe(400);
-    expect((await post(`/faces/${FACE}`, { box: [0, 0, 'a', 1] })).status).toBe(
-      400,
-    );
-    expect((await post(`/faces/${FACE}`, { named: '' })).status).toBe(400);
-    expect(
-      (await post(`/faces/${FACE}`, { open: true, none: true })).status,
-    ).toBe(400);
-    expect((await post(`/photos/${PHOTO}`, { skip: 'yes' })).status).toBe(400);
-    expect(
-      (await post(`/photos/${'z'.repeat(24)}`, { skip: true })).status,
-    ).toBe(404);
+    for (const [path, body, code] of [
+      ['/people/p9', { name: 'X' }, 404],
+      ['/people/p1', { name: 'x'.repeat(200) }, 400],
+      ['/people/p1', { surprise: true }, 400],
+      ['/merge', { from: 'p1', into: '../p2' }, 400],
+      [face, { person: 'p1', none: true }, 400],
+      ['/nothing', {}, 404],
+      [face, { box: [0.1, 0.1, 0.2] }, 400],
+      [face, { box: [0, 0, 'a', 1] }, 400],
+      [face, { named: '' }, 400],
+      [face, { open: true, none: true }, 400],
+      [photo, { skip: 'yes' }, 400],
+      [`/photos/${'z'.repeat(24)}`, { skip: true }, 404],
+    ] as const)
+      expect(await posted(path, body), path).toBe(code);
     expect(calls).toEqual([]);
     // CSRF, origin and content type.
-    expect(
-      (await post('/people/p1', { name: 'A' }, { 'X-Lugn-CSRF': 'wrong' }))
-        .status,
-    ).toBe(403);
-    expect(
-      (
-        await post(
-          '/people/p1',
-          { name: 'A' },
-          { Origin: 'http://attacker.example' },
-        )
-      ).status,
-    ).toBe(403);
-    const form = await fetch(`${base}/ui/api/photo-people/people/p1`, {
+    for (const headers of [{ 'X-Lugn-CSRF': 'wrong' }, { Origin: ATTACKER }])
+      expect((await post('/people/p1', { name: 'A' }, headers)).status).toBe(
+        403,
+      );
+    const form = await fetch(`${api}/people/p1`, {
       method: 'POST',
       headers: { Origin: base, Cookie: cookie, 'Content-Type': 'text/plain' },
       body: '{}',
     });
     expect([403, 415]).toContain(form.status);
     expect(calls).toEqual([]);
-    const put = await fetch(`${base}/ui/api/photo-people/people/p1`, {
+    const put = await fetch(`${api}/people/p1`, {
       method: 'PUT',
       headers: { Origin: base, Cookie: cookie },
     });
@@ -401,11 +290,9 @@ describe('the panel status chip', () => {
       Date,
     };
     const context = createContext(sandbox);
-    runInContext(
-      `${readFileSync(new URL('../web/photo-people.js', import.meta.url), 'utf8')}
-globalThis.statusText = statusText;`,
-      context,
-    );
+    runBrowserScript(context, 'web/panel-kit.js');
+    runBrowserScript(context, 'web/photo-people.js');
+    runInContext('globalThis.statusText = statusText;', context);
     return sandbox['statusText'] as (s: Status, n?: number) => [string, string];
   }
   const statusText = load();

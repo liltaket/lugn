@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { SemanticLightingIdSchema } from './schemas.js';
+import {
+  civilDay,
+  stockholmInstant,
+  stockholmParts,
+} from './stockholm-time.js';
 
 /**
  * Wake settings: the recurring alarm plus what a morning does. Owned by the
@@ -54,12 +59,24 @@ export const WakeSettingsSchema = z
         graceMinutes: z.number().int().min(0).max(30),
       })
       .strict(),
+    /** After the wake time the room goes back to Dynamisk; older saves default to on. */
+    after: z
+      .object({
+        enabled: z.boolean(),
+        /** Minutes after the wake time (or the end of the light and music, if later). */
+        minutes: z.number().int().min(0).max(120),
+      })
+      .strict()
+      .default({ enabled: true, minutes: 30 }),
     night: z.object({ fadeMinutes: z.number().int().min(0).max(60) }).strict(),
     /** Stockholm dates whose scheduled alarm is skipped or replaced by a one-off. */
     skipDates: z.array(CivilDate).max(14),
   })
   .strict();
 export type WakeSettings = z.infer<typeof WakeSettingsSchema>;
+
+/** The scene a morning hands the room back to. */
+export const WAKE_RETURN_SCENE_ID = 'scene.dynamic';
 
 /** Recommended defaults: no schedule until chosen, light full at the wake time. */
 export const defaultWakeSettings: WakeSettings = {
@@ -77,47 +94,15 @@ export const defaultWakeSettings: WakeSettings = {
   },
   music: { enabled: false, at: 'wake', offsetMinutes: 0, volume: null },
   rules: { requireOccupied: true, graceMinutes: 10 },
+  after: { enabled: true, minutes: 30 },
   night: { fadeMinutes: 15 },
   skipDates: [],
 };
 
-const stockholm = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Europe/Stockholm',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-function parts(at: number): Record<string, number> {
-  const result: Record<string, number> = {};
-  for (const p of stockholm.formatToParts(at))
-    if (p.type !== 'literal') result[p.type] = Number(p.value);
-  return result;
-}
 /** The Stockholm civil date of an instant, as YYYY-MM-DD. */
 export function stockholmDate(at: number): string {
-  const p = parts(at);
-  return `${p['year']}-${String(p['month']).padStart(2, '0')}-${String(p['day']).padStart(2, '0')}`;
-}
-/** First instant of a Stockholm civil time; undefined inside a DST gap. */
-export function stockholmInstant(
-  date: { year: number; month: number; day: number },
-  time: string,
-): number | undefined {
-  const [hour, minute] = time.split(':').map(Number) as [number, number];
-  const civil = Date.UTC(date.year, date.month - 1, date.day, hour, minute);
-  return [civil - 7_200_000, civil - 3_600_000].find((at) => {
-    const local = parts(at);
-    return (
-      local['year'] === date.year &&
-      local['month'] === date.month &&
-      local['day'] === date.day &&
-      local['hour'] === hour &&
-      local['minute'] === minute
-    );
-  });
+  const p = stockholmParts(at);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
 }
 
 export type ScheduledWake = {
@@ -143,19 +128,12 @@ export function nextScheduledWake(
 ): ScheduledWake | null {
   if (!settings.schedule.enabled) return null;
   const lead = wakeLeadMs(settings);
-  const p = parts(after);
+  const today = stockholmParts(after);
   for (let offset = 0; offset < 9; offset++) {
-    const day = new Date(
-      Date.UTC(p['year']!, p['month']! - 1, p['day']! + offset),
-    );
-    const time = settings.schedule.days[(day.getUTCDay() + 6) % 7];
+    const day = civilDay(today, offset);
+    const time = settings.schedule.days[(day.weekday + 6) % 7];
     if (!time) continue;
-    const civil = {
-      year: day.getUTCFullYear(),
-      month: day.getUTCMonth() + 1,
-      day: day.getUTCDate(),
-    };
-    const wakeAt = stockholmInstant(civil, time);
+    const wakeAt = stockholmInstant(day, time);
     if (wakeAt === undefined) continue;
     const date = stockholmDate(wakeAt);
     if (settings.skipDates.includes(date)) continue;

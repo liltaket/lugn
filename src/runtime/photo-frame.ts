@@ -20,6 +20,8 @@ import { PhotoInsight } from './photo-intel/insight.js';
 sharp.concurrency(1);
 sharp.cache(false);
 
+/** A broken or hostile file fails instead of decoding into something huge. */
+const DECODE = { failOn: 'error', limitInputPixels: 40_000_000 } as const;
 /** Largest picture Apple serves for a browser is a few MB; refuse more. */
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -56,10 +58,7 @@ export async function measureCorners(
   source: Uint8Array,
 ): Promise<[number, number, number]> {
   const size = 64;
-  const { data } = await sharp(source, {
-    failOn: 'error',
-    limitInputPixels: 40_000_000,
-  })
+  const { data } = await sharp(source, DECODE)
     .rotate()
     .resize(size, size, { fit: 'fill' })
     .greyscale()
@@ -82,10 +81,7 @@ export async function measureCorners(
 
 /** Each picture is scaled once, here, so a Hub never decodes more than it shows. */
 export const processPhoto: PhotoProcessor = async (source) => {
-  const image = sharp(source, {
-    failOn: 'error',
-    limitInputPixels: 40_000_000,
-  }).rotate();
+  const image = sharp(source, DECODE).rotate();
   const meta = await image.metadata();
   const upright = (meta.orientation ?? 1) >= 5;
   const width = (upright ? meta.height : meta.width) ?? 0;
@@ -189,10 +185,8 @@ class PlaceIndex {
     return {
       place: (latitude, longitude) =>
         nearest(latitude, longitude)?.name ?? null,
-      country: (latitude, longitude) => {
-        const near = nearest(latitude, longitude);
-        return near ? near.country || null : null;
-      },
+      country: (latitude, longitude) =>
+        nearest(latitude, longitude)?.country || null,
     };
   }
 }

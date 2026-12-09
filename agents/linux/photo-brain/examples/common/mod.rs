@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use base64::Engine;
+use photo_brain::cluster::scenes::{Kind, Vocabulary};
 use photo_brain::infer::InferConfig;
 
 pub struct Args {
@@ -64,58 +64,23 @@ fn status_kb(key: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-pub struct Scenes {
-    pub kind: String,
-    pub scale: f32,
-    pub bias: f32,
-    pub keys: Vec<String>,
-    pub vectors: Vec<Vec<f32>>,
-}
+/// The scene file, read by the library's own parser.
+pub struct Scenes(pub Vocabulary);
 
-/// Reads a schema-2 scene file (`encoding: "f16"` or `"int8"` with `quant`).
 pub fn load_scenes(path: &Path) -> Result<Scenes> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-    let dim = v["dim"].as_u64().context("dim")? as usize;
-    let encoding = v["encoding"].as_str().unwrap_or("int8");
-    let quant = v["quant"].as_f64().unwrap_or(1.0) as f32;
-    let mut keys = Vec::new();
-    let mut vectors = Vec::new();
-    for scene in v["scenes"].as_array().context("scenes")? {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(scene["vector"].as_str().context("vector")?)?;
-        let vector: Vec<f32> = match encoding {
-            "f16" => bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
-                .collect(),
-            _ => bytes.iter().map(|&b| b as i8 as f32 / quant).collect(),
-        };
-        if vector.len() != dim {
-            bail!("scene vector of {} values, dim {dim}", vector.len());
-        }
-        keys.push(scene["key"].as_str().unwrap_or("?").to_string());
-        vectors.push(photo_brain::infer::normalised(&vector));
-    }
-    Ok(Scenes {
-        kind: v["kind"].as_str().unwrap_or("softmax").to_string(),
-        scale: v["scale"].as_f64().unwrap_or(100.0) as f32,
-        bias: v["bias"].as_f64().unwrap_or(0.0) as f32,
-        keys,
-        vectors,
-    })
+    Ok(Scenes(Vocabulary::parse(&std::fs::read_to_string(path)?)?))
 }
 
 impl Scenes {
-    /// Best `n` scenes with their probabilities.
+    /// Best `n` scenes with their probabilities (no cosine floor).
     pub fn top(&self, embedding: &[f32], n: usize) -> Vec<(String, f32)> {
-        let logits: Vec<f32> = self
-            .vectors
+        let v = &self.0;
+        let logits: Vec<f32> = v
+            .cosines(embedding)
             .iter()
-            .map(|v| self.scale * photo_brain::infer::cosine(v, embedding) + self.bias)
+            .map(|c| v.logit_scale * c + v.bias)
             .collect();
-        let probs: Vec<f32> = if self.kind == "sigmoid" {
+        let probs: Vec<f32> = if v.kind == Kind::Sigmoid {
             logits.iter().map(|l| 1.0 / (1.0 + (-l).exp())).collect()
         } else {
             let top = logits.iter().cloned().fold(f32::MIN, f32::max);
@@ -123,20 +88,9 @@ impl Scenes {
             let sum: f32 = e.iter().sum();
             e.iter().map(|x| x / sum).collect()
         };
-        let mut ranked: Vec<(String, f32)> = self.keys.iter().cloned().zip(probs).collect();
+        let mut ranked: Vec<(String, f32)> = v.keys.iter().cloned().zip(probs).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         ranked.truncate(n);
         ranked
-    }
-}
-
-pub fn f16_to_f32(h: u16) -> f32 {
-    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = ((h >> 10) & 0x1f) as i32;
-    let frac = (h & 0x3ff) as f32;
-    match exp {
-        0 => sign * frac * 2f32.powi(-24),
-        31 => sign * f32::INFINITY,
-        _ => sign * (1.0 + frac / 1024.0) * 2f32.powi(exp - 15),
     }
 }

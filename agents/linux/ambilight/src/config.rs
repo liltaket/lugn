@@ -545,30 +545,26 @@ impl Profile {
                 }
             }
         };
+        let set = |key: &str, lo: f32, hi: f32, field: &mut f32| -> Result<()> {
+            if let Some(x) = num(key, lo, hi)? {
+                *field = x;
+            }
+            Ok(())
+        };
         if let Some(x) = triple("white", 0.0, 2.0)? {
             p.white = x;
         }
         if let Some(x) = triple("transfer", 0.2, 5.0)? {
             p.transfer = x;
         }
-        if let Some(x) = num("gain", 0.0, 4.0)? {
-            p.gain = x;
-        }
-        if let Some(x) = num("saturation", 0.0, 3.0)? {
-            p.saturation = x;
-        }
-        if let Some(x) = num("chroma_boost", 0.0, 2.0)? {
-            p.chroma_boost = x;
-        }
+        set("gain", 0.0, 4.0, &mut p.gain)?;
+        set("saturation", 0.0, 3.0, &mut p.saturation)?;
+        set("chroma_boost", 0.0, 2.0, &mut p.chroma_boost)?;
         if let Some(x) = num("psf_width", 0.0, 100.0)? {
             p.psf_width = x.min(PSF_MAX);
         }
-        if let Some(x) = num("local_boost", 1.0, 3.0)? {
-            p.local_boost = x;
-        }
-        if let Some(x) = num("balance", -0.5, 0.5)? {
-            p.balance = x;
-        }
+        set("local_boost", 1.0, 3.0, &mut p.local_boost)?;
+        set("balance", -0.5, 0.5, &mut p.balance)?;
         if let Some(v) = obj.get("screen_mm").filter(|v| !v.is_null()) {
             let a = v.as_array().context("screen_mm must be [width, height]")?;
             let w = a.first().and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -578,18 +574,10 @@ impl Profile {
             }
             p.screen_mm = [w, h];
         }
-        if let Some(x) = num("bar_span_mm", 50.0, 3000.0)? {
-            p.bar_span_mm = x;
-        }
-        if let Some(x) = num("bar_gap_mm", 0.0, 500.0)? {
-            p.bar_gap_mm = x;
-        }
-        if let Some(x) = num("bar_offset_mm", -1000.0, 1000.0)? {
-            p.bar_offset_mm = x;
-        }
-        if let Some(x) = num("window_overlap", 0.0, 3.0)? {
-            p.window_overlap = x;
-        }
+        set("bar_span_mm", 50.0, 3000.0, &mut p.bar_span_mm)?;
+        set("bar_gap_mm", 0.0, 500.0, &mut p.bar_gap_mm)?;
+        set("bar_offset_mm", -1000.0, 1000.0, &mut p.bar_offset_mm)?;
+        set("window_overlap", 0.0, 3.0, &mut p.window_overlap)?;
         match obj.get("mapping") {
             None | Some(Value::Null) => {}
             Some(v) => {
@@ -604,18 +592,12 @@ impl Profile {
         if p.bar_gap_mm >= p.bar_span_mm {
             bail!("bar_gap_mm must be smaller than bar_span_mm");
         }
-        if let Some(x) = num("crop_left", 0.0, 0.45)? {
-            p.crop_left = x;
-        }
-        if let Some(x) = num("crop_right", 0.0, 0.45)? {
-            p.crop_right = x;
-        }
+        set("crop_left", 0.0, 0.45, &mut p.crop_left)?;
+        set("crop_right", 0.0, 0.45, &mut p.crop_right)?;
         if let Some(x) = num("skip_top", 0.0, 400.0)? {
             p.skip_top = x as u32;
         }
-        if let Some(x) = num("black_level", 0.0, 0.5)? {
-            p.black_level = x;
-        }
+        set("black_level", 0.0, 0.5, &mut p.black_level)?;
         for (key, flag) in [("flip", &mut p.flip), ("bypass", &mut p.bypass)] {
             match obj.get(key) {
                 None | Some(Value::Null) => {}

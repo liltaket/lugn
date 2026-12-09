@@ -1,65 +1,39 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { CameraDashboardService } from '../src/application/camera-dashboard.js';
-import {
-  createCameraSettings,
-  type CameraDashboardConfig,
-} from '../src/core/cameras.js';
-import { FakeClock } from '../src/core/clock.js';
+import { afterEach, expect, it } from 'vitest';
+import type { CameraDashboardConfig } from '../src/core/cameras.js';
 import { CameraMediaProvider } from '../src/runtime/camera-media.js';
-import { CameraSettingsStore } from '../src/runtime/camera-settings-store.js';
+import { deferred } from './support/async.js';
+import {
+  cameraImage as image,
+  cameraJpeg as jpeg,
+  cameraStack,
+  type CameraSettingsOverride,
+} from './support/photo-camera.js';
 
-const jpeg = new Uint8Array([255, 216, 255, 224, 0, 2, 255, 217]);
+const cameras = (...names: Array<[string, string]>) =>
+  names.map(([id, name]) => ({ id, name, entityId: `camera.private_${id}` }));
 const config: CameraDashboardConfig = {
-  cameras: [
-    { id: 'entry', name: 'Entré', entityId: 'camera.private_entry' },
-    { id: 'front', name: 'Framsida', entityId: 'camera.private_front' },
-  ],
+  cameras: cameras(['entry', 'Entré'], ['front', 'Framsida']),
   triggers: [],
 };
-const cleanups: (() => void | Promise<void>)[] = [];
+const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-const image = () =>
-  new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } });
-async function setup(implementation: typeof fetch = async () => image()) {
-  const directory = await mkdtemp(join(tmpdir(), 'camera-media-'));
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const clock = new FakeClock(100_000);
-  const store = new CameraSettingsStore(join(directory, 'cameras.json'), {
-    ...createCameraSettings(config),
-    enabled: true,
-  });
-  await store.load();
-  const service = new CameraDashboardService(config, store, clock);
-  cleanups.push(() => service.dispose());
-  service.setConnected(true);
-  service.seedStates(
-    config.cameras.map((c) => ({ entity_id: c.entityId, state: 'idle' })),
-  );
-  const upstream = vi.fn<typeof fetch>(implementation);
-  const media = new CameraMediaProvider(
-    service,
-    config,
-    'http://ha.test',
-    'private-ha-token',
-    upstream,
-    clock,
-  );
-  cleanups.push(() => media.dispose());
-  const view = service.show('bed', 'entry').active!;
-  return {
-    clock,
-    store,
-    service,
-    media,
-    upstream,
-    view,
-    read: () => media.read('bed', view.id, 'entry'),
+/** The stack with the bed screen showing the entrance. */
+async function setup(upstream?: typeof fetch) {
+  const s = await cameraStack(cleanups, config, upstream ? { upstream } : {});
+  const view = s.service.show('bed', 'entry').active!;
+  return { ...s, view, read: () => s.media.read('bed', view.id, 'entry') };
+}
+/** An upstream whose answers the test releases one by one. */
+function held() {
+  const answers: Array<(response: Response) => void> = [];
+  const upstream = () => {
+    const answer = deferred<Response>();
+    answers.push(answer.resolve);
+    return answer.promise;
   };
+  return { upstream, finish: () => answers.shift()!(image()) };
 }
 it('requests only the configured HA endpoint and exposes no private metadata', async () => {
   const s = await setup();
@@ -116,17 +90,12 @@ it.each([
   ).toThrow();
 });
 it('deduplicates concurrent reads, briefly caches, and returns independent byte copies', async () => {
-  let finish!: (response: Response) => void;
-  const s = await setup(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const { upstream, finish } = held();
+  const s = await setup(upstream);
   const first = s.read();
   const second = s.read();
   expect(s.upstream).toHaveBeenCalledTimes(1);
-  finish(image());
+  finish();
   const [a, b] = await Promise.all([first, second]);
   a.body[0] = 0;
   expect(b.body[0]).toBe(255);
@@ -135,7 +104,7 @@ it('deduplicates concurrent reads, briefly caches, and returns independent byte 
   s.clock.advanceBy(750);
   const next = s.read();
   expect(s.upstream).toHaveBeenCalledTimes(2);
-  finish(image());
+  finish();
   await next;
 });
 it.each([
@@ -212,13 +181,8 @@ it('bounds a transport that ignores AbortSignal to four seconds', async () => {
 it.each(['dismiss', 'expiry', 'disconnect', 'disabled', 'dispose'] as const)(
   'revokes an in-flight image on %s',
   async (reason) => {
-    let finish!: (response: Response) => void;
-    const s = await setup(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const { upstream, finish } = held();
+    const s = await setup(upstream);
     const read = s.read();
     const rejected = expect(read).rejects.toMatchObject({ status: 503 });
     if (reason === 'dismiss') s.service.dismiss('bed');
@@ -231,22 +195,17 @@ it.each(['dismiss', 'expiry', 'disconnect', 'disabled', 'dispose'] as const)(
       );
     if (reason === 'dispose') s.media.dispose();
     await rejected;
-    finish(image());
+    finish();
     await expect(s.read()).rejects.toMatchObject({ status: 404 });
   },
 );
 it('requires the viewer-specific active view and rechecks it after a shared fetch', async () => {
-  let finish!: (response: Response) => void;
-  const s = await setup(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const { upstream, finish } = held();
+  const s = await setup(upstream);
   const desk = s.service.show('desk', 'entry').active!;
-  await expect(s.media.read('desk', s.view.id, 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.read('desk', s.view.id, 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   const bedRead = s.read();
   const rejected = expect(bedRead).rejects.toMatchObject({ status: 404 });
   const deskRead = s.media.read('desk', desk.id, 'entry');
@@ -254,7 +213,7 @@ it('requires the viewer-specific active view and rechecks it after a shared fetc
   expect((s.upstream.mock.calls[0]?.[1]?.signal as AbortSignal).aborted).toBe(
     false,
   );
-  finish(image());
+  finish();
   await rejected;
   expect((await deskRead).body).toEqual(jpeg);
   expect(s.upstream).toHaveBeenCalledTimes(1);
@@ -262,46 +221,18 @@ it('requires the viewer-specific active view and rechecks it after a shared fetc
 
 // ── Camera grid: every allowed camera at once, under a lease ──
 const gridConfig: CameraDashboardConfig = {
-  cameras: [
-    { id: 'entry', name: 'Entré', entityId: 'camera.private_entry' },
-    { id: 'front', name: 'Framsida', entityId: 'camera.private_front' },
-    { id: 'north', name: 'Norr', entityId: 'camera.private_north' },
-    { id: 'south', name: 'Syd', entityId: 'camera.private_south' },
-    { id: 'back', name: 'Baksida', entityId: 'camera.private_back' },
-  ],
+  cameras: cameras(
+    ['entry', 'Entré'],
+    ['front', 'Framsida'],
+    ['north', 'Norr'],
+    ['south', 'Syd'],
+    ['back', 'Baksida'],
+  ),
   triggers: [],
 };
-async function gridSetup(
-  implementation: typeof fetch = async () => image(),
-  settings: Partial<ReturnType<typeof createCameraSettings>> = {},
-) {
-  const directory = await mkdtemp(join(tmpdir(), 'camera-grid-'));
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const clock = new FakeClock(100_000);
-  const store = new CameraSettingsStore(join(directory, 'cameras.json'), {
-    ...createCameraSettings(gridConfig),
-    enabled: true,
-    ...settings,
-  });
-  await store.load();
-  const service = new CameraDashboardService(gridConfig, store, clock);
-  cleanups.push(() => service.dispose());
-  service.setConnected(true);
-  service.seedStates(
-    gridConfig.cameras.map((c) => ({ entity_id: c.entityId, state: 'idle' })),
-  );
-  const upstream = vi.fn<typeof fetch>(implementation);
-  const media = new CameraMediaProvider(
-    service,
-    gridConfig,
-    'http://ha.test',
-    'private-ha-token',
-    upstream,
-    clock,
-  );
-  cleanups.push(() => media.dispose());
-  return { clock, store, service, media, upstream };
-}
+const gridSetup = (settings: CameraSettingsOverride = {}) =>
+  cameraStack(cleanups, gridConfig, { settings });
+const unavailable = { status: 404 };
 
 it('opens a grid of every allowed camera and reads their frames at once', async () => {
   const s = await gridSetup();
@@ -328,7 +259,7 @@ it('opens a grid of every allowed camera and reads their frames at once', async 
 });
 
 it('refuses grid frames without a lease, after it lapses and for a disabled camera', async () => {
-  const s = await gridSetup(undefined, {
+  const s = await gridSetup({
     cameras: {
       entry: true,
       front: true,
@@ -337,22 +268,22 @@ it('refuses grid frames without a lease, after it lapses and for a disabled came
       back: true,
     },
   });
-  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   const lease = s.media.openGrid('bed', '/k/token/display-api/camera-grid/');
   // A camera switched off in settings is not offered and cannot be read.
   expect(lease.cameras.map((c) => c.id)).not.toContain('north');
-  await expect(s.media.readGrid('bed', 'north')).rejects.toMatchObject({
-    status: 404,
-  });
-  await expect(s.media.readGrid('bed', 'unknown')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'north')).rejects.toMatchObject(
+    unavailable,
+  );
+  await expect(s.media.readGrid('bed', 'unknown')).rejects.toMatchObject(
+    unavailable,
+  );
   // Another screen has no lease of its own.
-  await expect(s.media.readGrid('desk', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('desk', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   await s.media.readGrid('bed', 'entry');
   // The lease lapses by itself when it is not renewed, and renewing extends it.
   s.clock.advanceBy(40_000);
@@ -360,9 +291,9 @@ it('refuses grid frames without a lease, after it lapses and for a disabled came
   s.clock.advanceBy(40_000);
   await s.media.readGrid('bed', 'entry');
   s.clock.advanceBy(10_000);
-  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
 });
 
 it('ends a grid when it is closed, settings change or Home Assistant disconnects', async () => {
@@ -370,31 +301,31 @@ it('ends a grid when it is closed, settings change or Home Assistant disconnects
   const open = () => s.media.openGrid('bed', '/k/t/display-api/camera-grid/');
   open();
   s.media.closeGrid('bed');
-  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   open();
   await s.service.updateSettings(
     { ...s.store.snapshot().settings, durationSeconds: 45 },
     s.store.snapshot().generation,
   );
-  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   open();
   s.service.setConnected(false);
-  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject({
-    status: 404,
-  });
+  await expect(s.media.readGrid('bed', 'entry')).rejects.toMatchObject(
+    unavailable,
+  );
   expect(() => open()).toThrow('camera_unavailable_or_disabled');
 });
 
 it('refuses a grid while previews are off or the screen is not allowed', async () => {
-  const off = await gridSetup(undefined, { enabled: false });
+  const off = await gridSetup({ enabled: false });
   expect(() =>
     off.media.openGrid('bed', '/k/t/display-api/camera-grid/'),
   ).toThrow('camera_unavailable_or_disabled');
-  const desk = await gridSetup(undefined, { viewers: ['desk'] });
+  const desk = await gridSetup({ viewers: ['desk'] });
   expect(() =>
     desk.media.openGrid('bed', '/k/t/display-api/camera-grid/'),
   ).toThrow('camera_unavailable_or_disabled');
@@ -430,34 +361,11 @@ it('limits a grid to six fetches at once and keeps it from crowding out a single
     })),
     triggers: [],
   };
-  const directory = await mkdtemp(join(tmpdir(), 'camera-grid-8-'));
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const clock = new FakeClock(100_000);
-  const store = new CameraSettingsStore(join(directory, 'cameras.json'), {
-    ...createCameraSettings(eight),
-    enabled: true,
-  });
-  await store.load();
-  const service = new CameraDashboardService(eight, store, clock);
-  cleanups.push(() => service.dispose());
-  service.setConnected(true);
-  service.seedStates(
-    eight.cameras.map((c) => ({ entity_id: c.entityId, state: 'idle' })),
-  );
   const releases: Array<() => void> = [];
-  const upstream = vi.fn<typeof fetch>(
-    () =>
+  const { service, media, upstream } = await cameraStack(cleanups, eight, {
+    upstream: () =>
       new Promise<Response>((resolve) => releases.push(() => resolve(image()))),
-  );
-  const media = new CameraMediaProvider(
-    service,
-    eight,
-    'http://ha.test',
-    'private-ha-token',
-    upstream,
-    clock,
-  );
-  cleanups.push(() => media.dispose());
+  });
   media.openGrid('bed', '/k/a/display-api/camera-grid/');
   const first = eight.cameras
     .slice(0, 6)

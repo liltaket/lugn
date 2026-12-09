@@ -100,9 +100,6 @@
   visibility: visible;
   transition: none;
 }
-.hub-nav button[hidden] {
-  display: none;
-}
 
 /* The glass every button shares. */
 .nb-round,
@@ -111,7 +108,6 @@
   border-radius: 37px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(10, 12, 12, 0.32);
-  color: #eef1e8;
 }
 .nb-round {
   flex: none;
@@ -236,9 +232,9 @@
 }
 .scene-dock button svg {
   flex: none;
-  width: 36px;
   height: 36px;
   stroke-width: 1.5;
+  width: 36px;
 }
 .scene-dock button span {
   /* Only a scene without a picture has its name here. */

@@ -288,64 +288,48 @@ const HELP_TEXT = [
   'Secrets are read from the environment and are never printed.',
 ].join('\n');
 
+const HA_STATUS_TEXT: Record<
+  Exclude<HomeAssistantPreflight['status'], 'authenticated'>,
+  string
+> = {
+  authentication_failed: 'authentication failed',
+  invalid_response: 'invalid response',
+  unavailable: 'unavailable',
+};
+
+const MQTT_STATUS_TEXT: Record<
+  Exclude<MqttPreflight['broker'], 'not_configured'>,
+  string
+> = {
+  connected: 'connected',
+  unavailable: 'unavailable',
+  timed_out: 'timed out',
+  error: 'error',
+};
+
+const SENSOR_STATUS_TEXT: Record<
+  Exclude<MqttPreflight['sensor'], 'not_configured'>,
+  string
+> = {
+  fresh: 'online and fresh',
+  not_fresh: 'not fresh or unavailable',
+  not_checked: 'not verified',
+};
+
 export function formatPreflightReport(report: RuntimePreflightReport): string {
   const homeAssistant = report.homeAssistant;
   const homeAssistantLine =
     homeAssistant.status === 'authenticated'
       ? `Home Assistant: authenticated; entities ${homeAssistant.presentEntities}/${homeAssistant.configuredEntities} present, ${homeAssistant.missingEntities} missing`
-      : `Home Assistant: ${formatHaStatus(homeAssistant.status)}; ${homeAssistant.configuredEntities} configured entities, presence unverified`;
-
-  let mqttLines: string[];
-  if (report.mqtt.broker === 'not_configured') {
-    mqttLines = ['MQTT: not configured', 'STL27L feed: not configured'];
-  } else {
-    mqttLines = [
-      `MQTT broker: ${formatMqttStatus(report.mqtt.broker)}`,
-      `STL27L feed: ${formatSensorStatus(report.mqtt.sensor)}`,
-    ];
-  }
+      : `Home Assistant: ${HA_STATUS_TEXT[homeAssistant.status]}; ${homeAssistant.configuredEntities} configured entities, presence unverified`;
+  const mqttLines =
+    report.mqtt.broker === 'not_configured'
+      ? ['MQTT: not configured', 'STL27L feed: not configured']
+      : [
+          `MQTT broker: ${MQTT_STATUS_TEXT[report.mqtt.broker]}`,
+          `STL27L feed: ${SENSOR_STATUS_TEXT[report.mqtt.sensor]}`,
+        ];
   return [homeAssistantLine, ...mqttLines].join('\n');
-}
-
-function formatHaStatus(
-  status: Exclude<HomeAssistantPreflight['status'], 'authenticated'>,
-): string {
-  switch (status) {
-    case 'authentication_failed':
-      return 'authentication failed';
-    case 'invalid_response':
-      return 'invalid response';
-    case 'unavailable':
-      return 'unavailable';
-  }
-}
-
-function formatMqttStatus(
-  status: Exclude<MqttPreflight['broker'], 'not_configured'>,
-): string {
-  switch (status) {
-    case 'connected':
-      return 'connected';
-    case 'unavailable':
-      return 'unavailable';
-    case 'timed_out':
-      return 'timed out';
-    case 'error':
-      return 'error';
-  }
-}
-
-function formatSensorStatus(
-  status: Exclude<MqttPreflight['sensor'], 'not_configured'>,
-): string {
-  switch (status) {
-    case 'fresh':
-      return 'online and fresh';
-    case 'not_fresh':
-      return 'not fresh or unavailable';
-    case 'not_checked':
-      return 'not verified';
-  }
 }
 
 export async function runPreflightCli(

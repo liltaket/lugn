@@ -46,6 +46,8 @@ Current configuration covers:
   anywhere on the Hubs.
 - optional `display.greetings`: birthdays and days of your own for the greeting
   page's skins (see [Hub rules](HUB-RULES.md#scenes-and-greeting-days)).
+- optional `duolingo`: the Duolingo reminder, Duo on the Hubs and a short red
+  lamp while today's lesson is not done (see [Duolingo reminder](DUOLINGO.md)).
 
 The example uses `device_tracker.lustigkurre` for home presence. Change it to
 the correct entity for another installation. Explicit `away` gates automatic

@@ -1,15 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import { FakeClock } from '../src/core/clock.js';
+import { flush } from './support/async.js';
+import {
+  disposeEnginesAfterEach,
+  presenceChanged as presence,
+} from './support/lighting.js';
 
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-const presence = (state: 'occupied' | 'confirmed_empty' | 'unknown') => ({
-  type: 'presence.changed' as const,
-  presence: state,
-});
+const engines = disposeEnginesAfterEach();
 
 function setup(at: string) {
   const clock = new FakeClock(Date.parse(at));
@@ -37,17 +37,13 @@ function setup(at: string) {
   return { clock, lights, music, engine };
 }
 
-async function flush() {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
-}
-
 describe('Stockholm night entry', () => {
   it.each([
     '2026-10-03T23:00:00+02:00',
     '2026-10-03T23:59:59+02:00',
     '2026-10-04T00:00:00+02:00',
     '2026-10-04T03:00:00+02:00',
-    '2026-10-04T05:59:59+02:00',
+    '2026-10-04T05:44:59+02:00',
     '2026-12-04T03:00:00+01:00',
     '2026-10-25T02:30:00+02:00',
     '2026-10-25T02:30:00+01:00',
@@ -64,11 +60,11 @@ describe('Stockholm night entry', () => {
         await engine.handlePresence(presence('occupied'));
       }
       await engine.handlePresence(presence('confirmed_empty'));
-      await flush();
+      await flush(12);
       const before = music.dispatched.length;
       await engine.handlePresence(presence('unknown'));
-      await engine.handlePresence({ ...presence('occupied'), personCount: 1 });
-      await flush();
+      await engine.handlePresence(presence('occupied', 1));
+      await flush(12);
       expect(lights.observed.get('lighting.desk')).toMatchObject({
         power: true,
         brightness: 60,
@@ -97,7 +93,7 @@ describe('Stockholm night entry', () => {
     await engine.handlePresence(presence('confirmed_empty'));
     clock.advanceBy(20 * 60_000);
     await engine.handlePresence(presence('occupied'));
-    await flush();
+    await flush(12);
     expect(
       music.dispatched.some(
         ({ requested }) =>
@@ -113,7 +109,7 @@ describe('Stockholm night entry', () => {
     const before = music.dispatched.length;
     clock.advanceBy(2 * 60_000);
     await engine.handlePresence(presence('occupied'));
-    await flush();
+    await flush(12);
     expect(
       music.dispatched
         .slice(before)
@@ -126,7 +122,7 @@ describe('Stockholm night entry', () => {
     await engine.handlePresence(presence('confirmed_empty'));
     clock.advanceBy(20 * 60_000);
     await engine.handlePresence(presence('occupied'));
-    await flush();
+    await flush(12);
     expect(music.dispatched.at(-1)?.requested).toEqual({
       property: 'preset',
       value: 'spotify_dj',

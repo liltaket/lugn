@@ -135,9 +135,7 @@ fn real_models_on_public_domain_pictures() {
     // The same face rolled (a tilted head, or the camera held askew): still
     // found, and the aligned crop removes the roll, so the embedding barely
     // changes and `front` does not move.
-    let upright = super::decode::decode_file(&dir.0.join("astronaut.png"))
-        .unwrap()
-        .rgb;
+    let upright = super::decode::decode_file(&dir.0.join("astronaut.png")).unwrap();
     for degrees in [-30.0f32, 30.0, 90.0] {
         let rolled = rotate(&upright, degrees);
         let rolled = analyzer.analyse_picture(&rolled).unwrap();

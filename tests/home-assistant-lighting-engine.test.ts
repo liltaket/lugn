@@ -1,23 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { HomeAssistantLightingAdapter } from '../src/adapters/home-assistant-lighting.js';
 import { FakeClock } from '../src/core/clock.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-
-const user = { type: 'user' as const, id: 'test-user' };
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-}
+import {
+  LugnEngine,
+  type EngineOptions,
+} from '../src/application/lugn-engine.js';
+import { flush } from './support/async.js';
+import { testUser as user } from './support/lighting.js';
 
 /**
  * Desk light on Home Assistant REST. `ha` decides what a service call does:
  * `up` executes and answers, `down` fails before reaching HA, `lost` executes
- * but the response never arrives, `error` executes and answers HTTP 500.
+ * but the response never arrives, `error` executes and answers HTTP 500,
+ * `rejected` executes and answers HTTP 400.
  */
-function deskOnScenesAB() {
+function deskOnScenesAB(options: Partial<EngineOptions> = {}) {
   const clock = new FakeClock(1_000);
-  const control = { ha: 'up' as 'up' | 'down' | 'lost' | 'error' };
+  const control = {
+    ha: 'up' as 'up' | 'down' | 'lost' | 'error' | 'rejected',
+  };
   const executed: Array<{ brightness_pct?: number }> = [];
   const adapter = new HomeAssistantLightingAdapter(
     {
@@ -29,7 +30,9 @@ function deskOnScenesAB() {
       if (control.ha === 'down') throw new TypeError('fetch failed');
       executed.push(JSON.parse(String(init?.body)));
       if (control.ha === 'lost') throw new TypeError('fetch failed');
-      return new Response(null, { status: control.ha === 'error' ? 500 : 200 });
+      const status =
+        control.ha === 'error' ? 500 : control.ha === 'rejected' ? 400 : 200;
+      return new Response(null, { status });
     },
     clock,
   );
@@ -48,8 +51,12 @@ function deskOnScenesAB() {
         lighting: { 'lighting.desk': { power: true, brightness: 60 } },
       },
     ],
+    ...options,
   });
-  const report = async (brightnessPct: number) => {
+  const report = async (
+    brightnessPct: number,
+    lastUpdated = new Date(clock.now()).toISOString(),
+  ) => {
     adapter.acceptStateChangedEvent({
       event_type: 'state_changed',
       data: {
@@ -57,94 +64,48 @@ function deskOnScenesAB() {
         new_state: {
           entity_id: 'light.study_desk',
           state: 'on',
-          last_updated: new Date(clock.now()).toISOString(),
+          last_updated: lastUpdated,
           attributes: { brightness: Math.round((brightnessPct * 255) / 100) },
         },
       },
     });
-    await flushMicrotasks();
+    await flush(2);
   };
   const advance = async (ms: number, step = 250) => {
     for (let elapsed = 0; elapsed < ms; elapsed += step) {
       clock.advanceBy(step);
-      await flushMicrotasks();
+      await flush(2);
     }
   };
   const desk = () => engine.state.lighting.devices['lighting.desk']!;
   const sentAt = (brightnessPct: number) =>
     executed.filter((body) => body.brightness_pct === brightnessPct).length;
-  return { advance, control, desk, engine, executed, report, sentAt };
+  return {
+    adapter,
+    advance,
+    clock,
+    control,
+    desk,
+    engine,
+    executed,
+    report,
+    sentAt,
+  };
 }
 
 describe('Home Assistant lighting feedback in the engine', () => {
   it('keeps the newer scene authoritative when delayed old HA feedback has no command ID', async () => {
-    const clock = new FakeClock(1_000);
-    const requests: Array<{ url: string; body: unknown }> = [];
-    const adapter = new HomeAssistantLightingAdapter(
-      {
-        baseUrl: 'http://home-assistant.test:8123',
-        token: 'test-token',
-        entities: { 'lighting.desk': 'light.study_desk' },
-      },
-      async (input, init) => {
-        requests.push({
-          url: String(input),
-          body: JSON.parse(String(init?.body)),
-        });
-        return new Response(null, { status: 200 });
-      },
-      clock,
-    );
-    const engine = new LugnEngine(clock, {
-      adapter,
-      deviceIds: ['lighting.desk'],
-      scenes: [
-        {
-          id: 'scene.a',
-          name: 'A',
-          lighting: { 'lighting.desk': { power: true, brightness: 20 } },
-        },
-        {
-          id: 'scene.b',
-          name: 'B',
-          lighting: { 'lighting.desk': { power: true, brightness: 60 } },
-        },
-      ],
-    });
+    const { adapter, clock, desk, engine, executed, report } = deskOnScenesAB();
     const observations: unknown[] = [];
     adapter.subscribe((observation) => observations.push(observation));
 
     await engine.activateScene('scene.a', user);
     await engine.activateScene('scene.b', user);
-    adapter.acceptStateChangedEvent({
-      event_type: 'state_changed',
-      data: {
-        entity_id: 'light.study_desk',
-        new_state: {
-          entity_id: 'light.study_desk',
-          state: 'on',
-          last_updated: '2026-09-30T12:00:01.000Z',
-          attributes: { brightness: 153 },
-        },
-      },
-    });
-    await flushMicrotasks();
+    await report(60, '2026-09-30T12:00:01.000Z');
 
     // The actual HA adapter emits no commandId. A delayed A state must still
     // be treated as stale while the current scene asks for B.
-    adapter.acceptStateChangedEvent({
-      event_type: 'state_changed',
-      data: {
-        entity_id: 'light.study_desk',
-        new_state: {
-          entity_id: 'light.study_desk',
-          state: 'on',
-          last_updated: '2026-09-30T12:00:02.000Z',
-          attributes: { brightness: 51 },
-        },
-      },
-    });
-    await flushMicrotasks();
+    await report(20, '2026-09-30T12:00:02.000Z');
 
     expect(
       observations.every(
@@ -155,104 +116,41 @@ describe('Home Assistant lighting feedback in the engine', () => {
       ),
     ).toBe(true);
     expect(engine.state.lighting.currentScene).toBe('scene.b');
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toEqual({ power: true, brightness: 60 });
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.brightness
-        ?.kind,
-    ).toBe('scene');
-    expect(requests).toHaveLength(3);
-    expect(requests.at(-1)?.body).toEqual({
+    expect(desk().effectiveDesired).toEqual({ power: true, brightness: 60 });
+    expect(desk().ownership.brightness?.kind).toBe('scene');
+    expect(executed).toHaveLength(3);
+    expect(executed.at(-1)).toEqual({
       entity_id: 'light.study_desk',
       brightness_pct: 60,
     });
 
-    adapter.acceptStateChangedEvent({
-      event_type: 'state_changed',
-      data: {
-        entity_id: 'light.study_desk',
-        new_state: {
-          entity_id: 'light.study_desk',
-          state: 'on',
-          last_updated: '2026-09-30T12:00:03.000Z',
-          attributes: { brightness: 153 },
-        },
-      },
-    });
-    await flushMicrotasks();
+    await report(60, '2026-09-30T12:00:03.000Z');
     clock.advanceBy(10_001);
-    adapter.acceptStateChangedEvent({
-      event_type: 'state_changed',
-      data: {
-        entity_id: 'light.study_desk',
-        new_state: {
-          entity_id: 'light.study_desk',
-          state: 'on',
-          last_updated: '2026-09-30T12:00:04.000Z',
-          attributes: { brightness: 51 },
-        },
-      },
-    });
-    await flushMicrotasks();
+    await report(20, '2026-09-30T12:00:04.000Z');
 
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired
-        .brightness,
-    ).toBe(20);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.brightness
-        ?.kind,
-    ).toBe('override');
+    expect(desk().effectiveDesired.brightness).toBe(20);
+    expect(desk().ownership.brightness?.kind).toBe('override');
     engine.dispose();
   });
 
   it('retries an unavailable light on its retry interval after HA transport recovers', async () => {
-    const clock = new FakeClock(1_000);
-    let requestCount = 0;
-    const adapter = new HomeAssistantLightingAdapter(
-      {
-        baseUrl: 'http://home-assistant.test:8123',
-        token: 'test-token',
-        entities: { 'lighting.desk': 'light.study_desk' },
-      },
-      async () => {
-        requestCount += 1;
-        return new Response(null, {
-          status: requestCount === 1 ? 400 : 200,
-        });
-      },
-      clock,
-    );
-    const engine = new LugnEngine(clock, {
-      adapter,
-      deviceIds: ['lighting.desk'],
+    const { clock, control, desk, engine, executed } = deskOnScenesAB({
       retryDelayMs: 250,
       convergenceTimeoutMs: 2_000,
-      scenes: [
-        {
-          id: 'scene.focus',
-          name: 'Focus',
-          lighting: { 'lighting.desk': { power: true, brightness: 65 } },
-        },
-      ],
     });
+    control.ha = 'rejected';
+    await engine.activateScene('scene.b', user);
+    expect(executed).toHaveLength(1);
+    expect(desk().availability).toBe('unavailable');
 
-    await engine.activateScene('scene.focus', user);
-    expect(requestCount).toBe(1);
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'unavailable',
-    );
-
+    control.ha = 'up';
     clock.advanceBy(250);
-    await flushMicrotasks();
+    await flush(2);
 
-    expect(requestCount).toBe(2);
+    expect(executed).toHaveLength(2);
     // An accepted command is not proof of device recovery; a later HA state
     // observation owns that transition.
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'unavailable',
-    );
+    expect(desk().availability).toBe('unavailable');
     engine.dispose();
   });
 

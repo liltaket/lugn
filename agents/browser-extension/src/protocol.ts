@@ -69,5 +69,3 @@ export const COALESCE_MS = 250;
  * other tab events ask at most once per `COALESCE_MS`.
  */
 export const MIN_QUERY_GAP_MS = 100;
-/** In-page interaction is reported at most this often; it is a coarse "still here". */
-export const INTERACTION_REPORT_MS = 30_000;

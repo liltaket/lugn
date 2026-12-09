@@ -507,6 +507,16 @@ function connectStream() {
   source.onerror = () => {
     if (source === eventSource) retryStream('error');
   };
+  // The lamp15 dial (dial-overlay.js): small views pushed ahead of snapshots,
+  // with the moment they arrived so the overlay can time its frame.
+  source.addEventListener('dial', (event) => {
+    if (source !== eventSource || stopped) return;
+    window.dispatchEvent(
+      new CustomEvent('lugn:dial', {
+        detail: { data: event.data, arrivedAt: performance.now() },
+      }),
+    );
+  });
 }
 
 function setText(element, value) {

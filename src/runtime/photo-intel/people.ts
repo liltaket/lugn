@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { groupBy } from './grouping.js';
+import { writeAtomically } from './intel-store.js';
 
 /**
  * Who is who. The photo brain on Kuffe groups the faces and proposes who each
@@ -96,14 +97,6 @@ export type FaceSample = {
   w: number;
   h: number;
 };
-const sampleOf = (face: FaceRef, moved?: Box): FaceSample => ({
-  id: face.id,
-  photoId: face.photoId,
-  x: moved ? moved[0] : face.face.x,
-  y: moved ? moved[1] : face.face.y,
-  w: moved ? moved[2] : face.face.w,
-  h: moved ? moved[3] : face.face.h,
-});
 
 export type PeopleView = {
   people: Array<
@@ -169,12 +162,10 @@ export const faceKey = (photoId: string, index: number): string =>
   `${photoId}.${index}`;
 export const isFaceId = (value: string): boolean => FACE_ID.test(value);
 
-const boxOf = (face: Face): Box => [
-  Math.round(face.x * 1000) / 1000,
-  Math.round(face.y * 1000) / 1000,
-  Math.round(face.w * 1000) / 1000,
-  Math.round(face.h * 1000) / 1000,
-];
+const boxOf = (face: Face): Box =>
+  [face.x, face.y, face.w, face.h].map(
+    (n) => Math.round(n * 1000) / 1000,
+  ) as Box;
 function overlap(a: Box, b: Box): number {
   const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
   const h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
@@ -189,6 +180,9 @@ const isHuman = (decision: FaceDecision | undefined): boolean =>
     decision.moved !== undefined);
 const numeric = (a: string, b: string): number =>
   a.localeCompare(b, 'en', { numeric: true });
+/** How good a face is as a sample of its person: sure, frontal and large. */
+const weight = (f: FaceRef): number =>
+  f.face.score * (0.5 + 0.5 * f.face.front) * f.face.w;
 
 export class PeopleStore {
   private people = new Map<string, PersonRecord>();
@@ -268,19 +262,16 @@ export class PeopleStore {
       people: Object.fromEntries(this.people),
       faces: Object.fromEntries(
         [...this.decisions].filter(
-          ([, d]) =>
-            d.person !== undefined ||
-            d.auto !== undefined ||
-            d.not?.length ||
-            d.moved !== undefined,
+          ([, d]) => isHuman(d) || d.auto !== undefined,
         ),
       ),
       ...(this.skipped.size > 0 ? { skipped: [...this.skipped] } : {}),
     };
-    await mkdir(dirname(this.path), { recursive: true });
-    const temporary = join(dirname(this.path), `.people.${process.pid}.tmp`);
-    await writeFile(temporary, JSON.stringify(file), { mode: 0o600 });
-    await rename(temporary, this.path);
+    await writeAtomically(
+      this.path,
+      `.people.${process.pid}.tmp`,
+      JSON.stringify(file),
+    );
     this.dirty = false;
   }
 
@@ -325,15 +316,12 @@ export class PeopleStore {
 
     const assignment = new Map<string, string>();
     const blocked = (face: FaceRef, person: string): boolean =>
-      !this.dormant.has(face.id) &&
-      Boolean(this.decisions.get(face.id)?.not?.includes(person));
+      Boolean(this.live(face.id)?.not?.includes(person));
 
     // 1. What people decided.
     const open: FaceRef[] = [];
     for (const face of faces) {
-      const decision = this.dormant.has(face.id)
-        ? undefined
-        : this.decisions.get(face.id);
+      const decision = this.live(face.id);
       if (decision?.person === null) continue;
       if (
         typeof decision?.person === 'string' &&
@@ -350,8 +338,7 @@ export class PeopleStore {
       const proposal = face.face.p;
       if (!proposal) continue;
       // The proposal is about the box the detector drew; the household moved it.
-      if (!this.dormant.has(face.id) && this.decisions.get(face.id)?.moved)
-        continue;
+      if (this.live(face.id)?.moved) continue;
       if (PERSON_ID.test(proposal)) {
         if (this.people.has(proposal) && !blocked(face, proposal))
           assignment.set(face.id, proposal);
@@ -371,23 +358,16 @@ export class PeopleStore {
     for (const [, members] of ordered) {
       const votes = new Map<string, number>();
       for (const face of members) {
-        const earlier = this.dormant.has(face.id)
-          ? undefined
-          : this.decisions.get(face.id)?.auto;
+        const earlier = this.live(face.id)?.auto;
         if (earlier && this.people.has(earlier) && !taken.has(earlier))
           votes.set(earlier, (votes.get(earlier) ?? 0) + 1);
       }
-      let person: string | null = null;
-      let best = 0;
-      for (const [id, count] of votes)
-        if (
-          count > best ||
-          (count === best && person && numeric(id, person) < 0)
-        ) {
-          person = id;
-          best = count;
-        }
-      if (!person && members.length >= 2) person = this.createPerson().id;
+      // Most votes wins; of equals, the lowest id.
+      const [top] = [...votes].sort(
+        (a, b) => b[1] - a[1] || numeric(a[0], b[0]),
+      );
+      const person =
+        top?.[0] ?? (members.length >= 2 ? this.createPerson().id : null);
       if (!person) continue;
       taken.add(person);
       for (const face of members)
@@ -419,12 +399,7 @@ export class PeopleStore {
    */
   private followFaces(): void {
     this.dormant = new Set();
-    const byPhoto = new Map<string, FaceRef[]>();
-    for (const face of this.faces) {
-      const list = byPhoto.get(face.photoId) ?? [];
-      list.push(face);
-      byPhoto.set(face.photoId, list);
-    }
+    const byPhoto = groupBy(this.faces, (f) => f.photoId);
     const claimed = new Set<string>();
     const moves: Array<[from: string, to: string]> = [];
     for (const [id, decision] of this.decisions) {
@@ -470,6 +445,11 @@ export class PeopleStore {
     }
     // A decision moved onto a face's id stops another from being dormant there.
     for (const [, to] of moves) this.dormant.delete(to);
+  }
+
+  /** A face's decision, unless it is dormant (made for another face). */
+  private live(faceId: string): FaceDecision | undefined {
+    return this.dormant.has(faceId) ? undefined : this.decisions.get(faceId);
   }
 
   private setAuto(faceId: string, person: string | null): void {
@@ -544,10 +524,8 @@ export class PeopleStore {
 
   /** People with at least one face who are not hidden. */
   activeCount(): number {
-    const used = new Set(this.assignment.values());
-    let count = 0;
-    for (const id of used) if (!this.people.get(id)?.hidden) count += 1;
-    return count;
+    const used = [...new Set(this.assignment.values())];
+    return used.filter((id) => !this.people.get(id)?.hidden).length;
   }
 
   faceCount(): number {
@@ -563,23 +541,12 @@ export class PeopleStore {
   }
 
   view(): PeopleView {
-    const members = new Map<string, FaceRef[]>();
-    const unassigned: FaceRef[] = [];
-    let ignored = 0;
-    for (const face of this.faces) {
-      if (this.isIgnored(face)) {
-        ignored += 1;
-        continue;
-      }
-      const person = this.assignment.get(face.id);
-      if (person) {
-        const list = members.get(person) ?? [];
-        list.push(face);
-        members.set(person, list);
-      } else unassigned.push(face);
-    }
-    const weight = (f: FaceRef): number =>
-      f.face.score * (0.5 + 0.5 * f.face.front) * f.face.w;
+    const wanted = this.faces.filter((face) => !this.isIgnored(face));
+    const unassigned = wanted.filter((face) => !this.assignment.has(face.id));
+    const members = groupBy(
+      wanted.filter((face) => this.assignment.has(face.id)),
+      (face) => this.assignment.get(face.id)!,
+    );
     const best = (a: FaceRef, b: FaceRef): number => weight(b) - weight(a);
     const people = [...this.people.values()]
       .map((person) => {
@@ -603,26 +570,28 @@ export class PeopleStore {
         count: unassigned.length,
         samples: [...unassigned].sort(best).slice(0, 60).map(this.sample),
       },
-      ignored,
+      ignored: this.faces.length - wanted.length,
       skippedPhotos: this.skippedPhotos(),
     };
   }
 
   /** A face as the panel shows it: where the household says it is. */
-  private readonly sample = (face: FaceRef): FaceSample =>
-    sampleOf(face, this.movedBox(face.id));
-
-  private movedBox(faceId: string): Box | undefined {
-    return this.dormant.has(faceId)
-      ? undefined
-      : this.decisions.get(faceId)?.moved;
-  }
+  private readonly sample = (face: FaceRef): FaceSample => {
+    const { x, y, w, h } = face.face;
+    const box = this.live(face.id)?.moved ?? [x, y, w, h];
+    return {
+      id: face.id,
+      photoId: face.photoId,
+      x: box[0],
+      y: box[1],
+      w: box[2],
+      h: box[3],
+    };
+  };
 
   /** The face is not wanted: said so, or its picture was marked and it was not decided. */
   private isIgnored(face: FaceRef): boolean {
-    const decision = this.dormant.has(face.id)
-      ? undefined
-      : this.decisions.get(face.id);
+    const decision = this.live(face.id);
     return (
       decision?.person === null ||
       (decision?.person === undefined && this.skipped.has(face.photoId))
@@ -644,24 +613,16 @@ export class PeopleStore {
   ): { x: number; y: number; w: number; h: number } | undefined {
     const ref = this.byId.get(faceId);
     if (!ref) return undefined;
-    const moved = this.movedBox(faceId);
-    return moved
-      ? { x: moved[0], y: moved[1], w: moved[2], h: moved[3] }
-      : { x: ref.face.x, y: ref.face.y, w: ref.face.w, h: ref.face.h };
+    const { x, y, w, h } = this.sample(ref);
+    return { x, y, w, h };
   }
 
   // ── Review: every face of a picture, in its picture ──
 
   /** Pictures with a face nobody has placed, those with the most of them first. */
   review(): ReviewView {
-    const byPhoto = new Map<string, FaceRef[]>();
-    for (const face of this.faces) {
-      const list = byPhoto.get(face.photoId) ?? [];
-      list.push(face);
-      byPhoto.set(face.photoId, list);
-    }
     const photos: Array<{ photo: ReviewPhoto; open: number }> = [];
-    for (const [id, list] of byPhoto) {
+    for (const [id, list] of groupBy(this.faces, (f) => f.photoId)) {
       const photo = this.reviewPhoto(id, list);
       const open = photo.faces.filter((f) => f.state === 'open').length;
       if (open > 0) photos.push({ photo, open });
@@ -677,13 +638,8 @@ export class PeopleStore {
 
   /** One picture with all its faces, for a face opened from the panel. */
   photoReview(photoId: string): { people: ReviewPerson[]; photo: ReviewPhoto } {
-    const list = this.faces.filter((f) => f.photoId === photoId);
-    if (!PHOTO_ID.test(photoId) || list.length === 0)
-      throw new PeopleError('not_found', 'No such picture.');
-    return {
-      people: this.reviewPeople(),
-      photo: this.reviewPhoto(photoId, list),
-    };
+    const photo = this.reviewPhoto(photoId, this.requirePhoto(photoId));
+    return { people: this.reviewPeople(), photo };
   }
 
   private reviewPhoto(id: string, list: FaceRef[]): ReviewPhoto {
@@ -691,9 +647,7 @@ export class PeopleStore {
       .map((ref): ReviewFace => {
         const ignored = this.isIgnored(ref);
         const person = ignored ? null : (this.assignment.get(ref.id) ?? null);
-        const decision = this.dormant.has(ref.id)
-          ? undefined
-          : this.decisions.get(ref.id);
+        const decision = this.live(ref.id);
         return {
           ...this.sample(ref),
           state: ignored ? 'ignored' : person ? 'person' : 'open',
@@ -715,10 +669,9 @@ export class PeopleStore {
       const person = this.assignment.get(face.id);
       if (!person || this.isIgnored(face)) continue;
       counts.set(person, (counts.get(person) ?? 0) + 1);
-      const weight =
-        face.face.score * (0.5 + 0.5 * face.face.front) * face.face.w;
-      if (weight > (best.get(person)?.weight ?? -1))
-        best.set(person, { id: face.id, weight });
+      const candidate = { id: face.id, weight: weight(face) };
+      if (candidate.weight > (best.get(person)?.weight ?? -1))
+        best.set(person, candidate);
     }
     return [...this.people.values()]
       .filter((p) => !p.hidden && (p.name !== null || counts.has(p.id)))
@@ -765,8 +718,7 @@ export class PeopleStore {
   }
 
   moveFace(faceId: string, target: MoveTarget): { person: string | null } {
-    if (!FACE_ID.test(faceId) || !this.byId.has(faceId))
-      throw new PeopleError('not_found', 'No such face.');
+    this.requireFace(faceId);
     if (target === 'open') {
       // Takes the household's decision back, and with it the people the face
       // was moved away from: the proposal and the grouping decide again, as
@@ -780,16 +732,14 @@ export class PeopleStore {
       return { person: this.assignment.get(faceId) ?? null };
     }
     const before = this.assignment.get(faceId);
-    let person: string | null;
-    if (target === 'none') person = null;
-    else if (target === 'new') {
-      person = this.createPerson().id;
-    } else if ('named' in target) {
-      person = this.personNamed(target.named).id;
-    } else {
-      this.require(target.person);
-      person = target.person;
-    }
+    const person =
+      target === 'none'
+        ? null
+        : target === 'new'
+          ? this.createPerson().id
+          : 'named' in target
+            ? this.personNamed(target.named).id
+            : this.require(target.person).id;
     const decision = this.claim(faceId);
     if (before && before !== person) {
       const not = new Set(decision.not ?? []);
@@ -831,8 +781,7 @@ export class PeopleStore {
    * to place unless they already had.
    */
   setFaceBox(faceId: string, input: number[] | null): void {
-    if (!FACE_ID.test(faceId) || !this.byId.has(faceId))
-      throw new PeopleError('not_found', 'No such face.');
+    this.requireFace(faceId);
     const moved = input === null ? null : clampBox(input);
     if (input !== null && !moved)
       throw new PeopleError('invalid', 'That is not a box.');
@@ -847,11 +796,7 @@ export class PeopleStore {
 
   /** "None of this picture's faces matter" (and the way back). */
   skipPhoto(photoId: string, skip: boolean): void {
-    if (
-      !PHOTO_ID.test(photoId) ||
-      !this.faces.some((f) => f.photoId === photoId)
-    )
-      throw new PeopleError('not_found', 'No such picture.');
+    this.requirePhoto(photoId);
     if (skip === this.skipped.has(photoId)) return;
     if (skip) this.skipped.add(photoId);
     else this.skipped.delete(photoId);
@@ -910,6 +855,19 @@ export class PeopleStore {
     const person = this.people.get(id);
     if (!person) throw new PeopleError('not_found', 'No such person.');
     return person;
+  }
+
+  private requireFace(faceId: string): void {
+    if (!FACE_ID.test(faceId) || !this.byId.has(faceId))
+      throw new PeopleError('not_found', 'No such face.');
+  }
+
+  /** The faces of a picture; a picture without any is not known here. */
+  private requirePhoto(photoId: string): FaceRef[] {
+    const list = this.faces.filter((f) => f.photoId === photoId);
+    if (!PHOTO_ID.test(photoId) || list.length === 0)
+      throw new PeopleError('not_found', 'No such picture.');
+    return list;
   }
 }
 

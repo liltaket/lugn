@@ -1,53 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
-
-class Element {
-  value = '';
-  checked = false;
-  disabled = false;
-  hidden = false;
-  className = '';
-  textContent = '';
-  dataset: Record<string, string> = {};
-  children: Element[] = [];
-  attributes = new Map<string, string>();
-  listeners = new Map<
-    string,
-    ((event: { preventDefault(): void }) => void)[]
-  >();
-  append(...children: Element[]) {
-    this.children.push(...children);
-  }
-  replaceChildren(...children: Element[]) {
-    this.children = [...children];
-  }
-  get options() {
-    return this.children;
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes.set(name, value);
-  }
-  removeAttribute(name: string) {
-    this.attributes.delete(name);
-  }
-  addEventListener(
-    type: string,
-    listener: (event: { preventDefault(): void }) => void,
-  ) {
-    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
-  }
-  fire(type: string) {
-    for (const listener of this.listeners.get(type) ?? [])
-      listener({ preventDefault() {} });
-  }
-  /** All text below this element, for readable assertions. */
-  text(): string {
-    return [this.textContent, ...this.children.map((c) => c.text())]
-      .filter(Boolean)
-      .join(' | ');
-  }
-}
+import { describe, expect, it } from 'vitest';
+import { flush } from './support/async.js';
+import { loadSettingsPanel, respond } from './support/panel-dom.js';
 
 const settings = {
   enabled: true,
@@ -109,68 +62,8 @@ function overviewWith(
   };
 }
 
-function setup(initial: ReturnType<typeof overviewWith> | null) {
-  const elements = new Map<string, Element>();
-  const get = (id: string) => {
-    if (!elements.has(id)) elements.set(id, new Element());
-    return elements.get(id)!;
-  };
-  let overview: ReturnType<typeof overviewWith> | null = initial;
-  const refresh = vi.fn(async () => undefined);
-  const fetch = vi.fn<typeof globalThis.fetch>();
-  const renderHandlers: Array<() => void> = [];
-  const confirm = vi.fn(() => true);
-  const context = createContext({
-    window: {
-      lugnPanel: {
-        overview: () => overview,
-        csrfToken: () => 'csrf-token',
-        refresh,
-      },
-      addEventListener: vi.fn(),
-      setTimeout,
-      clearTimeout,
-      confirm,
-    },
-    document: {
-      getElementById: get,
-      createElement: () => new Element(),
-      addEventListener: (type: string, handler: () => void) => {
-        if (type === 'lugn:render') renderHandlers.push(handler);
-      },
-    },
-    fetch,
-    AbortController,
-    JSON,
-    Date,
-    Math,
-    Number,
-    Object,
-    Set,
-  });
-  runInContext(
-    readFileSync(new URL('../web/display-power.js', import.meta.url), 'utf8'),
-    context,
-  );
-  return {
-    get,
-    fetch,
-    refresh,
-    confirm,
-    setOverview(next: ReturnType<typeof overviewWith> | null) {
-      overview = next;
-      for (const handler of renderHandlers) handler();
-    },
-  };
-}
-const respond = (status: number, body: unknown) =>
-  vi.fn<typeof globalThis.fetch>(
-    async () =>
-      ({ ok: status < 400, status, json: async () => body }) as Response,
-  );
-const flush = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
-};
+const setup = (initial: ReturnType<typeof overviewWith> | null) =>
+  loadSettingsPanel('web/display-power.js', initial);
 
 describe('display power panel', () => {
   it('stays hidden when the server has no display power settings', () => {

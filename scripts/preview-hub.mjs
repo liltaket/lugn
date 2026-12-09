@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { tomorrowStockholm } from '../dist/core/routines.js';
 import { readFile } from 'node:fs/promises';
 import { lightingFeedbackMatches } from '../dist/core/lighting-feedback.js';
+import { pickDuoLine } from '../dist/core/duolingo.js';
 
 const root = new URL('../', import.meta.url);
 const fixture = JSON.parse(
@@ -16,6 +17,8 @@ const actions = [];
 const probeReports = [];
 let offline = false;
 const clients = new Set();
+const dialClients = new Set();
+let dialRepeat;
 const port = Number(process.argv[2] ?? 4178);
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('Invalid preview port');
@@ -228,6 +231,44 @@ function snapshot(scenario) {
           : null,
       };
     }
+    // `duo`, `duo-2` … `duo-5`: Duo peeking in at that stage of the evening,
+    // with a random line of that stage, for ten minutes; `duo-5-print` and
+    // `duo-5-idle` show him on Hem without the large cover.
+    if (scenario.startsWith('duo')) {
+      const stage = Number(scenario.slice(4, 5)) || 1;
+      // The minutes left until midnight at the start of each stage.
+      const left = [240, 150, 90, 60, 27][stage - 1];
+      const copy = pickDuoLine(stage, 312, Math.random, new Set(), left);
+      if (scenario.endsWith('-print')) data.printer = printing();
+      if (scenario.endsWith('-idle'))
+        data.state.music.devices['music.room'].observed.playback = 'idle';
+      data.duolingo = {
+        version: 1,
+        enabled: true,
+        source: 'duolingo',
+        status: 'pending',
+        streak: 312,
+        checkedAt: data.generatedAt - 120_000,
+        error: null,
+        gate: 'ready',
+        stage,
+        nudge: {
+          id: 1,
+          stage,
+          title: copy.title,
+          message: copy.message,
+          startedAt: data.generatedAt,
+          until: data.generatedAt + 600_000,
+          streakEndsAt: data.generatedAt + left * 60_000 - 17_000,
+          test: false,
+        },
+        nextAt: data.generatedAt + 60 * 60_000,
+        snoozedUntil: null,
+        dismissedToday: false,
+        window: { from: '20:00', until: '24:00' },
+        light: null,
+      };
+    }
     if (scenario === 'many')
       data.scenes.push(
         ...Array.from({ length: 7 }, (_, index) => ({
@@ -390,6 +431,27 @@ const server = createServer(async (request, response) => {
             },
       );
     }
+    // `POST /__fixture/dial` with a dial view: pushed to the open pages as
+    // Lugn pushes it (an `event: dial` on the stream), every 400 ms while
+    // `repeat` is set so a screenshot finds it on screen.
+    if (path === '/__fixture/dial' && request.method === 'POST') {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const view = JSON.parse(raw || '{}');
+      clearInterval(dialRepeat);
+      const push = () => {
+        const targets = dialClients.size > 0 ? dialClients : clients;
+        for (const client of targets)
+          client.write(
+            `event: dial\ndata: ${JSON.stringify({ ...view, at: Date.now() })}\n\n`,
+          );
+      };
+      push();
+      if (view.repeat) dialRepeat = setInterval(push, 400);
+      return sendJson(response, 200, {
+        pushed: dialClients.size > 0 ? dialClients.size : clients.size,
+      });
+    }
     if (path === '/__fixture/actions') return sendJson(response, 200, actions);
     if (path === '/__fixture/probe')
       return sendJson(response, 200, probeReports);
@@ -419,6 +481,14 @@ const server = createServer(async (request, response) => {
         'camera-print',
         'camera-print-solo',
         'print-desk',
+        'duo',
+        'duo-2',
+        'duo-3',
+        'duo-4',
+        'duo-5',
+        'duo-5-print',
+        'duo-5-idle',
+        'duo-5-desk',
         'camera-print-desk',
         'seek',
         'optical',
@@ -523,6 +593,16 @@ const server = createServer(async (request, response) => {
         });
         return;
       }
+      if (route === 'display-api/dial-events') {
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+        });
+        response.write(': ready\n\n');
+        dialClients.add(response);
+        response.on('close', () => dialClients.delete(response));
+        return;
+      }
       if (route === 'display-api/state')
         return sendJson(response, 200, snapshot(scenario));
       if (route === 'display-api/pointer-bridge')
@@ -562,6 +642,32 @@ const server = createServer(async (request, response) => {
         scenarios.get(scenario) ??
         (snapshot(scenario), scenarios.get(scenario));
       const player = data.state.music.devices['music.room'];
+      if (route === 'display-api/duolingo') {
+        const duo = data.duolingo;
+        if (!duo) return sendJson(response, 404, {});
+        if (body.action === 'check') {
+          duo.status = 'done';
+          duo.streak += 1;
+          duo.checkedAt = data.generatedAt + Date.now() - startedAt;
+          duo.nudge = null;
+        } else if (['snooze', 'dismiss', 'stop'].includes(body.action))
+          duo.nudge = null;
+        else if (body.action === 'test') {
+          const now = data.generatedAt + Date.now() - startedAt;
+          const stage = body.stage ?? 1;
+          duo.nudge = {
+            ...pickDuoLine(stage, duo.streak, Math.random),
+            id: (duo.nudge?.id ?? 0) + 1,
+            stage,
+            startedAt: now,
+            until: now + 20_000,
+            test: true,
+          };
+        }
+        data.state.revision++;
+        data.deliveryRevision++;
+        return sendJson(response, 200, { duolingo: duo });
+      }
       if (route === 'display-api/bedtime') {
         if (body.expectedGeneration !== data.routines.generation)
           return sendJson(response, 409, { error: 'routines_changed' });
@@ -695,6 +801,21 @@ const server = createServer(async (request, response) => {
               'photos-page.js',
               'hub-history.js',
               'hub-probe.js',
+              'hub-policy.js',
+              'presence-chip.css',
+              'presence-chip.js',
+              'duo-peek.css',
+              'duo-peek.js',
+              'greeting-page.css',
+              'greeting-page.js',
+              'computer-page.css',
+              'computer-page.js',
+              'settings-page.css',
+              'settings-page.js',
+              'wake-page.css',
+              'wake-page.js',
+              'dial-overlay.css',
+              'dial-overlay.js',
             ].includes(route)
           ? `src/ui/${route}`
           : null;
@@ -728,6 +849,6 @@ const server = createServer(async (request, response) => {
 });
 server.listen(port, '127.0.0.1', () =>
   console.log(
-    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics)`,
+    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics, duo, duo-2 … duo-5)`,
   ),
 );

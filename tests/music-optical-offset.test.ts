@@ -1,11 +1,9 @@
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import {
   SimulatedMusicAdapter,
   type MusicAdapter,
   type MusicObservation,
 } from '../src/adapters/simulated-music.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
 import {
   defaultMusicVolumeSettings,
   MusicVolumeSettingsSchema,
@@ -15,15 +13,12 @@ import {
   MusicIntentSnapshotSchema,
   type MusicIntentSnapshot,
 } from '../src/core/schemas.js';
+import { flush as flushRounds } from './support/async.js';
+import { musicRoom, ROOM as target } from './support/music.js';
 
-const target = 'music.room';
 const trimSettlingMs = 2_000;
 const human = { actor: { type: 'user' as const }, source: 'dashboard' };
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-async function flush() {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
-}
+const flush = () => flushRounds(30);
 const settings = (): MusicVolumeSettings => ({
   ...structuredClone(defaultMusicVolumeSettings),
   minimum: 0,
@@ -38,44 +33,47 @@ async function setup(
   initialSource: string | null = 'Spotify',
   initialVolume = 0.3,
 ) {
-  const clock = new FakeClock(Date.parse('2026-10-18T12:00:00+02:00'));
-  const adapter = new SimulatedMusicAdapter(clock);
+  let adapter!: SimulatedMusicAdapter;
   let trusted = true;
   let provenanceOverride: MusicObservation['provenance'];
-  const wrappedAdapter: MusicAdapter = {
-    dispatch: (command) => adapter.dispatch(command),
-    subscribe: (listener) =>
-      adapter.subscribe((observation) =>
-        listener({
-          ...observation,
-          provenance: provenanceOverride ?? {
-            actor: { type: 'home_assistant' },
-            source: 'ha_state',
-          },
-        }),
-      ),
+  // Every report carries Home Assistant provenance unless a test names another.
+  const wrap = (
+    clock: ConstructorParameters<typeof SimulatedMusicAdapter>[0],
+  ) => {
+    adapter = new SimulatedMusicAdapter(clock);
+    const wrapped: MusicAdapter = {
+      dispatch: (command) => adapter.dispatch(command),
+      subscribe: (listener) =>
+        adapter.subscribe((observation) =>
+          listener({
+            ...observation,
+            provenance: provenanceOverride ?? {
+              actor: { type: 'home_assistant' },
+              source: 'ha_state',
+            },
+          }),
+        ),
+    };
+    Object.defineProperty(wrapped, 'readStatus', {
+      get: () =>
+        (
+          adapter as SimulatedMusicAdapter & Partial<MusicAdapter>
+        ).readStatus?.bind(adapter),
+    });
+    return wrapped;
   };
-  Object.defineProperty(wrappedAdapter, 'readStatus', {
-    get: () =>
-      (
-        adapter as SimulatedMusicAdapter & Partial<MusicAdapter>
-      ).readStatus?.bind(adapter),
-  });
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
+  const { clock, engine } = musicRoom({
+    start: '2026-10-18T12:00:00+02:00',
     scenes: [{ id: 'scene.all_off', name: 'Off', lighting: {} }],
     musicVolumeSettings: config,
-    music: {
-      targets: {
-        [target]: ['Spotify', 'Optical', 'TV'],
-        'music.other': ['Spotify'],
-      },
-      adapter: wrappedAdapter,
-      observationTrusted: () => trusted,
+    targets: {
+      [target]: ['Spotify', 'Optical', 'TV'],
+      'music.other': ['Spotify'],
     },
+    music: { observationTrusted: () => trusted },
+    adapter: wrap,
     ...(restoredMusicIntent ? { restoredMusicIntent } : {}),
   });
-  engines.push(engine);
   const observe = (
     source: string | null,
     volume: number,
@@ -100,6 +98,18 @@ async function setup(
     adapter.dispatched.filter((c) => c.requested.property === 'volume');
   const lastVolume = () =>
     (volumes().at(-1)?.requested as { value: number } | undefined)?.value;
+  /** The player's reported volume. */
+  const observed = () => engine.getMusicState(target).observed.volume;
+  const fadeStatus = () => engine.state.music.fades[target]?.status;
+  const startFade = (volume: number, durationMs = 5_000) =>
+    engine.startMusicFade({ target, volume, durationMs }, human);
+  /** The oldest volume command still awaiting its report. */
+  const pending = () =>
+    volumes().find(
+      (command) =>
+        engine.state.music.commands.find((c) => c.id === command.id)?.status ===
+        'pending',
+    );
   const settle = async () => {
     await flush();
     for (const command of [...volumes()]) {
@@ -116,10 +126,7 @@ async function setup(
     }
     await flush();
   };
-  const switchTo = async (
-    source: string,
-    volume = engine.getMusicState(target).observed.volume!,
-  ) => {
+  const switchTo = async (source: string, volume = observed()!) => {
     observe(source, volume);
     clock.advanceBy(trimSettlingMs);
     await settle();
@@ -132,6 +139,32 @@ async function setup(
     );
     await settle();
   };
+  /** The unresolved source resolves to Optical with its native volume. */
+  const resolveOptical = async () => {
+    clock.advanceBy(100);
+    observe('Optical', 0.61);
+    clock.advanceBy(trimSettlingMs);
+    await settle();
+  };
+  /** Report each fade step back as it is sent (with its id when correlated). */
+  const followFade = async (
+    ticks: number,
+    stepMs: number,
+    correlated: boolean,
+  ) => {
+    for (let i = 0; i < ticks && fadeStatus() !== 'completed'; i++) {
+      clock.advanceBy(stepMs);
+      await flush();
+      const command = pending();
+      if (command)
+        observe(
+          'Optical',
+          (command.requested as { value: number }).value,
+          correlated ? command.id : undefined,
+        );
+      await flush();
+    }
+  };
   observe(initialSource, initialVolume);
   clock.advanceBy(trimSettlingMs);
   await engine.handlePresence({
@@ -142,15 +175,22 @@ async function setup(
   await settle();
   return {
     clock,
-    adapter,
+    get adapter() {
+      return adapter;
+    },
     engine,
     observe,
     policy,
     volumes,
     lastVolume,
+    observed,
+    fadeStatus,
+    startFade,
     settle,
     switchTo,
     manual,
+    followFade,
+    resolveOptical,
     trust: (value: boolean) => {
       trusted = value;
     },
@@ -397,23 +437,6 @@ it.each(['away', 'unknown', 'empty'] as const)(
   },
 );
 
-it('omits new intent fields and preserves source/volume manual detection while offsets remain disabled', async () => {
-  const s = await setup({ ...settings(), opticalOffsets: {} });
-  await s.switchTo('Optical', 0.61);
-  expect(s.policy()).toMatchObject({
-    mode: 'manual',
-    manualReference: 0.61,
-    sourceOffset: 0,
-  });
-  expect(s.volumes()).toHaveLength(0);
-  for (const intent of Object.values(
-    s.engine.getMusicIntentSnapshot().targets,
-  )) {
-    expect(Object.hasOwn(intent, 'sourceReference')).toBe(false);
-    expect(Object.hasOwn(intent, 'sourceTrimManaged')).toBe(false);
-  }
-});
-
 it('ignores an old command echo carrying its former source after a rapid switch', async () => {
   const s = await setup();
   s.observe('Optical', 0.3);
@@ -463,11 +486,11 @@ it('captures the current neutral Auto volume when daily automation is disabled o
 
 it('source changes interrupt a user fade without rebasing its neutral destination to native restored volume', async () => {
   const s = await setup();
-  s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+  s.startFade(0.4);
   s.observe('Optical', 0.7);
   s.clock.advanceBy(trimSettlingMs);
   await s.settle();
-  expect(s.engine.state.music.fades[target]?.status).toBe('interrupted');
+  expect(s.fadeStatus()).toBe('interrupted');
   expect(s.policy()).toMatchObject({ mode: 'manual', manualReference: 0.4 });
   expect(s.lastVolume()).toBeCloseTo(0.47);
 });
@@ -486,7 +509,7 @@ it.each([800, 1500])(
       await s.settle();
       expect(s.lastVolume()).toBeCloseTo(0.37);
       await s.switchTo('Spotify', 0.3);
-      expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.3);
+      expect(s.observed()).toBeCloseTo(0.3);
       expect(s.policy().effectiveTarget).toBeCloseTo(0.3);
     }
   },
@@ -614,19 +637,15 @@ it.each([
       s.observe('Optical', volume);
       await s.settle();
     }
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(volume);
+    expect(s.observed()).toBeCloseTo(volume);
     expect(s.policy().effectiveTarget).toBeCloseTo(volume);
     expect(s.policy().manualReference).toBeCloseTo(neutral);
     for (let i = 0; i < 2; i++) {
       await s.switchTo('Spotify');
-      expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-        Math.max(0, neutral),
-      );
+      expect(s.observed()).toBeCloseTo(Math.max(0, neutral));
       expect(s.policy().manualReference).toBeCloseTo(neutral);
       await s.switchTo('Optical');
-      expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-        volume,
-      );
+      expect(s.observed()).toBeCloseTo(volume);
     }
     expect(s.policy()).toMatchObject({
       mode: 'manual',
@@ -647,13 +666,11 @@ it.each([0.9, 0.01])(
       maximum: 0.8,
     };
     const s = await setup(config, undefined, 'Spotify', volume);
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(volume);
+    expect(s.observed()).toBeCloseTo(volume);
     await s.switchTo('Optical');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-      volume + 0.07,
-    );
+    expect(s.observed()).toBeCloseTo(volume + 0.07);
     await s.switchTo('Spotify');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(volume);
+    expect(s.observed()).toBeCloseTo(volume);
     expect(s.policy()).toMatchObject({
       mode: 'auto',
       policyEnabled: false,
@@ -672,11 +689,9 @@ it.each([0, 0.98])(
       autoBaseVolumes: { [target]: baseline },
     };
     const s = await setup(config);
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-      Math.min(0.8, Math.max(0.05, baseline)),
-    );
+    expect(s.observed()).toBeCloseTo(Math.min(0.8, Math.max(0.05, baseline)));
     await s.switchTo('Optical');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
+    expect(s.observed()).toBeCloseTo(
       Math.min(0.8, Math.max(0.05, baseline + 0.07)),
     );
     expect(s.policy()).toMatchObject({
@@ -723,10 +738,10 @@ it.each(['auto', 'manual'] as const)(
       expect(s.volumes()).toHaveLength(before);
       s.clock.advanceBy(trimSettlingMs);
       await s.settle();
-      expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.37);
+      expect(s.observed()).toBeCloseTo(0.37);
       expect(s.policy().manualReference).toBe(mode === 'manual' ? 0.3 : null);
       await s.switchTo('Spotify', 0.3);
-      expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.3);
+      expect(s.observed()).toBeCloseTo(0.3);
     }
   },
 );
@@ -744,7 +759,7 @@ it('keeps genuine human intent made in an unresolved source gap before native so
     manualReference: 0.45,
     configuredBaseline: 0.3,
   });
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.52);
+  expect(s.observed()).toBeCloseTo(0.52);
 });
 
 it('preserves explicitly attributed physical volume on the first resolved source snapshot', async () => {
@@ -759,25 +774,7 @@ it('preserves explicitly attributed physical volume on the first resolved source
   await s.settle();
   expect(s.policy().mode).toBe('manual');
   expect(s.policy().manualReference).toBeCloseTo(0.35);
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.42);
-});
-
-it('retains legacy manual volume classification after null-source gaps when offsets remain disabled', async () => {
-  const s = await setup({ ...settings(), opticalOffsets: {} });
-  s.observe(null, 0.3);
-  s.clock.advanceBy(trimSettlingMs + 500);
-  s.observe('Optical', 0.61);
-  s.clock.advanceBy(trimSettlingMs);
-  await s.settle();
-  expect(s.policy()).toMatchObject({
-    mode: 'manual',
-    manualReference: 0.61,
-    sourceOffset: 0,
-  });
-  expect(s.volumes()).toHaveLength(0);
-  expect(
-    s.engine.getMusicIntentSnapshot().targets[target]?.sourceTrimManaged,
-  ).toBeUndefined();
+  expect(s.observed()).toBeCloseTo(0.42);
 });
 
 it('requires fresh trusted source resolution after a null gap and rejects older source timestamps before attributing volume', async () => {
@@ -805,7 +802,7 @@ it('requires fresh trusted source resolution after a null gap and rejects older 
   expect(s.policy()).toMatchObject({ mode: 'auto', sourceOffset: 0 });
   s.clock.advanceBy(trimSettlingMs);
   await s.settle();
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.37);
+  expect(s.observed()).toBeCloseTo(0.37);
   expect(s.policy()).toMatchObject({ mode: 'auto', configuredBaseline: 0.3 });
 });
 
@@ -837,18 +834,13 @@ it.each([
     });
     expect(s.engine.state.music.volumeChanges?.[target]).toEqual(volumeChanges);
     expect(s.volumes()).toHaveLength(before);
-    s.clock.advanceBy(100);
-    s.observe('Optical', 0.61);
-    s.clock.advanceBy(trimSettlingMs);
-    await s.settle();
+    await s.resolveOptical();
     expect(s.policy()).toMatchObject({
       mode: expectedMode,
       manualReference: reference,
       configuredBaseline: 0.3,
     });
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-      (reference ?? 0.3) + 0.07,
-    );
+    expect(s.observed()).toBeCloseTo((reference ?? 0.3) + 0.07);
   },
 );
 
@@ -864,31 +856,56 @@ it.each([null, 'unconfigured input'])(
       manualReference: 0.45,
       sourceOffset: 0,
     });
-    s.clock.advanceBy(100);
-    s.observe('Optical', 0.61);
-    s.clock.advanceBy(trimSettlingMs);
-    await s.settle();
+    await s.resolveOptical();
     expect(s.policy().manualReference).toBe(0.45);
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.52);
+    expect(s.observed()).toBeCloseTo(0.52);
   },
 );
 
-it.each([null, 'unconfigured input'])(
-  'keeps legacy volume-first manual detection on unresolved source %s when trim is disabled',
-  async (gap) => {
-    const s = await setup({ ...settings(), opticalOffsets: {} });
+type Room = Awaited<ReturnType<typeof setup>>;
+type Reach = [string, (s: Room) => unknown];
+const unresolved = (gap: string | null): Reach => [
+  `volume-first on unresolved source ${gap}`,
+  async (s: Room) => {
     s.observe(gap, 0.61);
-    expect(s.policy()).toMatchObject({ mode: 'manual', manualReference: 0.61 });
-    s.clock.advanceBy(100);
-    s.observe('Optical', 0.61);
-    s.clock.advanceBy(trimSettlingMs);
-    await s.settle();
+    expect(s.policy()).toMatchObject({
+      mode: 'manual',
+      manualReference: 0.61,
+    });
+    await s.resolveOptical();
+  },
+];
+it.each<Reach>([
+  ['on a settled switch', (s: Room) => s.switchTo('Optical', 0.61)],
+  [
+    'after a long null-source gap',
+    async (s: Room) => {
+      s.observe(null, 0.3);
+      s.clock.advanceBy(trimSettlingMs + 500);
+      s.observe('Optical', 0.61);
+      s.clock.advanceBy(trimSettlingMs);
+      await s.settle();
+    },
+  ],
+  unresolved(null),
+  unresolved('unconfigured input'),
+])(
+  'keeps legacy manual volume detection %s and omits trim intent fields while offsets remain disabled',
+  async (_path, reach) => {
+    const s = await setup({ ...settings(), opticalOffsets: {} });
+    await reach(s);
     expect(s.policy()).toMatchObject({
       mode: 'manual',
       manualReference: 0.61,
       sourceOffset: 0,
     });
     expect(s.volumes()).toHaveLength(0);
+    for (const intent of Object.values(
+      s.engine.getMusicIntentSnapshot().targets,
+    )) {
+      expect(Object.hasOwn(intent, 'sourceReference')).toBe(false);
+      expect(Object.hasOwn(intent, 'sourceTrimManaged')).toBe(false);
+    }
   },
 );
 
@@ -908,16 +925,13 @@ it.each([null, 'unconfigured input'])(
   'preserves a human fade destination through a volume-first unresolved source %s',
   async (gap) => {
     const s = await setup();
-    s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+    s.startFade(0.4);
     s.observe(gap, 0.61);
-    expect(s.engine.state.music.fades[target]?.status).toBe('interrupted');
+    expect(s.fadeStatus()).toBe('interrupted');
     expect(s.policy().manualReference).toBeCloseTo(0.4);
-    s.clock.advanceBy(100);
-    s.observe('Optical', 0.61);
-    s.clock.advanceBy(trimSettlingMs);
-    await s.settle();
+    await s.resolveOptical();
     expect(s.policy().manualReference).toBeCloseTo(0.4);
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.47);
+    expect(s.observed()).toBeCloseTo(0.47);
   },
 );
 
@@ -934,12 +948,9 @@ it.each([null, 'unconfigured input'])(
       manualReference: 0.45,
       sourceOffset: 0,
     });
-    s.clock.advanceBy(100);
-    s.observe('Optical', 0.61);
-    s.clock.advanceBy(trimSettlingMs);
-    await s.settle();
+    await s.resolveOptical();
     expect(s.policy().manualReference).toBe(0.45);
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.52);
+    expect(s.observed()).toBeCloseTo(0.52);
   },
 );
 
@@ -948,36 +959,14 @@ it.each([true, false])(
   async (correlated) => {
     const s = await setup();
     s.observe('Optical', 0.3);
-    s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+    s.startFade(0.4);
     s.clock.advanceBy(100);
     s.observe('Optical', 0.61);
-    expect(s.engine.state.music.fades[target]?.status).toBe('active');
+    expect(s.fadeStatus()).toBe('active');
     expect(s.policy().manualReference).toBeCloseTo(0.33);
-    for (
-      let i = 0;
-      i < 12 && s.engine.state.music.fades[target]?.status !== 'completed';
-      i++
-    ) {
-      s.clock.advanceBy(1_000);
-      await flush();
-      const command = s
-        .volumes()
-        .find(
-          (command) =>
-            s.engine.state.music.commands.find(
-              (record) => record.id === command.id,
-            )?.status === 'pending',
-        );
-      if (command)
-        s.observe(
-          'Optical',
-          (command.requested as { value: number }).value,
-          correlated ? command.id : undefined,
-        );
-      await flush();
-    }
-    expect(s.engine.state.music.fades[target]?.status).toBe('completed');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.4);
+    await s.followFade(12, 1_000, correlated);
+    expect(s.fadeStatus()).toBe('completed');
+    expect(s.observed()).toBeCloseTo(0.4);
     expect(s.policy().manualReference).toBeCloseTo(0.33);
     expect(s.volumes()).toHaveLength(Math.ceil((0.4 - 0.3) / 0.02));
     const before = s.volumes().length;
@@ -985,7 +974,7 @@ it.each([true, false])(
     await s.settle();
     expect(s.volumes()).toHaveLength(before);
     await s.switchTo('Spotify');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.33);
+    expect(s.observed()).toBeCloseTo(0.33);
   },
 );
 
@@ -997,35 +986,13 @@ it.each([true, false])(
     await s.switchTo('Spotify');
     const before = s.volumes().length;
     s.observe('Optical', 0.3);
-    s.engine.startMusicFade({ target, volume: 0.37, durationMs: 1_000 }, human);
+    s.startFade(0.37, 1_000);
     s.clock.advanceBy(100);
     s.observe('Optical', 0.37); // exact remembered native restore, before any fade step
-    expect(s.engine.state.music.fades[target]?.status).toBe('active');
-    for (
-      let i = 0;
-      i < 20 && s.engine.state.music.fades[target]?.status !== 'completed';
-      i++
-    ) {
-      s.clock.advanceBy(250);
-      await flush();
-      const command = s
-        .volumes()
-        .find(
-          (command) =>
-            s.engine.state.music.commands.find(
-              (record) => record.id === command.id,
-            )?.status === 'pending',
-        );
-      if (command)
-        s.observe(
-          'Optical',
-          (command.requested as { value: number }).value,
-          correlated ? command.id : undefined,
-        );
-      await flush();
-    }
-    expect(s.engine.state.music.fades[target]?.status).toBe('completed');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.37);
+    expect(s.fadeStatus()).toBe('active');
+    await s.followFade(20, 250, correlated);
+    expect(s.fadeStatus()).toBe('completed');
+    expect(s.observed()).toBeCloseTo(0.37);
     expect(s.policy().manualReference).toBeCloseTo(0.3);
     expect(s.volumes()).toHaveLength(before + Math.ceil((0.37 - 0.3) / 0.02));
   },
@@ -1048,25 +1015,21 @@ it('does not replay native restoration into a fade after a pending step dispatch
     },
   });
   s.observe('Optical', 0.3);
-  s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+  s.startFade(0.4);
   s.clock.advanceBy(1_000);
   await flush();
-  expect(s.engine.state.music.fades[target]?.status).toBe('active');
+  expect(s.fadeStatus()).toBe('active');
   expect(s.policy().manualReference).toBeCloseTo(0.33);
   acceptDispatch();
   await flush();
-  expect(s.engine.state.music.fades[target]?.status).toBe('active');
+  expect(s.fadeStatus()).toBe('active');
   await s.settle();
-  for (
-    let i = 0;
-    i < 12 && s.engine.state.music.fades[target]?.status !== 'completed';
-    i++
-  ) {
+  for (let i = 0; i < 12 && s.fadeStatus() !== 'completed'; i++) {
     s.clock.advanceBy(1_000);
     await s.settle();
   }
-  expect(s.engine.state.music.fades[target]?.status).toBe('completed');
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.4);
+  expect(s.fadeStatus()).toBe('completed');
+  expect(s.observed()).toBeCloseTo(0.4);
   expect(s.policy().manualReference).toBeCloseTo(0.33);
   expect(s.volumes()).toHaveLength(Math.ceil((0.4 - 0.3) / 0.02));
 });
@@ -1077,7 +1040,7 @@ it.each(['cancel', 'timeout', 'error'] as const)(
     const s = await setup();
     const dispatch = s.adapter.dispatch.bind(s.adapter);
     s.observe('Optical', 0.3);
-    s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+    s.startFade(0.4);
     s.clock.advanceBy(100);
     s.observe('Optical', 0.61);
     if (ending === 'cancel') s.engine.cancelMusicFade(target, human);
@@ -1095,7 +1058,7 @@ it.each(['cancel', 'timeout', 'error'] as const)(
         await flush();
       }
     }
-    expect(s.engine.state.music.fades[target]?.status).toBe(
+    expect(s.fadeStatus()).toBe(
       ending === 'cancel'
         ? 'cancelled'
         : ending === 'timeout'
@@ -1114,25 +1077,23 @@ it.each(['cancel', 'timeout', 'error'] as const)(
     await flush();
     expect(s.volumes()).toHaveLength(count);
     await s.switchTo('Spotify');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.33);
+    expect(s.observed()).toBeCloseTo(0.33);
   },
 );
 
 it('continues committing legitimate observed volume when a human cancels a fade', async () => {
   const s = await setup();
   await s.switchTo('Optical');
-  s.engine.startMusicFade({ target, volume: 0.47, durationMs: 5_000 }, human);
+  s.startFade(0.47);
   s.clock.advanceBy(1_000);
   await s.settle();
-  const actual = s.engine.getMusicState(target).observed.volume!;
+  const actual = s.observed()!;
   expect(actual).toBeGreaterThan(0.37);
   expect(actual).toBeLessThan(0.47);
   s.engine.cancelMusicFade(target, human);
   expect(s.policy().manualReference).toBeCloseTo(actual - 0.07);
   await s.switchTo('Spotify');
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(
-    actual - 0.07,
-  );
+  expect(s.observed()).toBeCloseTo(actual - 0.07);
 });
 
 it.each(['save', 'toggle'] as const)(
@@ -1146,14 +1107,14 @@ it.each(['save', 'toggle'] as const)(
     };
     const s = await setup(config);
     await s.switchTo('Optical');
-    expect(s.engine.getMusicState(target).observed.volume).toBe(0.8);
+    expect(s.observed()).toBe(0.8);
     const count = s.volumes().length;
     if (path === 'save')
       s.engine.applyMusicVolumeSettings({ ...config, enabled: false });
     else await s.engine.handleBilresaPress('2', 'multi_press_1');
     s.observe('Optical', 0.8);
     await s.settle();
-    expect(s.engine.getMusicState(target).observed.volume).toBe(0.8);
+    expect(s.observed()).toBe(0.8);
     expect(s.volumes()).toHaveLength(count);
     expect(s.policy()).toMatchObject({
       mode: 'auto',
@@ -1161,9 +1122,9 @@ it.each(['save', 'toggle'] as const)(
       configuredBaseline: 0.98,
     });
     await s.switchTo('Spotify');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.73);
+    expect(s.observed()).toBeCloseTo(0.73);
     await s.switchTo('Optical');
-    expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.8);
+    expect(s.observed()).toBeCloseTo(0.8);
     expect(s.engine.getMusicVolumeSettings().autoBaseVolumes[target]).toBe(
       0.98,
     );
@@ -1173,7 +1134,7 @@ it.each(['save', 'toggle'] as const)(
 it('does not commit a terminal device volume after source observation trust is lost', async () => {
   const s = await setup();
   await s.switchTo('Optical');
-  s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+  s.startFade(0.4);
   s.trust(false);
   s.engine.cancelMusicFade(target, human);
   expect(s.policy().manualReference).toBeCloseTo(0.33);
@@ -1182,7 +1143,7 @@ it('does not commit a terminal device volume after source observation trust is l
 it('preserves newer fade intent through disposal after classified native restoration without further commands', async () => {
   const s = await setup();
   s.observe('Optical', 0.3);
-  s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+  s.startFade(0.4);
   s.clock.advanceBy(100);
   s.observe('Optical', 0.61);
   const count = s.volumes().length;
@@ -1198,15 +1159,15 @@ it('preserves newer fade intent through disposal after classified native restora
 it('retains ignored native-volume attribution across unchanged metadata repeats before terminal cancellation', async () => {
   const s = await setup();
   s.observe('Optical', 0.3);
-  s.engine.startMusicFade({ target, volume: 0.4, durationMs: 5_000 }, human);
+  s.startFade(0.4);
   s.clock.advanceBy(100);
   s.observe('Optical', 0.61);
   s.clock.advanceBy(trimSettlingMs + 500);
   await flush();
   s.observe('Optical', 0.61); // same ignored value, after the classification window
-  expect(s.engine.state.music.fades[target]?.status).toBe('active');
+  expect(s.fadeStatus()).toBe('active');
   s.engine.cancelMusicFade(target, human);
   expect(s.policy().manualReference).toBeCloseTo(0.33);
   await s.switchTo('Spotify');
-  expect(s.engine.getMusicState(target).observed.volume).toBeCloseTo(0.33);
+  expect(s.observed()).toBeCloseTo(0.33);
 });

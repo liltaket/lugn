@@ -474,6 +474,45 @@ describe('runtime configuration cross references', () => {
         fps: 25,
         excludeScenes: [],
       },
+      dial: {
+        enabled: true,
+        layout: 'music',
+        volumeStep: 2,
+        doublePressMs: 300,
+        brightnessStep: 5,
+        sceneDetentsPerStep: 2,
+        turnFadeMs: 100,
+        pressScene: 'scene.dynamic',
+        longPressScene: 'scene.dynamic',
+      },
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          dial: {
+            enabled: false,
+            layout: 'lights',
+            volumeStep: 5,
+            doublePressMs: 400,
+            musicTarget: 'music.room',
+            brightnessStep: 10,
+            sceneDetentsPerStep: 1,
+            turnFadeMs: 0,
+          },
+        }),
+      ).lamp15?.dial,
+    ).toEqual({
+      enabled: false,
+      layout: 'lights',
+      volumeStep: 5,
+      doublePressMs: 400,
+      musicTarget: 'music.room',
+      brightnessStep: 10,
+      sceneDetentsPerStep: 1,
+      turnFadeMs: 0,
+      pressScene: 'scene.dynamic',
+      longPressScene: 'scene.dynamic',
     });
     expect(
       loadConfig(
@@ -500,6 +539,14 @@ describe('runtime configuration cross references', () => {
       },
       { ...lamp15, boot: { calib: { unknown_gain: 1 } } },
       { ...lamp15, music: { fps: 120 } },
+      { ...lamp15, dial: { brightnessStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 5 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 1.5 } },
+      { ...lamp15, dial: { turnFadeMs: -1 } },
+      { ...lamp15, dial: { turnFadeMs: 401 } },
+      { ...lamp15, dial: { pressScene: 'dynamic' } },
+      { ...lamp15, dial: { volume: true } },
       { ...lamp15, unknown: true },
     ])
       expect(() => loadConfig(lampConfig(invalid))).toThrow(

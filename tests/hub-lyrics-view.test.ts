@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/lyrics-view.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Animation = {
   keyframes: Array<Record<string, unknown>>;
@@ -117,7 +112,7 @@ function setup({
     encodeURIComponent,
   });
   context['globalThis'] = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/lyrics-view.js');
   const api = context['lugnLyrics'] as {
     shown(): boolean;
     showing(): boolean;
