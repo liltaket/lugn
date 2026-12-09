@@ -17,6 +17,7 @@ import {
   defaultWakeSettings,
   nextScheduledWake,
   stockholmDate,
+  WAKE_RETURN_SCENE_ID,
   WakeSettingsSchema,
   type WakeSettings,
 } from '../core/wake.js';
@@ -334,6 +335,27 @@ export class BedtimeController {
         ...musicSteps,
         light(brightness, sunrise - musicAt),
       );
+    }
+    // Hand the room back to Dynamisk a while after the wake time.
+    if (wake.after.enabled && this.engine.scenes.has(WAKE_RETURN_SCENE_ID)) {
+      const elapsed = steps.reduce(
+        (sum, step) =>
+          sum +
+          (step.type === 'light' || step.type === 'delay'
+            ? step.durationMs
+            : 0),
+        0,
+      );
+      let remaining =
+        this.lead(wake, plan?.mode ?? 'auto') +
+        wake.after.minutes * 60_000 -
+        elapsed;
+      while (remaining > 0) {
+        const durationMs = Math.min(remaining, 60 * 60_000);
+        steps.push({ type: 'delay', durationMs });
+        remaining -= durationMs;
+      }
+      steps.push({ type: 'scene', sceneId: WAKE_RETURN_SCENE_ID });
     }
     return RoutineDefinitionSchema.parse({
       id: BEDTIME_MORNING_ID,

@@ -876,6 +876,8 @@ export class LugnEngine {
     {
       routineId: string;
       targets: ReadonlySet<string>;
+      /** The scene the morning hands the room back to at its end. */
+      returnScene: string | undefined;
       isCurrent: ExecutionGuard;
     }
   >();
@@ -1722,6 +1724,16 @@ export class LugnEngine {
     return this.musicAutomation.automaticPlaybackAllowed(target);
   }
 
+  /** Whether a running wake that started at `since` may start its music. */
+  wakeMusicAllowed(target: string, since: number): boolean {
+    return this.musicAutomation.wakePlaybackAllowed(target, since);
+  }
+
+  /** Lets the wake's play replace a Pause made before the wake started. */
+  releaseWakeMusicPause(target: string, since: number): void {
+    this.musicAutomation.releasePauseBefore(target, since);
+  }
+
   private assertExecution(isCurrent?: ExecutionGuard): void {
     if (this.disposed || (isCurrent && !isCurrent()))
       throw new Error('Capability execution cancelled');
@@ -2319,18 +2331,33 @@ export class LugnEngine {
         ...(this.windowLighting ? [this.windowLighting.target] : []),
       ]))
         this.noteIntervention({ domain: 'lighting', target });
-    if (
-      !isHumanActor(actor) &&
-      Object.entries(scene.lighting).some(
+    const heldTargets = Object.entries(scene.lighting)
+      .filter(
         ([target, values]) =>
           Object.keys(values).length > 0 &&
           values.power !== false &&
           this.holds.blocks('lighting.activation', target),
       )
-    )
-      throw new Error(
-        'Automatic lighting is held by explicit human off intent',
-      );
+      .map(([target]) => target);
+    if (!isHumanActor(actor) && heldTargets.length > 0) {
+      // A confirmed morning hands the room back to its chosen scene; the night's Släck ends there.
+      const grant = requestId
+        ? this.bedtimeMorningLighting.get(requestId)
+        : undefined;
+      if (
+        !grant ||
+        grant.returnScene !== sceneId ||
+        actor.type !== 'routine' ||
+        actor.id !== grant.routineId ||
+        !isCurrent?.() ||
+        !grant.isCurrent()
+      )
+        throw new Error(
+          'Automatic lighting is held by explicit human off intent',
+        );
+      for (const target of heldTargets)
+        this.holds.clear('lighting.activation', target);
+    }
     for (const target of Object.keys(scene.lighting))
       this.invalidateLightingTarget(target);
     const restoredTargets =
@@ -2475,9 +2502,15 @@ export class LugnEngine {
     requestId: string,
     routineId: string,
     targets: ReadonlySet<string>,
+    returnScene: string | undefined,
     isCurrent: ExecutionGuard,
   ): () => void {
-    const grant = { routineId, targets: new Set(targets), isCurrent };
+    const grant = {
+      routineId,
+      targets: new Set(targets),
+      returnScene,
+      isCurrent,
+    };
     this.bedtimeMorningLighting.set(requestId, grant);
     return () => {
       if (this.bedtimeMorningLighting.get(requestId) === grant)

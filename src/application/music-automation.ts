@@ -1141,6 +1141,38 @@ export class MusicAutomation {
     );
   }
 
+  /**
+   * A wake the person set up with music: quiet hours, home/away and a
+   * confirmed empty room still apply, and so does a Pause made after `since`.
+   * An uncertain presence reading and an older Pause do not hold it back.
+   */
+  wakePlaybackAllowed(target: string, since: number): boolean {
+    const pause = this.holds
+      .snapshot()
+      .find(
+        (hold) => hold.scope === 'music.playback' && hold.target === target,
+      );
+    return (
+      !this.disposed &&
+      this.presence !== 'confirmed_empty' &&
+      this.homePresence !== 'away' &&
+      !this.isQuietHours() &&
+      (!pause || pause.createdAt < since)
+    );
+  }
+
+  /** The wake's play replaces a Pause made before the wake started. */
+  releasePauseBefore(target: string, since: number): void {
+    const pause = this.holds
+      .snapshot()
+      .find(
+        (hold) => hold.scope === 'music.playback' && hold.target === target,
+      );
+    if (this.disposed || !pause || pause.createdAt >= since) return;
+    this.clearManualPause(target);
+    this.options.onChange?.();
+  }
+
   /** A disabled passive feature may restore once, then relinquishes correction. */
   reconcilePassiveRestoration(): void {
     if (this.disposed || this.volumeSettings.passiveMultiPersonReductionEnabled)

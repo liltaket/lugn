@@ -599,6 +599,7 @@ export async function startRuntime(
         ? {}
         : { musicTarget: allMusicTargetIds[0] }),
     },
+    log: (message) => console.info(`[lugn] ${message}`),
   });
   const intelligenceStore = new IntelligenceSettingsStore(
     `${lightingIntentPath}.intelligence.json`,
