@@ -188,13 +188,6 @@ pub fn led_colour(c: Rgb, sat_boost: f32, max_bright: u8) -> [u8; 3] {
     [16, 8, 0].map(|shift| (f32::from(((rgb >> shift) & 0xFF) as u8) * cap).round() as u8)
 }
 
-/// Pulls three zone colours towards their mean. The wall behind a monitor
-/// blends the zones, so strongly different neighbours just turn white there.
-pub fn spread_zones(zones: &[Rgb], spread: f32) -> Vec<Rgb> {
-    let mean = Rgb::mean(zones);
-    zones.iter().map(|z| mean.mix(*z, spread)).collect()
-}
-
 /// The prototype's WLED loop (`--target wled`), step by step with simulated time,
 /// so the simulator can replay it exactly. Returns the packet it would send.
 pub struct LegacyLoop {
@@ -516,35 +509,6 @@ mod tests {
             )
             .1 + 1
         );
-    }
-
-    #[test]
-    fn spread_pulls_zones_towards_their_mean() {
-        let zones = [
-            Rgb {
-                r: 255.0,
-                g: 0.0,
-                b: 0.0,
-            },
-            Rgb {
-                r: 0.0,
-                g: 255.0,
-                b: 0.0,
-            },
-            Rgb {
-                r: 0.0,
-                g: 0.0,
-                b: 255.0,
-            },
-        ];
-        assert_eq!(spread_zones(&zones, 1.0), zones);
-        let flat = spread_zones(&zones, 0.0);
-        assert!(
-            flat.iter()
-                .all(|z| (z.r - 85.0).abs() < 1e-3 && (z.g - 85.0).abs() < 1e-3)
-        );
-        let half = spread_zones(&zones, 0.5);
-        assert!((half[0].r - 170.0).abs() < 1e-3 && (half[0].g - 42.5).abs() < 1e-3);
     }
 
     #[test]

@@ -6,8 +6,6 @@ use std::sync::OnceLock;
 /// Linear RGB or Oklab triple.
 pub type C3 = [f32; 3];
 
-pub const BLACK: C3 = [0.0; 3];
-
 pub fn srgb_to_linear(x: f32) -> f32 {
     if x <= 0.04045 {
         x / 12.92
