@@ -1,11 +1,16 @@
-/* Duo peeks in (duo-peek.js): bottom right, over whatever page is on the 600 px
-   canvas. Duo rises until his eyes clear the edge, his bubble opens to the
+/* Duo peeks in (duo-peek.js). On most pages: bottom right, over the 600 px
+   canvas; Duo rises until his eyes clear the edge, his bubble opens to the
    left of him, and both go back down when the nudge ends. The page under him
    keeps working: only the bubble takes touches.
 
+   On Hem (data-dock="card"), he takes a card's place instead: the cover art,
+   or the clock. The card darkens, his words fill it and he rises from its
+   bottom edge, so the dashboard's controls stay where they are.
+
    The accent and the face follow the stage (data-stage 1–5): green and
    friendly, then the lids sink, the brows turn sad (3), angry (4) and
-   furious (5). Only opacity and transform change, once per peek. */
+   furious (5); from 4 the screen's edges glow red. Only opacity and
+   transform change. */
 .duo-peek {
   --dp-accent: 120, 200, 80;
   position: absolute;
@@ -119,6 +124,140 @@
   pointer-events: none;
 }
 
+/* ── The streak and the time left ── */
+.dp-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(238, 241, 232, 0.72);
+}
+.dp-meta[hidden] {
+  display: none;
+}
+.dp-meta svg {
+  width: 17px;
+  height: 17px;
+  fill: #f2a33a;
+}
+.dp-meta b {
+  color: #f6c066;
+}
+.dp-meta[data-both='true'] b::after {
+  content: '·';
+  margin-left: 6px;
+  color: rgba(238, 241, 232, 0.4);
+}
+.duo-peek[data-stage='4'] .dp-meta span,
+.duo-peek[data-stage='5'] .dp-meta span {
+  color: rgb(var(--dp-accent));
+}
+
+/* ── On Hem: a card's place ── */
+.duo-peek[data-dock='card'] {
+  display: block;
+  right: auto;
+  bottom: auto;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.duo-peek[data-dock='card']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to top, rgba(var(--dp-accent), 0.22), transparent 60%),
+    rgb(13, 17, 16);
+  opacity: 0;
+  transition: opacity 360ms ease-out 120ms;
+}
+.duo-peek[data-dock='card'].dp-in::before {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+.duo-peek[data-dock='card'] .dp-bubble {
+  position: absolute;
+  inset: 0;
+  max-width: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(18px + var(--dp-clear, 0px)) 20px 18px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform: translateY(10px);
+  transform-origin: 50% 100%;
+}
+.duo-peek[data-dock='card'] .dp-bubble::after {
+  display: none;
+}
+.duo-peek[data-dock='card'].dp-in .dp-bubble {
+  transform: none;
+}
+.duo-peek[data-dock='card'] .dp-title {
+  font-size: 23px;
+}
+.duo-peek[data-dock='card'] .dp-line {
+  margin-top: 8px;
+  font-size: 19px;
+}
+.duo-peek[data-dock='card'] .dp-actions {
+  margin-top: auto;
+  gap: 8px;
+}
+.duo-peek[data-dock='card'] .dp-act {
+  height: 44px;
+  padding: 0 16px;
+  font-size: 16px;
+}
+.duo-peek[data-dock='card'] .dp-owl {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  width: 108px;
+  height: 108px;
+}
+.duo-peek[data-dock='card'].dp-in .dp-owl {
+  transform: translateY(26%);
+}
+
+/* ── The red edges (stages 4 and 5) ── */
+.dp-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 70% 68% at 50% 50%,
+    transparent 58%,
+    rgba(150, 14, 6, 0.34) 84%,
+    rgba(120, 8, 4, 0.62) 100%
+  );
+  opacity: 0;
+  transition: opacity 700ms ease-out;
+}
+.dp-vignette.dp-in[data-stage='4'] {
+  opacity: 0.55;
+}
+.dp-vignette.dp-in[data-stage='5'] {
+  opacity: 1;
+  animation: dp-throb 2600ms ease-in-out 900ms 3;
+}
+@keyframes dp-throb {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 /* ── Duo ── */
 .dp-owl {
   width: 172px;
@@ -136,9 +275,12 @@
   height: 100%;
   overflow: visible;
 }
-/* Furious Duo shakes once when he is up. */
+/* Furious Duo creeps up slowly, then shakes once. */
+.duo-peek[data-stage='5'].dp-in .dp-owl {
+  transition-duration: 1500ms;
+}
 .duo-peek[data-stage='5'].dp-in .dp-owl svg {
-  animation: dp-shake 520ms ease-in-out 680ms 1 both;
+  animation: dp-shake 520ms ease-in-out 1500ms 1 both;
 }
 @keyframes dp-shake {
   0%,
@@ -230,8 +372,11 @@
 .duo-peek[data-stage='5'] .owl-brow-right {
   transform: translateY(12px) rotate(-22deg);
 }
+.duo-peek[data-stage='4'] .owl-pupil {
+  fill: #4a1a12;
+}
 .duo-peek[data-stage='5'] .owl-pupil {
-  fill: #8a1a12;
+  fill: #c4170b;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -249,7 +394,18 @@
     transform: none;
     transition: opacity 200ms linear;
   }
-  .duo-peek[data-stage='5'].dp-in .dp-owl svg {
+  .duo-peek[data-stage='5'].dp-in .dp-owl svg,
+  .dp-vignette.dp-in[data-stage='5'] {
     animation: none;
+  }
+  .duo-peek[data-dock='card'] .dp-owl,
+  .duo-peek[data-dock='card'].dp-in .dp-owl {
+    transform: translateY(26%);
+  }
+  .duo-peek[data-dock='card'] .dp-bubble {
+    transform: none;
+  }
+  .duo-peek[data-stage='5'].dp-in .dp-owl {
+    transition-duration: 200ms;
   }
 }

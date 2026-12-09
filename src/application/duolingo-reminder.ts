@@ -6,6 +6,7 @@ import {
   pickDuoLine,
   reminderGate,
   reminderStage,
+  streakEndsAt,
   type DuolingoConfig,
   type LessonReading,
   type LessonStatus,
@@ -44,6 +45,8 @@ export type DuolingoNudge = {
   message: string;
   startedAt: number;
   until: number;
+  /** Midnight in Stockholm, when the streak is lost (Duo's countdown). */
+  streakEndsAt: number;
   /** Started by hand to try the effects; it ignores the gate. */
   test: boolean;
 };
@@ -409,11 +412,14 @@ export class DuolingoReminder {
 
   private startNudge(now: number, test: boolean, stage: ReminderStage): void {
     const { config, clock } = this.options;
+    const minutes = stockholmClock(now).minutes;
+    const endsAt = streakEndsAt(now, minutes);
     const { line, ...copy } = pickDuoLine(
       stage,
       this.status().streak,
       this.options.random ?? Math.random,
       this.usedLines,
+      (endsAt - now) / 60_000,
     );
     this.usedLines.add(line);
     const id = ++this.nudgeIds;
@@ -424,6 +430,7 @@ export class DuolingoReminder {
       ...copy,
       startedAt: now,
       until: now + length,
+      streakEndsAt: endsAt,
       test,
     };
     if (!test) {

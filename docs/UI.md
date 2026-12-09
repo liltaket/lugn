@@ -11,7 +11,7 @@ The sections to open instead of the whole file:
 - [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Väckning, Info
 - [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
 - [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
-- [Duo peeking in](#duo-peeking-in) — the Duolingo reminder over any page
+- [Duo peeking in](#duo-peeking-in) — the Duolingo reminder on Hem's cards and over other pages
 - [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
 - [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
 - [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
@@ -584,11 +584,14 @@ nothing blurs; with reduced motion the pill neither breathes nor animates.
 ### Duo peeking in
 
 The optional [Duolingo reminder](DUOLINGO.md) has no page of its own. While the
-payload carries `duolingo.nudge`, Duo rises over the bottom right corner of
-whatever page is showing (`duo-peek.js`, `duo-peek.css`), says one line in a
-bubble with **Klart!** and **Inte ikväll**, and goes back down when the nudge
-ends, after about twenty seconds. The page under him keeps working; only the
-bubble takes touches, and the Hub's dimming covers him like the rest.
+payload carries `duolingo.nudge`, Duo looks in for about twenty seconds
+(`duo-peek.js`, `duo-peek.css`) with one line, the streak, a countdown to
+midnight late in the evening, and **Klart!** and **Inte ikväll**. On Hem he
+takes the place of a card that only shows something (the cover art down to the
+title, else the print's card, else the clock and air values), so no dashboard
+control is covered; on other pages he rises over the bottom right corner with a
+bubble and the page keeps working. From the angry stage the screen's edges glow
+red while he is there. The Hub's dimming covers him like the rest.
 
 ### Hub rules on the page
 

@@ -177,7 +177,7 @@ export function webFixtureSnapshot() {
       nextAt: now + 30 * 60_000,
       snoozedUntil: null,
       dismissedToday: false,
-      window: { from: '18:00', until: '24:00' },
+      window: { from: '20:00', until: '24:00' },
       light: {
         target: 'lighting.cleverio_bar',
         state: 'skipped',

@@ -51,7 +51,7 @@ export const DuolingoConfigSchema = z
      */
     window: z
       .object({
-        from: TimeOfDaySchema.default('18:00'),
+        from: TimeOfDaySchema.default('20:00'),
         until: UntilSchema.default('24:00'),
       })
       .strict()
@@ -59,11 +59,11 @@ export const DuolingoConfigSchema = z
         (value) => minutesOf(value.from) < minutesOf(value.until),
         'window.from must be before window.until on the same day',
       )
-      .default({ from: '18:00', until: '24:00' }),
+      .default({ from: '20:00', until: '24:00' }),
     /**
      * When Duo's mood turns: stage 1 (friendly) starts with the window, then
      * wondering (2), disappointed (3), angry (4) and furious (5). Without it
-     * the window is split as 18:00–24:00 is by default: 20:00, 21:30, 22:45
+     * the window is split as 20:00–24:00 is by default: 21:30, 22:30, 23:00
      * and 23:30.
      */
     stages: z
@@ -76,11 +76,12 @@ export const DuolingoConfigSchema = z
       .strict()
       .optional(),
     /**
-     * How often Duo looks in, in the first three stages. Angry Duo comes
-     * twice as often and furious Duo four times as often (never more than
-     * every five minutes), and each new stage is shown when it starts.
+     * How often Duo looks in, in the first two stages. Disappointed Duo comes
+     * twice as often, angry Duo four times and furious Duo eight times as
+     * often (never more than every five minutes), and each new stage is shown
+     * when it starts.
      */
-    everyMinutes: z.number().int().min(10).max(240).default(40),
+    everyMinutes: z.number().int().min(10).max(240).default(60),
     /** Scenes during which Duo keeps quiet (a film, the lights off). */
     pauseDuringScenes: z
       .array(z.string().min(1).max(128))
@@ -112,7 +113,7 @@ export const DuolingoConfigSchema = z
         brightness: z.number().int().min(1).max(100).optional(),
         seconds: z.number().int().min(5).max(120).default(20),
         /** The first stage of the evening (1–5) that tints the lamp. */
-        fromStage: z.number().int().min(1).max(5).default(2),
+        fromStage: z.number().int().min(1).max(5).default(4),
       })
       .strict()
       .optional(),
@@ -234,8 +235,8 @@ export function inReminderWindow(
   return minutes >= minutesOf(window.from) && minutes < minutesOf(window.until);
 }
 
-/** Where 20:00, 21:30, 22:45 and 23:30 fall in an 18:00–24:00 evening. */
-const DEFAULT_STAGE_SHARES = [1 / 3, 7 / 12, 19 / 24, 11 / 12];
+/** Where 21:30, 22:30, 23:00 and 23:30 fall in a 20:00–24:00 evening. */
+const DEFAULT_STAGE_SHARES = [3 / 8, 5 / 8, 3 / 4, 7 / 8];
 
 /** The minute each stage starts, stage 1 first (the window's start). */
 export function stageStarts(
@@ -277,8 +278,29 @@ export function peekIntervalMinutes(
   stage: ReminderStage,
   everyMinutes: number,
 ): number {
-  const share = stage === 5 ? 0.25 : stage === 4 ? 0.5 : 1;
+  const share = [1, 1, 0.5, 0.25, 0.125][stage - 1]!;
   return Math.max(5, Math.round(everyMinutes * share));
+}
+
+/**
+ * The end of the Duolingo day in Stockholm (the next midnight), when the
+ * streak is lost; a whole number of minutes after `now`'s minute.
+ */
+export function streakEndsAt(now: number, minutes: number): number {
+  return now - (now % 60_000) + (24 * 60 - minutes) * 60_000;
+}
+
+/** "en minut", "47 minuter", "en timme och 5 minuter", "2 timmar". */
+export function timeLeftText(minutes: number): string {
+  const whole = Math.max(1, Math.ceil(minutes));
+  const words = (count: number, one: string, many: string) =>
+    count === 1 ? one : `${count} ${many}`;
+  if (whole < 60) return words(whole, 'en minut', 'minuter');
+  const hours = words(Math.floor(whole / 60), 'en timme', 'timmar');
+  const rest = whole % 60;
+  return rest === 0
+    ? hours
+    : `${hours} och ${words(rest, 'en minut', 'minuter')}`;
 }
 
 // ── May Duo be shown now? ───────────────────────────────────────────────
@@ -342,8 +364,10 @@ export function reminderGate(input: ReminderGateInput): ReminderGateState {
 export type DuoCopy = { title: string; message: string };
 
 /**
- * Duo's lines, one list per stage. `{streak}` is the streak in days; a line
- * that needs it is left out when the streak is not known.
+ * Duo's lines, one list per stage, in the spirit of Duolingo's own streak
+ * reminders. `{streak}` is the streak in days and `{left}` the time left until
+ * midnight, when the streak is lost; a line that needs one is left out when
+ * it is not known.
  */
 export const DUO_LINES: Record<
   ReminderStage,
@@ -352,71 +376,75 @@ export const DUO_LINES: Record<
   1: {
     title: 'Hej, det är Duo',
     lines: [
-      'En liten lektion innan kvällen tar fart?',
-      'Dagens lektion väntar. Jag med. Tålmodigt.',
-      'Fem minuter, sedan lämnar jag dig ifred.',
+      'Dags för dagens lektion? Fem minuter är allt som krävs.',
+      'Dagens lektion väntar. Jag med. Tålmodigt. För nu.',
       'Din svit på {streak} dagar vill gärna bli en till.',
-      'Hej! Bara jag. Med en liten lektion.',
+      'Ett litet pass nu, så slipper vi båda det här sedan.',
       'Perfekt kväll för lite plugg, tycker jag.',
       'Jag har värmt upp. Har du?',
       'En lektion om dagen håller ugglan borta.',
+      'Bara jag. Med en liten lektion. Och mycket tid.',
     ],
   },
   2: {
     title: 'Duo undrar lite',
     lines: [
+      'Bara en påminnelse. Den första av flera.',
       'Jag ser att du hinner titta på den här skärmen.',
       'Fem minuter. Kortare än att välja en film.',
       'Din svit på {streak} dagar börjar se orolig ut.',
-      'Jag säger inget. Jag bara står här.',
       'Har du glömt mig? Jag har inte glömt dig.',
       'Du har tid för allt annat, märker jag.',
-      'Det här är min andra titt. Jag räknar.',
       'Jag hade hoppats slippa komma tillbaka.',
+      'Dagen har {left} kvar. Lektionen tar fem minuter. Räkna själv.',
     ],
   },
   3: {
     title: 'Duo är besviken',
     lines: [
-      'Jag är inte arg. Bara lite besviken.',
-      'Jag har skrivit ner mina känslor. Listan är lång.',
+      'Du har gjort Duo ledsen. Det är jag. Jag är ledsen.',
+      'De här påminnelserna verkar inte fungera. Jag slutar inte för det.',
+      'Jag är inte arg. Bara besviken. Än så länge.',
       '{streak} dagar i rad. Än så länge.',
-      'Jag har övat på min ledsna min. Vill du se?',
       'Jag trodde att vi hade något, du och jag.',
       'Andra ugglor har elever som gör sina lektioner.',
       'Jag sitter och tittar på din svit. Den darrar.',
+      'Bara {left} kvar av dagen. Jag säger det bara.',
       'Jag gråter inte. Det regnar. Inomhus.',
     ],
   },
   4: {
-    title: 'Duo är arg',
+    title: 'Din svit är i fara',
     lines: [
+      'Din svit på {streak} dagar tar slut om {left}.',
+      'Din svit är i fara. Det är du också, ärligt talat.',
       'Jag vet att du är hemma. Lampan skvallrar.',
       'Det vore synd om något hände din svit på {streak} dagar.',
       'Jag blinkar inte längre. Har du märkt det?',
       'Fint rum du har. Synd om det blev rött.',
-      'Jag räknar till tio. Långsamt. På ett annat språk.',
-      'Gör lektionen. Jag ber inte igen. Jo, om en stund.',
+      'Jag räknar ner. Långsamt. På ett annat språk.',
       'Jag har kartlagt dina vanor. Det här är en av dem.',
       'Lugn lyssnar på mig nu. Tänk på det.',
-      'Jag var inte arg förut. Nu är jag det.',
-      'Varje gång du ignorerar mig tappar jag en fjäder.',
+      'Ingen svitfrysning i världen skyddar dig mot mig.',
+      'Varje gång du ignorerar mig tappar jag en fjäder. Och tålamodet.',
     ],
   },
   5: {
-    title: 'Duo ser dig',
+    title: 'Sista chansen',
     lines: [
+      'Om {left} är din svit på {streak} dagar borta. Och då kommer jag.',
+      '{left} kvar. Sedan är det bara du och jag.',
       'Jag står bakom dig. Vänd dig inte om. Gör lektionen.',
       'Klockan tickar. Jag med.',
       'Vid midnatt tar jag din svit. Och kanske din kudde.',
       'Jag vet var du bor. Jag bor här också.',
       'Fem minuters lektion, eller en evighet med mig. Välj.',
       'Mitt tålamod är slut. Det finns ingen knapp för mer.',
-      'Din svit på {streak} dagar har ett sista önskemål.',
       'Lamporna lyder mig nu.',
       'Jag sover inte. Det gör inte du heller, förrän lektionen är gjord.',
       'Jag har sett dig scrolla. Jag glömmer inte.',
       'Somnar du nu ses vi i drömmen.',
+      'Jag skickar inga fler påminnelser. Jag är påminnelsen.',
       'Det här är ingen påminnelse. Det är en varning.',
     ],
   },
@@ -432,17 +460,26 @@ export function pickDuoLine(
   streak: number | null,
   random: () => number,
   used: ReadonlySet<string> = new Set(),
+  minutesLeft: number | null = null,
 ): DuoCopy & { line: string } {
   const { title, lines } = DUO_LINES[stage];
   const known = streak !== null && streak > 0;
-  const usable = lines.filter((line) => known || !line.includes('{streak}'));
+  const usable = lines.filter(
+    (line) =>
+      (known || !line.includes('{streak}')) &&
+      (minutesLeft !== null || !line.includes('{left}')),
+  );
   const fresh = usable.filter((line) => !used.has(line));
   const pool = fresh.length > 0 ? fresh : usable;
   const index = Math.min(pool.length - 1, Math.floor(random() * pool.length));
   const line = pool[Math.max(0, index)]!;
+  const left = minutesLeft === null ? '' : timeLeftText(minutesLeft);
+  const message = line
+    .replace('{streak}', known ? String(streak) : '')
+    .replace('{left}', left);
   return {
     title,
-    message: line.replace('{streak}', known ? String(streak) : ''),
+    message: message.charAt(0).toUpperCase() + message.slice(1),
     line,
   };
 }

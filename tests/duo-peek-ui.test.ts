@@ -7,8 +7,24 @@ const script = readFileSync(
   'utf8',
 );
 
+type Rect = { left: number; top: number; width: number; height: number };
+
 class Node {
   dataset: Record<string, string> = {};
+  rect: Rect | null = null;
+  parentElement: Node | null = null;
+  siblings: Node[] = [];
+  style: Record<string, string> & {
+    setProperty?: (name: string, value: string) => void;
+    removeProperty?: (name: string) => void;
+  } = Object.assign(Object.create(null) as Record<string, string>, {
+    setProperty: (name: string, value: string) => {
+      this.style[name] = value;
+    },
+    removeProperty: (name: string) => {
+      delete this.style[name];
+    },
+  });
   hidden = false;
   type = '';
   className = '';
@@ -30,6 +46,20 @@ class Node {
   }
   append(...nodes: Node[]) {
     this.children.push(...nodes);
+  }
+  after(node: Node) {
+    this.siblings.push(node);
+  }
+  before(node: Node) {
+    this.siblings.push(node);
+  }
+  getBoundingClientRect() {
+    const rect = this.rect ?? { left: 0, top: 0, width: 0, height: 0 };
+    return {
+      ...rect,
+      right: rect.left + rect.width,
+      bottom: rect.top + rect.height,
+    };
   }
   replaceChildren(...nodes: Node[]) {
     this.children = nodes;
@@ -60,6 +90,16 @@ function setup() {
   };
   const root = new Node();
   root.hidden = true;
+  const pager = new Node();
+  pager.rect = { left: 0, top: 0, width: 1024, height: 600 };
+  root.parentElement = pager;
+  /** Hem's elements, by selector. */
+  const hem = new Map<string, Node>();
+  const place = (selector: string, rect: Rect) => {
+    const node = new Node();
+    node.rect = rect;
+    hem.set(`#app-root ${selector}`, node);
+  };
   const context = createContext({
     BASE_PATH: '/hub/bed/',
     window: {
@@ -75,6 +115,7 @@ function setup() {
     },
     document: {
       getElementById: (id: string) => (id === 'duo-peek' ? root : null),
+      querySelector: (selector: string) => hem.get(selector) ?? null,
       createElement: () => new Node(),
       createElementNS: () => new Node(),
     },
@@ -93,6 +134,17 @@ function setup() {
   };
   return {
     root,
+    place,
+    meta: () => {
+      const node = root.querySelector('.dp-title').siblings[0]!;
+      return {
+        hidden: node.hidden,
+        text: node.children
+          .map((child) => child.textContent)
+          .filter(Boolean)
+          .join(' · '),
+      };
+    },
     posts,
     toasts,
     answer,
@@ -198,5 +250,98 @@ describe('duo-peek.js', () => {
     expect(t.posts).toEqual([
       ['/hub/bed/display-api/duolingo', { action: 'stop' }],
     ]);
+  });
+
+  it('takes the place of the cover on Hem, down to the title', () => {
+    const t = setup();
+    t.place('#music-artwork-image', {
+      left: 632,
+      top: 20,
+      width: 372,
+      height: 372,
+    });
+    t.place('#music-now-playing', {
+      left: 652,
+      top: 379,
+      width: 332,
+      height: 53,
+    });
+    t.place('#scene-grid', { left: 20, top: 222, width: 592, height: 282 });
+    t.payload(nudge(1));
+    expect(t.root.dataset['dock']).toBe('card');
+    expect(t.root.style).toMatchObject({
+      left: '632px',
+      top: '20px',
+      width: '372px',
+      height: '351px',
+      // Clear of the Bed Hub's overlay in the top right corner.
+      '--dp-clear': '44px',
+    });
+  });
+
+  it('takes the place of the clock without a large cover, the corner elsewhere', () => {
+    const t = setup();
+    t.place('#music-artwork-image', {
+      left: 646,
+      top: 316,
+      width: 72,
+      height: 72,
+    });
+    t.place('#scene-grid', { left: 20, top: 222, width: 592, height: 282 });
+    t.payload(nudge(1));
+    expect(t.root.style).toMatchObject({
+      left: '20px',
+      top: '14px',
+      width: '592px',
+      height: '198px',
+      '--dp-clear': '0px',
+    });
+    // Another page: Hem is off screen, so the corner.
+    const other = setup();
+    other.place('#scene-grid', {
+      left: 1044,
+      top: 222,
+      width: 592,
+      height: 282,
+    });
+    other.payload(nudge(1));
+    expect(other.root.dataset['dock']).toBeUndefined();
+    expect(other.root.style['top']).toBeFalsy();
+  });
+
+  it('shows the streak, and from stage 3 the time left until midnight', () => {
+    const t = setup();
+    t.payload({
+      duolingo: {
+        streak: 312,
+        nudge: nudge(1, {
+          stage: 5,
+          streakEndsAt: 1_000_000 + 23 * 60_000 + 31_000,
+        }).duolingo.nudge,
+      },
+    });
+    expect(t.meta()).toEqual({
+      hidden: false,
+      text: '312 dagar · 23 min 31 s kvar',
+    });
+    t.advance(1020);
+    expect(t.meta().text).toBe('312 dagar · 23 min 30 s kvar');
+    const calm = setup();
+    calm.payload({
+      duolingo: {
+        streak: 1,
+        nudge: nudge(1, { stage: 1, streakEndsAt: 1_000_000 + 4 * 3_600_000 })
+          .duolingo.nudge,
+      },
+    });
+    expect(calm.meta()).toEqual({ hidden: false, text: '1 dag' });
+    const angry = setup();
+    angry.payload({
+      duolingo: {
+        nudge: nudge(1, { stage: 4, streakEndsAt: 1_000_000 + 65 * 60_000 })
+          .duolingo.nudge,
+      },
+    });
+    expect(angry.meta()).toEqual({ hidden: false, text: '1 h 5 min kvar' });
   });
 });

@@ -25,6 +25,8 @@ import {
   reminderGate,
   reminderStage,
   stageStarts,
+  streakEndsAt,
+  timeLeftText,
   type LessonReading,
   type ReminderGateInput,
 } from '../src/core/duolingo.js';
@@ -40,8 +42,19 @@ const flush = async () => {
   for (let i = 0; i < 80; i++) await Promise.resolve();
 };
 
-const window = { from: '18:00', until: '24:00' };
+const window = { from: '20:00', until: '24:00' };
 const evening = { window };
+/** The evening the room tests below were written for. */
+const longEvening = {
+  window: { from: '18:00', until: '24:00' },
+  stages: {
+    wondering: '20:00',
+    disappointed: '21:30',
+    angry: '22:45',
+    furious: '23:30',
+  },
+  everyMinutes: 40,
+};
 
 describe('reading the lesson status', () => {
   const profile = (currentStreak: unknown, extra: object = {}) => ({
@@ -185,17 +198,17 @@ describe('reading the lesson status', () => {
 describe('the evening and the gate', () => {
   it('turns from friendly to furious, half an hour before midnight', () => {
     expect(stageStarts(evening)).toEqual(
-      ['18:00', '20:00', '21:30', '22:45', '23:30'].map(minutes),
+      ['20:00', '21:30', '22:30', '23:00', '23:30'].map(minutes),
     );
-    expect(reminderStage(minutes('18:00'), evening)).toBe(1);
-    expect(reminderStage(minutes('19:59'), evening)).toBe(1);
-    expect(reminderStage(minutes('20:00'), evening)).toBe(2);
-    expect(reminderStage(minutes('21:30'), evening)).toBe(3);
-    expect(reminderStage(minutes('22:45'), evening)).toBe(4);
+    expect(reminderStage(minutes('20:00'), evening)).toBe(1);
+    expect(reminderStage(minutes('21:29'), evening)).toBe(1);
+    expect(reminderStage(minutes('21:30'), evening)).toBe(2);
+    expect(reminderStage(minutes('22:30'), evening)).toBe(3);
+    expect(reminderStage(minutes('23:00'), evening)).toBe(4);
     expect(reminderStage(minutes('23:29'), evening)).toBe(4);
     expect(reminderStage(minutes('23:30'), evening)).toBe(5);
     expect(reminderStage(minutes('23:59'), evening)).toBe(5);
-    expect(inReminderWindow(minutes('17:59'), window)).toBe(false);
+    expect(inReminderWindow(minutes('19:59'), window)).toBe(false);
     // The window runs to midnight itself.
     expect(inReminderWindow(minutes('23:59'), window)).toBe(true);
     // Stage times of one's own; a shorter window is split the same way.
@@ -210,17 +223,29 @@ describe('the evening and the gate', () => {
     };
     expect(reminderStage(minutes('22:39'), own)).toBe(4);
     expect(reminderStage(minutes('22:40'), own)).toBe(5);
-    expect(stageStarts({ window: { from: '18:00', until: '21:00' } })).toEqual(
-      ['18:00', '19:00', '19:45', '20:23', '20:45'].map(minutes),
+    expect(stageStarts({ window: { from: '18:00', until: '22:00' } })).toEqual(
+      ['18:00', '19:30', '20:30', '21:00', '21:30'].map(minutes),
     );
   });
 
-  it('comes more often once Duo is angry', () => {
-    expect(peekIntervalMinutes(1, 40)).toBe(40);
-    expect(peekIntervalMinutes(3, 40)).toBe(40);
-    expect(peekIntervalMinutes(4, 40)).toBe(20);
-    expect(peekIntervalMinutes(5, 40)).toBe(10);
+  it('comes more often as the evening runs out', () => {
+    expect(peekIntervalMinutes(1, 60)).toBe(60);
+    expect(peekIntervalMinutes(2, 60)).toBe(60);
+    expect(peekIntervalMinutes(3, 60)).toBe(30);
+    expect(peekIntervalMinutes(4, 60)).toBe(15);
+    expect(peekIntervalMinutes(5, 60)).toBe(8);
     expect(peekIntervalMinutes(5, 12)).toBe(5);
+  });
+
+  it('counts down to midnight, when the streak is lost', () => {
+    const now = at('23:12') + 20_000;
+    expect(streakEndsAt(now, minutes('23:12'))).toBe(at('23:12') + 48 * 60_000);
+    expect(timeLeftText(1)).toBe('en minut');
+    expect(timeLeftText(0.2)).toBe('en minut');
+    expect(timeLeftText(47.5)).toBe('48 minuter');
+    expect(timeLeftText(60)).toBe('en timme');
+    expect(timeLeftText(65)).toBe('en timme och 5 minuter');
+    expect(timeLeftText(121)).toBe('2 timmar och en minut');
   });
 
   const ready: ReminderGateInput = {
@@ -261,24 +286,37 @@ describe('the evening and the gate', () => {
 
   it('draws lines at random, without repeats, and leaves out an unknown streak', () => {
     expect(pickDuoLine(1, 10, () => 0).title).toBe(DUO_LINES[1].title);
-    expect(pickDuoLine(4, 10, () => 0).title).toBe('Duo är arg');
-    expect(pickDuoLine(5, 10, () => 0.999).title).toBe('Duo ser dig');
+    expect(pickDuoLine(4, 10, () => 0).title).toBe('Din svit är i fara');
+    expect(pickDuoLine(5, 10, () => 0.999).title).toBe('Sista chansen');
     for (let draw = 0; draw < 20; draw++) {
       const random = () => draw / 20;
       expect(pickDuoLine(5, null, random).message).not.toContain('{streak}');
       expect(pickDuoLine(5, 0, random).message).not.toMatch(/\d+ dagar/);
+      // Without the time left, no line needs it.
+      expect(pickDuoLine(5, 10, random).message).not.toContain('{left}');
+      expect(pickDuoLine(5, 10, random, new Set(), 27).message).not.toMatch(
+        /[{}]/,
+      );
     }
+    // The time left, as a word, and a line that starts with it.
+    expect(pickDuoLine(4, 312, () => 0, new Set(), 58).message).toBe(
+      'Din svit på 312 dagar tar slut om 58 minuter.',
+    );
     expect(
-      pickDuoLine(3, 41, () => 0, new Set(DUO_LINES[3].lines.slice(0, 2)))
+      pickDuoLine(5, 312, () => 0, new Set([DUO_LINES[5].lines[0]!]), 1)
+        .message,
+    ).toBe('En minut kvar. Sedan är det bara du och jag.');
+    expect(
+      pickDuoLine(3, 41, () => 0, new Set(DUO_LINES[3].lines.slice(0, 3)))
         .message,
     ).toBe('41 dagar i rad. Än så länge.');
     // One evening says each line once before any comes back.
     const used = new Set<string>();
     const { lines } = DUO_LINES[5];
     for (let draw = 0; draw < lines.length; draw++)
-      used.add(pickDuoLine(5, 7, Math.random, used).line);
+      used.add(pickDuoLine(5, 7, Math.random, used, 20).line);
     expect(used.size).toBe(lines.length);
-    expect(lines).toContain(pickDuoLine(5, 7, Math.random, used).line);
+    expect(lines).toContain(pickDuoLine(5, 7, Math.random, used, 20).line);
     // Every stage has plenty to say.
     for (const stage of [1, 2, 3, 4, 5] as const)
       expect(DUO_LINES[stage].lines.length).toBeGreaterThanOrEqual(8);
@@ -293,8 +331,8 @@ describe('configuration', () => {
     expect(config).toMatchObject({
       enabled: true,
       pollMinutes: 5,
-      window: { from: '18:00', until: '24:00' },
-      everyMinutes: 40,
+      window: { from: '20:00', until: '24:00' },
+      everyMinutes: 60,
       pauseDuringScenes: ['scene.all_off', 'scene.movie_light'],
       hub: { enabled: true, peekSeconds: 20 },
     });
@@ -456,7 +494,8 @@ async function room(
     clock,
     config: DuolingoConfigSchema.parse({
       source: { type: 'duolingo', username: 'someone' },
-      lighting: { target: 'lighting.strip' },
+      ...longEvening,
+      lighting: { target: 'lighting.strip', fromStage: 2 },
       ...over.config,
     }),
     engine,
@@ -528,7 +567,7 @@ describe('the reminder in the room', () => {
     const { on, strip, advance } = await room({
       config: {
         hub: { peekSeconds: 8 },
-        lighting: { target: 'lighting.strip', seconds: 20 },
+        lighting: { target: 'lighting.strip', seconds: 20, fromStage: 2 },
       },
     });
     await advance(10_000);
@@ -553,9 +592,23 @@ describe('the reminder in the room', () => {
     await advance(60_000);
     expect(on()).toBe(true);
 
-    // Furious Duo, every ten minutes until midnight.
-    const late = await room({ at: at('23:30') });
-    expect(late.reminder.snapshot().nudge?.stage).toBe(5);
+    // The default evening: furious Duo from 23:30, every eight minutes,
+    // counting down to midnight.
+    const late = await room({
+      at: at('23:30'),
+      config: {
+        window: { from: '20:00', until: '24:00' },
+        stages: undefined,
+        everyMinutes: 60,
+      },
+    });
+    expect(late.reminder.snapshot().nudge).toMatchObject({
+      stage: 5,
+      title: 'Sista chansen',
+      message:
+        'Om 30 minuter är din svit på 41 dagar borta. Och då kommer jag.',
+      streakEndsAt: at('23:30') + 30 * 60_000,
+    });
     const starts: number[] = [late.reminder.snapshot().nudge!.startedAt];
     for (let step = 0; step < 29; step++) {
       await late.advance(60_000);
@@ -564,7 +617,7 @@ describe('the reminder in the room', () => {
         starts.push(nudge.startedAt);
     }
     expect(starts.map((start) => (start - starts[0]!) / 60_000)).toEqual([
-      0, 10, 20,
+      0, 8, 16, 24,
     ]);
   });
 
@@ -775,7 +828,7 @@ describe('the reminder in the room', () => {
     expect(snapshot.nudge).toMatchObject({
       test: true,
       stage: 5,
-      title: 'Duo ser dig',
+      title: 'Sista chansen',
     });
     expect(strip()?.rgb).toEqual([255, 40, 24]);
     await advance(20_000);

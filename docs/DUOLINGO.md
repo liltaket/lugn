@@ -1,17 +1,20 @@
 # Duolingo reminder
 
 An optional add-on. When today's Duolingo lesson is not done, Duo peeks in on
-the Hub now and then in the evening: he rises over the bottom edge of whatever
-page is showing, says one line, and slips away again. He grows from friendly to
-disappointed to angry, and half an hour before midnight to furious and plainly
-threatening (in jest). From the second stage one lamp also turns red for a few
-seconds. The reminder ends, and the lamp goes back to its scene, as soon as the
-lesson is done. Without a `duolingo` section nothing runs and nothing changes.
+the Hub now and then in the evening: on Hem he takes the cover art's place for
+a moment, on other pages he rises over the bottom edge, says one line, and
+slips away again. The evening starts at 20:00 with a friendly word and comes
+rarely; from 23:00 it is "your streak is in danger" with a countdown to
+midnight, and from 23:30 Duo is furious, plainly threatening (in jest) and
+back every few minutes, with the screen's edges glowing red. From 23:00 one
+lamp also turns red for a few seconds. The reminder ends, and the lamp goes
+back to its scene, as soon as the lesson is done. Without a `duolingo` section
+nothing runs and nothing changes.
 
 The Hub comes first; the lamp is a short accent. Duo has no page or scene of
-his own and never changes the page: the page under him keeps working. He never
-shows in an empty room, during a film or outside the evening, and never touches
-a lamp somebody set by hand.
+his own, never changes the page and never covers the dashboard's controls. He
+never shows in an empty room, during a film or outside the evening, and never
+touches a lamp somebody set by hand.
 
 ## Where the status comes from
 
@@ -58,39 +61,54 @@ the panel (`gate`):
 | `scene`     | The lighting scene is not in `pauseDuringScenes` (Släck allt, Filmkväll). |
 
 When everything holds, Duo peeks in for `hub.peekSeconds` (20 by default). The
-next peek is `everyMinutes` later (40 by default), half that once Duo is angry
-and a quarter of it once he is furious (never more often than every five
-minutes). Each new stage is also shown as soon as it starts, if the last peek
+next peek is `everyMinutes` later (60 by default) in stages 1 and 2, half that
+in stage 3, a quarter in stage 4 and an eighth in stage 5 (never more often
+than every five minutes): by default every hour, then every 30, 15 and 8
+minutes. Each new stage is also shown as soon as it starts, if the last peek
 was at least five minutes ago. A missed time is not made up: Duo peeks in as
 soon as the room allows it again. A peek on screen ends at once when any gate
 stops holding, the lesson being done first of all.
 
-The evening has five stages. By default, for 18:00–24:00:
+The evening has five stages. By default, for 20:00–24:00:
 
-| Stage | From  | Title           | For example                                          |
-| ----- | ----- | --------------- | ---------------------------------------------------- |
-| 1     | 18:00 | Hej, det är Duo | En liten lektion innan kvällen tar fart?             |
-| 2     | 20:00 | Duo undrar lite | Fem minuter. Kortare än att välja en film.           |
-| 3     | 21:30 | Duo är besviken | Jag har skrivit ner mina känslor. Listan är lång.    |
-| 4     | 22:45 | Duo är arg      | Fint rum du har. Synd om det blev rött.              |
-| 5     | 23:30 | Duo ser dig     | Jag står bakom dig. Vänd dig inte om. Gör lektionen. |
+| Stage | From  | Every  | Title              | For example                                          |
+| ----- | ----- | ------ | ------------------ | ---------------------------------------------------- |
+| 1     | 20:00 | 60 min | Hej, det är Duo    | Dags för dagens lektion? Fem minuter är allt som…    |
+| 2     | 21:30 | 60 min | Duo undrar lite    | Fem minuter. Kortare än att välja en film.           |
+| 3     | 22:30 | 30 min | Duo är besviken    | De här påminnelserna verkar inte fungera. Jag…       |
+| 4     | 23:00 | 15 min | Din svit är i fara | Din svit på 312 dagar tar slut om 58 minuter.        |
+| 5     | 23:30 | 8 min  | Sista chansen      | Jag står bakom dig. Vänd dig inte om. Gör lektionen. |
 
 `stages` sets the times of stages 2–5 (`wondering`, `disappointed`, `angry`,
 `furious`); without it another window is split in the same proportions. Each
-stage has eight to twelve lines. Each peek draws one at random among those not
-yet shown that evening; a line that mentions the streak is left out while the
-streak is not known. The lines are in `src/core/duolingo.ts` (`DUO_LINES`).
+stage has eight to fourteen lines, in the spirit of Duolingo's own streak
+reminders. Each peek draws one at random among those not yet shown that
+evening; `{streak}` is the streak in days and `{left}` the time left until
+midnight, when the streak is lost, and a line that needs the streak is left
+out while it is not known. The lines are in `src/core/duolingo.ts`
+(`DUO_LINES`).
 
 ## On the Hub
 
-`src/ui/duo-peek.js` draws Duo over every page, bottom right, above the page
-and below the Hub's dimming. Duo (Lugn's own drawing) rises until his eyes clear
-the edge and his bubble opens beside him with the stage's title and line. When
-the peek ends he goes back down. His face follows the stage: the lids sink, the
-brows turn sad (3), angry (4) and furious (5), the pupils go red at 5, and
-furious Duo shakes once when he is up. The bubble's accent goes from green
-through orange to red. Only opacity and transform move, once per peek; with
-reduced motion he fades in and out instead.
+`src/ui/duo-peek.js` draws Duo above the page and below the Hub's dimming.
+Where depends on the page:
+
+- **Hem**: he takes the place of a card that only shows something, so the
+  dashboard's controls stay free: the cover art down to the title, or the 3D
+  print's card when the cover is small, or else the clock and air values above
+  the scenes. The card darkens, his words fill it, and Duo (Lugn's own drawing)
+  rises from its bottom edge. Text stays out of the Bed Hub's system overlay.
+- **Every other page**: he rises over the bottom right corner until his eyes
+  clear the edge, and his bubble opens beside him.
+
+Under the title are the streak and, from stage 3, the time left until midnight
+(`47 min kvar`; by the second at stage 5). When the peek ends he goes back
+down. His face follows the stage: the lids sink, the brows turn sad (3), angry
+(4) and furious (5), and the pupils darken at 4 and go red at 5. Furious Duo
+creeps up slowly and shakes once. From stage 4 the screen's edges glow red
+while he is there, throbbing three times at stage 5. The accent goes from green
+through orange to red. Only opacity and transform move, and the countdown's
+text; with reduced motion he fades in and out and nothing throbs.
 
 The bubble has two answers:
 
@@ -108,7 +126,7 @@ every Hub; the lamp still runs.
 
 ## The lamp
 
-With `lighting`, a peek from stage `fromStage` (2 by default) on turns
+With `lighting`, a peek from stage `fromStage` (4, 23:00, by default) on turns
 `target` to `rgb` (a soft red by default) for `seconds`, counted from when the
 red is asked for and independent of how long Duo stays, at the lamp's own
 brightness unless `brightness` is given. This is an automatic change, like
@@ -136,7 +154,9 @@ CCT strip.
   reminder. **Avsluta** ends it early. **Kolla Duolingo nu** asks the profile,
   and **Påminn igen ikväll** undoes a snooze or "not tonight".
 - `node scripts/preview-hub.mjs` (after `npm run build`) serves a simulated Hub
-  where `/duo/` and `/duo-2/` … `/duo-5/` show Duo at that stage over Hem.
+  where `/duo/` and `/duo-2/` … `/duo-5/` show Duo at that stage over Hem,
+  `/duo-5-print/` with a print (on the print's card), `/duo-5-idle/` with
+  nothing playing (over the clock) and `/duo-5-desk/` on the desk Hub.
 
 The same actions are `POST /ui/api/duolingo/action` from the panel and
 `POST /display-api/duolingo` from a Hub: `{ "action": "check" }`,
@@ -150,22 +170,22 @@ and the panel's overview carry the state as `duolingo`.
 ```json
 "duolingo": {
   "source": { "type": "duolingo", "username": "your-username" },
-  "window": { "from": "18:00", "until": "24:00" },
+  "window": { "from": "20:00", "until": "24:00" },
   "lighting": { "target": "lighting.cleverio_bar" }
 }
 ```
 
-| Key                 | Default                              | Meaning                                                            |
-| ------------------- | ------------------------------------ | ------------------------------------------------------------------ |
-| `enabled`           | `true`                               | `false` keeps the section without running anything.                |
-| `source`            | (required)                           | See above.                                                         |
-| `pollMinutes`       | 5                                    | 2–60, Duolingo profile only.                                       |
-| `window`            | 18:00–24:00                          | `from` before `until`, the same day; `until` may be `24:00`.       |
-| `stages`            | 20:00, 21:30, 22:45, 23:30           | `wondering`, `disappointed`, `angry`, `furious`, in order.         |
-| `everyMinutes`      | 40                                   | 10–240 between peeks in stages 1–3; ½ at 4, ¼ at 5.                |
-| `pauseDuringScenes` | `scene.all_off`, `scene.movie_light` | Scenes during which Duo keeps quiet.                               |
-| `hub`               | on, all Hubs, `peekSeconds` 20       | `enabled`, `hubs` (ids), `peekSeconds` (5–60).                     |
-| `lighting`          | none                                 | `target`, `rgb`, `brightness`, `seconds` (5–120, 20), `fromStage`. |
+| Key                 | Default                              | Meaning                                                                |
+| ------------------- | ------------------------------------ | ---------------------------------------------------------------------- |
+| `enabled`           | `true`                               | `false` keeps the section without running anything.                    |
+| `source`            | (required)                           | See above.                                                             |
+| `pollMinutes`       | 5                                    | 2–60, Duolingo profile only.                                           |
+| `window`            | 20:00–24:00                          | `from` before `until`, the same day; `until` may be `24:00`.           |
+| `stages`            | 21:30, 22:30, 23:00, 23:30           | `wondering`, `disappointed`, `angry`, `furious`, in order.             |
+| `everyMinutes`      | 60                                   | 10–240 between peeks in stages 1–2; ½ at 3, ¼ at 4, ⅛ at 5.            |
+| `pauseDuringScenes` | `scene.all_off`, `scene.movie_light` | Scenes during which Duo keeps quiet.                                   |
+| `hub`               | on, all Hubs, `peekSeconds` 20       | `enabled`, `hubs` (ids), `peekSeconds` (5–60).                         |
+| `lighting`          | none                                 | `target`, `rgb`, `brightness`, `seconds` (5–120, 20), `fromStage` (4). |
 
 Restart Lugn after changing the configuration. `npm run config:check` validates
 the section, the stage times, the light and the Hub ids.

@@ -230,10 +230,16 @@ function snapshot(scenario) {
       };
     }
     // `duo`, `duo-2` … `duo-5`: Duo peeking in at that stage of the evening,
-    // with a random line of that stage, for ten minutes.
+    // with a random line of that stage, for ten minutes; `duo-5-print` and
+    // `duo-5-idle` show him on Hem without the large cover.
     if (scenario.startsWith('duo')) {
-      const stage = Number(scenario.slice(4)) || 1;
-      const copy = pickDuoLine(stage, 312, Math.random);
+      const stage = Number(scenario.slice(4, 5)) || 1;
+      // The minutes left until midnight at the start of each stage.
+      const left = [240, 150, 90, 60, 27][stage - 1];
+      const copy = pickDuoLine(stage, 312, Math.random, new Set(), left);
+      if (scenario.endsWith('-print')) data.printer = printing();
+      if (scenario.endsWith('-idle'))
+        data.state.music.devices['music.room'].observed.playback = 'idle';
       data.duolingo = {
         version: 1,
         enabled: true,
@@ -251,12 +257,13 @@ function snapshot(scenario) {
           message: copy.message,
           startedAt: data.generatedAt,
           until: data.generatedAt + 600_000,
+          streakEndsAt: data.generatedAt + left * 60_000 - 17_000,
           test: false,
         },
-        nextAt: data.generatedAt + 40 * 60_000,
+        nextAt: data.generatedAt + 60 * 60_000,
         snoozedUntil: null,
         dismissedToday: false,
-        window: { from: '18:00', until: '24:00' },
+        window: { from: '20:00', until: '24:00' },
         light: null,
       };
     }
@@ -456,6 +463,9 @@ const server = createServer(async (request, response) => {
         'duo-3',
         'duo-4',
         'duo-5',
+        'duo-5-print',
+        'duo-5-idle',
+        'duo-5-desk',
         'camera-print-desk',
         'seek',
         'optical',
