@@ -169,9 +169,18 @@ describe('Hub dial overlay', () => {
     expect(ui.parts['.do-value-number']!.textContent).toBe('36');
     expect(ui.parts['.do-meta']!.textContent).toBe('Bandet – Låten');
     expect(ui.parts['.do-bar-fill']!.style['transform']).toBe('scaleX(0.36)');
+    // The bar follows each card, also back to a level it showed before.
+    ui.dial({ kind: 'brightness', percent: 36, lights: 2 });
+    ui.frame();
+    ui.dial({ kind: 'volume', percent: 50, detail: null });
+    ui.frame();
+    ui.dial({ kind: 'brightness', percent: 36, lights: 2 });
+    ui.frame();
+    expect(ui.parts['.do-bar-fill']!.style['transform']).toBe('scaleX(0.36)');
     ui.dial({ kind: 'volume', percent: null, detail: 'Ingen musikspelare' });
     ui.frame();
     expect(ui.parts['.do-value-number']!.textContent).toBe('–');
+    expect(ui.parts['.do-bar-fill']!.style['transform']).toBe('scaleX(0)');
     await vi.advanceTimersByTimeAsync(1_500);
     expect(ui.root.dataset['visible']).toBe('false');
   });

@@ -113,24 +113,31 @@
     return count === 1 ? '1 lampa' : `${count} lampor`;
   }
 
+  // The bar's scale, written only when it changes (the volume and the
+  // brightness card share the bar).
+  function setFill(percent) {
+    const next =
+      percent === null
+        ? 'scaleX(0)'
+        : `scaleX(${Math.max(0.01, percent / 100)})`;
+    if (next !== lastFillTransform) {
+      lastFillTransform = next;
+      fill.style.transform = next;
+    }
+  }
+
   function showBrightness(view) {
     text(label, 'Ljusstyrka');
-    let nextTransform;
     if (view.percent === null) {
       text(value, '–');
       text(unit, '');
-      nextTransform = 'scaleX(0)';
       text(meta, 'Ingen lampa är tänd');
     } else {
       text(value, String(view.percent));
       text(unit, '%');
-      nextTransform = `scaleX(${Math.max(0.01, view.percent / 100)})`;
       text(meta, lights(view.lights));
     }
-    if (nextTransform !== lastFillTransform) {
-      lastFillTransform = nextTransform;
-      fill.style.transform = nextTransform;
-    }
+    setFill(view.percent);
     hideLater(HIDE_MS.brightness);
   }
 
@@ -139,12 +146,11 @@
     if (view.percent === null) {
       text(value, '–');
       text(unit, '');
-      fill.style.transform = 'scaleX(0)';
     } else {
       text(value, String(view.percent));
       text(unit, '%');
-      fill.style.transform = `scaleX(${Math.max(0.01, view.percent / 100)})`;
     }
+    setFill(view.percent);
     text(meta, typeof view.detail === 'string' ? view.detail : '');
     hideLater(HIDE_MS.volume);
   }

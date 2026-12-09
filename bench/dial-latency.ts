@@ -435,6 +435,10 @@ async function runScenario(opts: ScenarioOptions): Promise<void> {
   const dial = new RoomDialService({
     clock: systemClock,
     config: {
+      // A plain turn sets the brightness of every lit light (the load case).
+      layout: 'lights',
+      volumeStep: 2,
+      doublePressMs: 300,
       brightnessStep: 5,
       sceneDetentsPerStep: 2,
       pressScene: 'scene.dynamic',
