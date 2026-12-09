@@ -11,7 +11,7 @@ level, so nothing shimmers with a bass line or a pad.
 ```
 PC output ─▶ lugn-audio (Rust, agents/linux/ambilight/src/beat/)
              STFT 1024/5 ms ─▶ log bands ─▶ flux per band ─▶ events (kick, snare, hat, note)
-                                           └▶ beat ODF ─▶ tempo (ACF + comb + HMM) ─▶ beat phase (cumulative score, prediction) ─▶ bar
+                                           └▶ beat ODF ─▶ tempo + beat phase (one forward-filtered HMM, next beat ahead) ─▶ bar
              ─▶ LGAU v2 datagram, 100/s + at once on an event
 Lugn         ─▶ clock map (sender ms → Lugn ms) ─▶ delay (speaker − lamp) ─▶ BeatClock + event queue
              ─▶ light program (mode + per-lamp tuning) ─▶ frames (rear: 40 LEDs; LB100: one zone)
@@ -23,39 +23,73 @@ All times are sample-exact on the sender's clock (48 kHz frames since start,
 reported in ms).
 
 - **Front end.** Mono, Hann window 1024, hop 240 (5 ms, 200 frames/s). Magnitudes
-  into 30 log bands (3 per octave, 30 Hz-16 kHz); `L = ln(1 + |X|)`.
-- **Flux** (SuperFlux): `d[b] = max(0, L_t[b] - max(L_{t-3}[b-1..b+1]))`. The max
-  filter over neighbouring bands and the 15 ms lag suppress vibrato and slow
+  into 24 log bands: single FFT bins below 400 Hz, then 3 per octave to 16 kHz;
+  `L = ln(1 + 1000·power)`.
+- **Flux** (SuperFlux): `d[b] = max(0, L_t[b] - max(L_{t-2}[b-1..b+1]))`. The max
+  filter over neighbouring bands and the 10 ms lag suppress vibrato and slow
   swells.
-- **Events**, each from its own onset function, normalised by a running scale
-  (decaying 98th-percentile peak, about 4 s), peak-picked with a 10 ms look-ahead,
-  an adaptive threshold (mean + k·deviation over 250 ms) and a refractory time:
-  - `kick`: flux 30-150 Hz, weighted up when the 1.5-5 kHz click rises in the same
-    frame (a bass note has no click);
-  - `snare`: geometric mean of flux 150-400 Hz and noise flux 1.5-8 kHz;
+- **Events**, each from its own candidate function, normalised by a running peak
+  (decaying, about 3 s) and picked online (Böck et al. 2012: local maximum with a
+  10 ms look-ahead, above the recent mean plus a margin and a floor, then a
+  refractory time). Which instrument an onset is comes from where in the spectrum
+  the energy was added, measured linearly per FFT bin over ±10 ms (low 30-150 Hz,
+  body 150-400 Hz, noise 1.5-5 kHz, hat 7-16 kHz):
+  - `kick`: low rise dominating, little noise; a bass note (no click, no noise) is
+    not a kick;
+  - `snare`: body or low with noise, and the noise must still ring 30 ms later
+    (a hi-hat or a note's attack has died away by then);
   - `hat`: flux 7-16 kHz with flat increments;
   - `note`: flux 250-4000 Hz with peaky increments (tonalness = 1 − spectral
     flatness of the increments): synth stabs, chords, piano.
-- **Beat ODF**: weighted flux sum (low and mid emphasised), 100 frames/s.
-- **Tempo**: every 0.25 s, autocorrelation of the last 8 s of the beat ODF, a comb
-  over 1-4 multiples, tempo states 60-200 BPM in 0.5 BPM steps, a log-normal prior
-  (centre 120 BPM) and an online Viterbi with a narrow transition so the tempo does
-  not jump between octaves.
-- **Beat phase**: cumulative score `C[t] = (1-α)·odf[t] + α·max_v W(v)·C[t+v]`,
-  `W` log-Gaussian around the beat period, α 0.9. Halfway between beats the next beat
-  is predicted from the future score; the beat is emitted when it is due. The
-  prediction is sent ahead, so Lugn can place a flash on a beat that a delayed
-  speaker has not played yet.
-- **Confidence**: how much of the beat ODF's energy lands on the beat grid (last 6 s)
-  and how stable the tempo is, 0..1. Under about 0.35 the grid is not trusted.
-- **Bar**: four beats per bar; the downbeat phase that best explains note/chord
-  changes and kicks on 1 and 3 and snares on 2 and 4 (decaying evidence over about
-  8 bars, with hysteresis).
+- **Beat ODF** (100 frames/s): the energy added at 150-400 Hz (snare and kick
+  bodies, linear, normalised) plus 0.2 × the added low energy plus 0.6 × the plain
+  log flux. Measured beat-to-off-beat contrast on drum and bass, house and hip-hop
+  patterns: the 150-400 Hz term is the only feature above 1.5 on all of them; the
+  plain flux, where off-beat hats and bass notes count as much, sits at 1.1-1.8.
+- **Tempo and beat phase**: one model, the beat-level bar pointer state space of
+  Krebs, Böck & Widmer (2015), filtered forward online. A state is a beat period
+  (whole frames, 60-180 BPM) and a position in it; the position advances one frame
+  per frame and the period changes only at a beat, `exp(-100·|τ'/τ − 1|)`. Onsets
+  are expected in the first 1/16 of the period (`P = o`), elsewhere
+  `P = (1 − o)/15`, with `o` the ODF / 4. Pulses above 180 BPM come out at half
+  speed (drum and bass at 87). The time to the next beat is read from the filtered
+  distribution every frame, so the next beat is known about one beat ahead; a beat
+  is emitted when it is due, and one the model moved a frame earlier is emitted,
+  not dropped.
+- **Confidence**: how far the processed ODF on the last 8 beats stands above its
+  mean, whether it stands above the off-beats (a grid half a beat wrong is not
+  trusted), and how concentrated the tempo is, 0..1. Under 0.35 the grid is not
+  trusted.
+- **Bar**: four beats per bar; the downbeat phase that best explains chord changes
+  (median whitened chroma per beat), kicks on 1 and 3 and snares on 2 and 4
+  (decaying evidence over about 8 bars, with hysteresis).
 - **Section**: short-term loudness (0.4 s) against the song's long-term level (10 s):
   `energy` 0..1; `build` rises with hat density and high energy over 4-8 s; a
   `drop` event marks the low end returning after at least 2 s without it.
-- **Colour cues**: spectral centroid (1 s), chroma over 2 s: key pitch class,
-  major/minor and how tonal the music is.
+- **Colour cues**: spectral centroid (1 s), chroma over 2 s: key pitch class
+  (Krumhansl profiles), major/minor and how tonal the music is.
+
+### Measuring it: `beatbench`
+
+`cargo run --release --features bench --bin beatbench -- track.mp3 --ref track.json`
+runs the analyser on a file exactly as live (same frames, same packets) and scores
+it against reference beats: the share of beats within 70 ms of a reference beat
+(all, and only those sent as trusted), beat F-measure at the same, half, double and
+off-beat level, downbeat F, onset F and the median timing error. `--dump` writes
+the events and states; `--odf` writes every onset function per frame for offline
+analysis. Synthetic patterns with exact beats come from
+`SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
+
+Results (December 2026), skipping the first 10 s:
+
+| Material                                 | Beats within 70 ms | Tempo                 |
+| ---------------------------------------- | ------------------ | --------------------- |
+| 4 drum and bass tracks, 171-177 BPM      | 99, 94, 63, 95 %   | 174 (87 in breaks)    |
+| same, previous cumulative-score tracker  | 96, 81, 68, 68 %   | 87, often 116         |
+| synthetic patterns 96, 120, 128, 174 BPM | 99-100 %           | exact, downbeat F≥0.9 |
+
+The weak track loses the phase in a breakdown and the outro, where kicks and
+snares are sparse.
 
 ## LGAU v2 datagram
 

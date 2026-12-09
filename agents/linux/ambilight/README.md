@@ -118,18 +118,27 @@ by hand, set the strip's address in the web UI or pass `--under-ip`.
 ## Music measurements (lugn-audio)
 
 `lugn-audio` lets Lugn's lamps follow the beat. It records what the PC sends to an output
-(PipeWire monitor through `pw-record`, 48 kHz), measures bass (35-150 Hz), mid
-(250-2000 Hz) and high (over 3 kHz) levels and onsets every 5 ms, and sends a 24-byte
-datagram to Lugn every 10 ms, at once on an onset and twice a second while silent. It
-records only while some application plays to that output, checked once a second, and
-stops two seconds after the music. No audio is stored or sent: only those numbers.
-Lugn decides what the lamps do with them (`musicReactive`, see Lugn's
-`docs/LIGHTING.md`).
+(PipeWire monitor through `pw-record`, 48 kHz) and analyses it every 5 ms (`src/beat/`):
+kick, snare, hi-hat and note onsets, tempo, the next beat ahead of time, the position in
+the bar, section energy, build-ups and drops, and the key. It sends a 72-byte LGAU v2
+datagram to Lugn every 10 ms, at once on a new event and twice a second while silent
+(the format and the analysis are in Lugn's `docs/lugn-2/MUSIC-LIGHT.md`). `--v1` sends
+the older 24-byte band-level datagram for a Lugn from before music light v2. It records
+only while some application plays to that output, checked once a second, and stops when
+the music has stopped. No audio is stored or sent: only those numbers. Lugn decides what
+the lamps do with them (`musicReactive`, see Lugn's `docs/LIGHTING.md`).
 
 ```sh
 cargo build --release --bin lugn-audio
 ./target/release/lugn-audio --to <lugn host>:21330 --sink <output name> --verbose
 pactl list sinks short    # the output names
+```
+
+`beatbench` measures the analysis on audio files against reference beats (see
+MUSIC-LIGHT.md § Measuring it):
+
+```sh
+cargo run --release --features bench --bin beatbench -- track.mp3 --ref track.json
 ```
 
 Music that plays on a network speaker directly (not through this PC) cannot be measured.
