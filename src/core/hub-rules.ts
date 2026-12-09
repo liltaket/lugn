@@ -33,6 +33,7 @@
  */
 import { z } from 'zod';
 import { HUB_RULE_SWITCHES } from './hub-settings.js';
+import { stockholmParts } from './stockholm-time.js';
 import type { HomePresence, Presence } from './schemas.js';
 
 /** The pages of the Hub pager (`data-page` in src/ui/display.html). */
@@ -115,26 +116,10 @@ export type HubFacts = {
   airStuffy: boolean | null;
 };
 
-const clockFormat = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Europe/Stockholm',
-  weekday: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
 /** The Stockholm wall clock at `at`: minutes after midnight and the weekday. */
 export function stockholmClock(at: number): HubFacts['clock'] {
-  let hour = 0;
-  let minute = 0;
-  let weekday: Weekday = 'mon';
-  for (const part of clockFormat.formatToParts(at)) {
-    if (part.type === 'hour') hour = Number(part.value);
-    else if (part.type === 'minute') minute = Number(part.value);
-    else if (part.type === 'weekday')
-      weekday = part.value.slice(0, 3).toLowerCase() as Weekday;
-  }
-  return { minutes: hour * 60 + minute, weekday };
+  const { hour, minute, weekday } = stockholmParts(at);
+  return { minutes: hour * 60 + minute, weekday: WEEKDAYS[(weekday + 6) % 7]! };
 }
 
 // ── Conditions ──────────────────────────────────────────────────────────

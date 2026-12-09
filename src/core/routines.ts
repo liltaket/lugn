@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { SemanticLightingIdSchema, SemanticMusicIdSchema } from './schemas.js';
+import {
+  civilDay,
+  stockholmInstant,
+  stockholmParts,
+} from './stockholm-time.js';
 import { WakeSettingsSchema, type WakeSettings } from './wake.js';
 
 export class RoutineError extends Error {
@@ -209,25 +214,6 @@ export const RoutineActionSchema = z
   .strict();
 export type RoutineAction = z.infer<typeof RoutineActionSchema>;
 
-const stockholm = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Europe/Stockholm',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-function localParts(at: number): Record<string, number> {
-  const result: Record<string, number> = {};
-  // PERFORMANCE: Replaced filter/map chain with a for...of loop to avoid intermediate array allocations and reduce GC overhead on a hot path.
-  for (const p of stockholm.formatToParts(at)) {
-    if (p.type !== 'literal') {
-      result[p.type] = Number(p.value);
-    }
-  }
-  return result;
-}
 /** Gaps are skipped; folds run once, at their first instant. Strictly future. */
 export function nextRoutineOccurrence(
   definition: RoutineDefinition,
@@ -241,36 +227,11 @@ export function nextRoutineOccurrence(
       : null;
   }
   if (!definition.schedule) return null;
-  const p = localParts(after);
-  const [hour, minute] = definition.schedule.time.split(':').map(Number) as [
-    number,
-    number,
-  ];
-  for (let day = 0; day < 16; day++) {
-    const date = new Date(
-      Date.UTC(p['year']!, p['month']! - 1, p['day']! + day),
-    );
-    if (!definition.schedule.weekdays.includes(date.getUTCDay() || 7)) continue;
-    const civil = Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      hour,
-      minute,
-    );
-    const matches = [civil - 2 * 60 * 60_000, civil - 60 * 60_000].filter(
-      (at) => {
-        const local = localParts(at);
-        return (
-          local['year'] === date.getUTCFullYear() &&
-          local['month'] === date.getUTCMonth() + 1 &&
-          local['day'] === date.getUTCDate() &&
-          local['hour'] === hour &&
-          local['minute'] === minute
-        );
-      },
-    );
-    const at = matches[0];
+  const today = stockholmParts(after);
+  for (let offset = 0; offset < 16; offset++) {
+    const day = civilDay(today, offset);
+    if (!definition.schedule.weekdays.includes(day.weekday || 7)) continue;
+    const at = stockholmInstant(day, definition.schedule.time);
     if (at !== undefined && at > after) return { routineId: definition.id, at };
   }
   return null;
@@ -390,30 +351,11 @@ export function createRoutineTemplates(
 export function tomorrowStockholm(time: string, now: number): number {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))
     throw new RoutineError(400, 'bedtime_time_invalid');
-  const p = localParts(now);
-  const [hour, minute] = time.split(':').map(Number);
+  const p = stockholmParts(now);
+  const [hour, minute] = time.split(':').map(Number) as [number, number];
   const comingMorning =
-    p['hour']! < 6 && hour! * 60 + minute! > p['hour']! * 60 + p['minute']!;
-  const tomorrow = new Date(
-    Date.UTC(p['year']!, p['month']! - 1, p['day']! + (comingMorning ? 0 : 1)),
-  );
-  const civil = Date.UTC(
-    tomorrow.getUTCFullYear(),
-    tomorrow.getUTCMonth(),
-    tomorrow.getUTCDate(),
-    hour,
-    minute,
-  );
-  const at = [civil - 7_200_000, civil - 3_600_000].find((at) => {
-    const local = localParts(at);
-    return (
-      local['year'] === tomorrow.getUTCFullYear() &&
-      local['month'] === tomorrow.getUTCMonth() + 1 &&
-      local['day'] === tomorrow.getUTCDate() &&
-      local['hour'] === hour &&
-      local['minute'] === minute
-    );
-  });
+    p.hour < 6 && hour * 60 + minute > p.hour * 60 + p.minute;
+  const at = stockholmInstant(civilDay(p, comingMorning ? 0 : 1), time);
   if (at === undefined || at <= now)
     throw new RoutineError(400, 'bedtime_time_missing');
   return at;

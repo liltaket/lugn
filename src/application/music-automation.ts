@@ -6,6 +6,7 @@ import {
   volumeReached,
 } from '../core/music-volume-settings.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
+import { stockholmParts } from '../core/stockholm-time.js';
 import { AutomationHolds, isHumanActor } from '../core/automation-holds.js';
 import type {
   DeviceMusicState,
@@ -187,13 +188,6 @@ export type MusicAutomationOptions = {
 
 /** Presence-driven playback and volume policy for configured room players. */
 export class MusicAutomation {
-  // Bolt optimization: Cache Intl object to avoid recreating it on frequent class method calls
-  private readonly timeFormat = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Stockholm',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
   private session: RoomSession | null = null;
   private readonly pauseSessions = new Map<
     string,
@@ -1785,13 +1779,7 @@ export class MusicAutomation {
   }
 
   private localHour(): number {
-    const parts = this.timeFormat.formatToParts(
-      new Date(this.options.clock.now()),
-    );
-    const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0);
-    const minute = Number(
-      parts.find((part) => part.type === 'minute')?.value ?? 0,
-    );
+    const { hour, minute } = stockholmParts(this.options.clock.now());
     return hour + minute / 60;
   }
 
