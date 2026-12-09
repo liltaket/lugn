@@ -28,7 +28,7 @@ use align::Similarity;
 use align::{CROP, aligned_crop, eye_angle, face_quality, frontalness, rotated_square, sample};
 use detect::{Detection, Level, Pass, Point, padded, plan, suppress};
 use imageops::{Filter, fit_long_edge, resize_rgb};
-use manifest::{ChannelOrder, EmbedModel, FaceModel, Manifest, Resize, path_in};
+use manifest::{ChannelOrder, EmbedModel, FaceModel, Manifest, Resize};
 
 /// Landmark refinement: side of the view around a face (times the box),
 /// its size in pixels, the turns tried, and the score a view must reach.
@@ -87,10 +87,6 @@ pub fn open(models_dir: &Path, threads: usize) -> Result<Box<dyn PictureAnalyzer
     Ok(Box::new(Analyzer::open_with(&InferConfig::new(
         models_dir, threads,
     ))?))
-}
-
-pub fn open_with(config: &InferConfig) -> Result<Box<dyn PictureAnalyzer>> {
-    Ok(Box::new(Analyzer::open_with(config)?))
 }
 
 /// Time spent per stage of the last [`Analyzer::analyse_picture`] call.
@@ -165,7 +161,7 @@ fn runtime_path(config: &InferConfig, manifest: &Manifest) -> PathBuf {
     if let Some(path) = std::env::var_os("ORT_DYLIB_PATH") {
         return PathBuf::from(path);
     }
-    path_in(&config.models_dir, &manifest.runtime.file)
+    config.models_dir.join(&manifest.runtime.file)
 }
 
 fn session(env: &ort::environment::Environment, path: &Path, threads: usize) -> Result<Session> {
@@ -208,11 +204,7 @@ impl Analyzer {
         let dir = &config.models_dir;
         let embed_model = manifest.embed_model().clone();
         let face_model = manifest.face_model().clone();
-        let embedder = session(
-            &env,
-            &path_in(dir, &embed_model.download.file),
-            config.threads,
-        )?;
+        let embedder = session(&env, &dir.join(&embed_model.download.file), config.threads)?;
         let embed_output = match &embed_model.output {
             Some(name) => {
                 if !embedder.outputs().iter().any(|o| o.name() == name) {
@@ -224,14 +216,10 @@ impl Analyzer {
         };
         let detector = session(
             &env,
-            &path_in(dir, &manifest.detector_model().download.file),
+            &dir.join(&manifest.detector_model().download.file),
             config.threads,
         )?;
-        let recogniser = session(
-            &env,
-            &path_in(dir, &face_model.download.file),
-            config.threads,
-        )?;
+        let recogniser = session(&env, &dir.join(&face_model.download.file), config.threads)?;
         let ids = ModelIds {
             embed: manifest.chosen.embed.clone(),
             detector: format!(
@@ -328,24 +316,14 @@ impl Analyzer {
     fn embed(&mut self, picture: &RgbImage) -> Result<Vec<f32>> {
         let input = Self::embed_input(&self.embed_model, picture)?;
         let size = self.embed_model.size as usize;
-        let name = self.embedder.inputs()[0].name().to_string();
-        let tensor =
-            TensorRef::from_array_view(([1usize, 3, size, size], &input[..])).map_err(ort_err)?;
-        let outputs = self
-            .embedder
-            .run(ort::inputs![name => tensor])
-            .map_err(ort_err)?;
-        let (_, data) = outputs[self.embed_output.as_str()]
-            .try_extract_tensor::<f32>()
-            .map_err(ort_err)?;
-        if data.len() != self.embed_model.dim {
-            bail!(
-                "embedding has {} values, models.toml says {}",
-                data.len(),
-                self.embed_model.dim
-            );
-        }
-        Ok(normalised(data))
+        run_embedding(
+            &mut self.embedder,
+            [1, 3, size, size],
+            &input,
+            Some(&self.embed_output),
+            self.embed_model.dim,
+            "embedding",
+        )
     }
 
     /// Multi-scale YuNet; boxes in the picture's pixels, best first by size.
@@ -515,23 +493,39 @@ impl Analyzer {
     fn recognise(&mut self, crop: &align::Crop) -> Result<Vec<f32>> {
         let model = &self.face_model;
         let input = crop.tensor(model.order == ChannelOrder::Bgr, model.mean, model.std);
-        let name = self.recogniser.inputs()[0].name().to_string();
-        let tensor =
-            TensorRef::from_array_view(([1usize, 3, CROP, CROP], &input[..])).map_err(ort_err)?;
-        let outputs = self
-            .recogniser
-            .run(ort::inputs![name => tensor])
-            .map_err(ort_err)?;
-        let (_, data) = outputs[0].try_extract_tensor::<f32>().map_err(ort_err)?;
-        if data.len() != model.dim {
-            bail!(
-                "face embedding has {} values, models.toml says {}",
-                data.len(),
-                model.dim
-            );
-        }
-        Ok(normalised(data))
+        run_embedding(
+            &mut self.recogniser,
+            [1, 3, CROP, CROP],
+            &input,
+            None,
+            model.dim,
+            "face embedding",
+        )
     }
+}
+
+/// Runs a single-input model on `input` and returns its `output` (default:
+/// the first) as a unit vector, which must have `dim` values.
+fn run_embedding(
+    session: &mut Session,
+    shape: [usize; 4],
+    input: &[f32],
+    output: Option<&str>,
+    dim: usize,
+    what: &str,
+) -> Result<Vec<f32>> {
+    let name = session.inputs()[0].name().to_string();
+    let tensor = TensorRef::from_array_view((shape, input)).map_err(ort_err)?;
+    let outputs = session.run(ort::inputs![name => tensor]).map_err(ort_err)?;
+    let value = match output {
+        Some(output) => &outputs[output],
+        None => &outputs[0],
+    };
+    let (_, data) = value.try_extract_tensor::<f32>().map_err(ort_err)?;
+    if data.len() != dim {
+        bail!("{what} has {} values, models.toml says {dim}", data.len());
+    }
+    Ok(normalised(data))
 }
 
 impl PictureAnalyzer for Analyzer {
@@ -548,7 +542,7 @@ impl PictureAnalyzer for Analyzer {
         let t = Instant::now();
         let picture = decode::decode_file(path)?;
         self.last.decode = t.elapsed();
-        self.analyse_picture(&picture.rgb)
+        self.analyse_picture(&picture)
     }
 }
 

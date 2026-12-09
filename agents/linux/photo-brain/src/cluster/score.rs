@@ -8,7 +8,8 @@ pub fn distance_km(a: LatLon, b: LatLon) -> f64 {
     dx.hypot(dy)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LatLon {
     pub lat: f64,
     pub lon: f64,
@@ -63,25 +64,6 @@ pub fn visual_score(cosine: f32) -> f32 {
     ((cosine - 0.5) / 0.35).clamp(0.0, 1.0)
 }
 
-/// Dot product written so the compiler vectorises it (eight running sums).
-pub fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-    let mut acc = [0f32; 8];
-    let (ca, ra) = a.as_chunks::<8>();
-    let (cb, rb) = b.as_chunks::<8>();
-    for (x, y) in ca.iter().zip(cb) {
-        for k in 0..8 {
-            acc[k] += x[k] * y[k];
-        }
-    }
-    let mut sum: f32 = acc.iter().sum();
-    for (x, y) in ra.iter().zip(rb) {
-        sum += x * y;
-    }
-    sum
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,10 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_handles_any_length() {
-        let a: Vec<f32> = (0..13).map(|i| i as f32).collect();
-        let expected: f32 = a.iter().map(|x| x * x).sum();
-        assert_eq!(dot(&a, &a), expected);
+    fn visual_score_maps_cosine() {
         assert_eq!(visual_score(0.5), 0.0);
         assert_eq!(visual_score(0.9), 1.0);
     }

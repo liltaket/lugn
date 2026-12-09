@@ -1,6 +1,6 @@
 # Photo brain inference
 
-`infer::open(models_dir, threads)` (or `infer::open_with(&InferConfig)`) returns a
+`infer::open(models_dir, threads)` (or `Analyzer::open_with(&InferConfig)`) returns a
 `PictureAnalyzer` that turns one picture file into a `PictureAnalysis`
 (`src/analysis.rs`): a unit-length picture embedding, the faces with box, score,
 frontalness, quality and a unit-length face embedding, and the picture's sharpness

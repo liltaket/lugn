@@ -317,15 +317,25 @@ impl ScriptTask {
         }
     }
 
-    async fn loaded(&self) -> Result<bool> {
+    /// A call on KWin's `/Scripting` object.
+    async fn scripting<B, R>(&self, method: &str, body: &B) -> Result<R>
+    where
+        B: serde::Serialize + zbus::DynamicType,
+        R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+    {
         call(
             &self.conn,
             "/Scripting",
             "org.kde.kwin.Scripting",
-            "isScriptLoaded",
-            &(self.plugin.as_str(),),
+            method,
+            body,
         )
         .await
+    }
+
+    async fn loaded(&self) -> Result<bool> {
+        self.scripting("isScriptLoaded", &(self.plugin.as_str(),))
+            .await
     }
 
     fn write_file(&self, text: &str) -> Result<()> {
@@ -341,14 +351,8 @@ impl ScriptTask {
     }
 
     async fn unload(&self) -> Result<bool> {
-        call(
-            &self.conn,
-            "/Scripting",
-            "org.kde.kwin.Scripting",
-            "unloadScript",
-            &(self.plugin.as_str(),),
-        )
-        .await
+        self.scripting("unloadScript", &(self.plugin.as_str(),))
+            .await
     }
 
     async fn load(&self, approach: Approach) -> Result<i32> {
@@ -358,14 +362,9 @@ impl ScriptTask {
         self.unload().await?;
         let mut tries = 0;
         let id = loop {
-            let id: i32 = call(
-                &self.conn,
-                "/Scripting",
-                "org.kde.kwin.Scripting",
-                "loadScript",
-                &(file, self.plugin.as_str()),
-            )
-            .await?;
+            let id: i32 = self
+                .scripting("loadScript", &(file, self.plugin.as_str()))
+                .await?;
             if id >= 0 {
                 break id;
             }
@@ -381,14 +380,7 @@ impl ScriptTask {
         // kdotool, then stop the wrong one). Scripting.start() runs every
         // loaded script that is not running yet, ours included, without
         // going through that path.
-        call::<_, ()>(
-            &self.conn,
-            "/Scripting",
-            "org.kde.kwin.Scripting",
-            "start",
-            &(),
-        )
-        .await?;
+        self.scripting::<_, ()>("start", &()).await?;
         Ok(id)
     }
 }
@@ -431,8 +423,13 @@ impl Effects {
     }
 }
 
-const EFFECTS_PATH: &str = "/Effects";
-const EFFECTS_IFACE: &str = "org.kde.kwin.Effects";
+/// A call on KWin's `/Effects` object about one effect.
+async fn effect<R>(conn: &Connection, method: &str, name: &str) -> Result<R>
+where
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+{
+    call(conn, "/Effects", "org.kde.kwin.Effects", method, &(name,)).await
+}
 
 async fn effects_task(
     conn: Connection,
@@ -449,15 +446,7 @@ async fn effects_task(
                     if unloaded.contains(name) {
                         continue;
                     }
-                    let loaded: Result<bool> = call(
-                        &conn,
-                        EFFECTS_PATH,
-                        EFFECTS_IFACE,
-                        "isEffectLoaded",
-                        &(name.as_str(),),
-                    )
-                    .await;
-                    match loaded {
+                    match effect(&conn, "isEffectLoaded", name).await {
                         Ok(true) => {}
                         Ok(false) => continue,
                         Err(e) => {
@@ -465,15 +454,7 @@ async fn effects_task(
                             continue;
                         }
                     }
-                    let r: Result<()> = call(
-                        &conn,
-                        EFFECTS_PATH,
-                        EFFECTS_IFACE,
-                        "unloadEffect",
-                        &(name.as_str(),),
-                    )
-                    .await;
-                    match r {
+                    match effect::<()>(&conn, "unloadEffect", name).await {
                         Ok(()) => {
                             log!("kwin: effect {name} unloaded");
                             unloaded.push(name.clone());
@@ -494,15 +475,7 @@ async fn effects_task(
 
 async fn restore(conn: &Connection, unloaded: &mut Vec<String>) {
     for name in unloaded.drain(..) {
-        let r: Result<bool> = call(
-            conn,
-            EFFECTS_PATH,
-            EFFECTS_IFACE,
-            "loadEffect",
-            &(name.as_str(),),
-        )
-        .await;
-        match r {
+        match effect(conn, "loadEffect", &name).await {
             Ok(true) => log!("kwin: effect {name} loaded back"),
             Ok(false) => log!("kwin: effect {name} did not load back"),
             Err(e) => log!("kwin: loading effect {name} back: {e:#}"),
@@ -588,15 +561,9 @@ mod tests {
         let script = Script::spawn(bus.conn.clone(), service, plugin, Path::new(&runtime), tx);
         script.load(approach_for(MONITOR, 720));
         // Read-only: the effects path's call shape, without unloading anything.
-        let shake: bool = call(
-            &bus.conn,
-            EFFECTS_PATH,
-            EFFECTS_IFACE,
-            "isEffectLoaded",
-            &("shakecursor",),
-        )
-        .await
-        .unwrap();
+        let shake: bool = effect(&bus.conn, "isEffectLoaded", "shakecursor")
+            .await
+            .unwrap();
         println!("shakecursor loaded: {shake}");
 
         // A caller that is not KWin is refused.

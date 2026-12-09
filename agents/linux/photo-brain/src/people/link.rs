@@ -15,7 +15,7 @@
 
 use rayon::prelude::*;
 
-use super::vector::dot;
+use crate::vector::dot;
 
 /// Most faces the dense matrix may hold: 8000 faces take 8000² / 2 × 4 bytes =
 /// 128 MB. The caller passes at most this many.
@@ -241,7 +241,7 @@ mod tests {
             let mut embeddings = Vec::new();
             for _ in 0..n {
                 let v: Vec<f32> = (0..dim).map(|_| lcg(&mut seed)).collect();
-                embeddings.extend(super::super::vector::normalized(&v).unwrap());
+                embeddings.extend(crate::vector::normalized(&v).unwrap());
             }
             let photos: Vec<u32> = (0..n as u32)
                 .map(|i| i / if round % 2 == 0 { 1 } else { 3 })

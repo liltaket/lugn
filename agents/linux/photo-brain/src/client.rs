@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::Url;
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 
 use crate::config::Token;
@@ -45,12 +45,6 @@ impl fmt::Display for NetError {
 }
 
 impl std::error::Error for NetError {}
-
-impl NetError {
-    pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Unreachable(_) | Self::Unauthorized)
-    }
-}
 
 /// A reqwest error without the URL (Apple's URLs carry signatures).
 fn describe(e: &reqwest::Error) -> String {
@@ -107,14 +101,10 @@ fn read_capped(mut response: Response, cap: u64) -> Result<Vec<u8>, NetError> {
 
 // ── The album listing (GET /photo-brain/v1/album) ──
 
+/// The parts of the listing the brain uses; the rest is ignored.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AlbumListing {
     pub schema: u32,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub listed_at: Option<i64>,
     pub photos: Vec<AlbumPhoto>,
 }
 
@@ -229,8 +219,6 @@ impl AlbumPhoto {
 #[serde(rename_all = "camelCase")]
 pub struct LugnState {
     #[serde(default)]
-    pub revision: Option<String>,
-    #[serde(default)]
     pub intel_at: Option<i64>,
     #[serde(default)]
     pub pictures: Option<u64>,
@@ -331,26 +319,32 @@ impl Lugn {
         }
     }
 
-    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, NetError> {
-        let response = self
-            .http
-            .get(self.url(path))
+    /// Sends `request` with the token and reads a JSON answer of at most `cap` bytes.
+    fn send<T: serde::de::DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        cap: u64,
+        what: &str,
+    ) -> Result<T, NetError> {
+        let response = request
             .bearer_auth(self.token.expose())
-            .header("Accept", "application/json")
             .send()
             .map_err(transport)?;
-        let body = read_capped(Self::check(response)?, MAX_LISTING_BYTES)?;
-        serde_json::from_slice(&body).map_err(|e| NetError::Rejected(format!("{path}: {e}")))
+        let body = read_capped(Self::check(response)?, cap)?;
+        serde_json::from_slice(&body).map_err(|e| NetError::Rejected(format!("{what}: {e}")))
+    }
+
+    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, NetError> {
+        let request = self
+            .http
+            .get(self.url(path))
+            .header("Accept", "application/json");
+        self.send(request, MAX_LISTING_BYTES, path)
     }
 
     pub fn album(&self) -> Result<AlbumListing, NetError> {
         let listing: AlbumListing = self.get_json("photo-brain/v1/album")?;
-        if listing.schema != 1 {
-            return Err(NetError::Rejected(format!(
-                "album schema {} is not 1",
-                listing.schema
-            )));
-        }
+        schema_1("album", listing.schema)?;
         Ok(listing)
     }
 
@@ -360,29 +354,29 @@ impl Lugn {
 
     pub fn people(&self) -> Result<PeopleResponse, NetError> {
         let people: PeopleResponse = self.get_json("photo-brain/v1/people")?;
-        if people.schema != 1 {
-            return Err(NetError::Rejected(format!(
-                "people schema {} is not 1",
-                people.schema
-            )));
-        }
+        schema_1("people", people.schema)?;
         Ok(people)
     }
 
     /// PUTs an already gzipped bundle.
     pub fn put_intel(&self, gzipped: Vec<u8>) -> Result<PutResponse, NetError> {
-        let response = self
+        let request = self
             .http
             .put(self.url("photo-brain/v1/intel"))
-            .bearer_auth(self.token.expose())
             .header("Content-Type", "application/json")
             .header("Content-Encoding", "gzip")
-            .body(gzipped)
-            .send()
-            .map_err(transport)?;
-        let body = read_capped(Self::check(response)?, 1024 * 1024)?;
-        serde_json::from_slice(&body)
-            .map_err(|e| NetError::Rejected(format!("intel response: {e}")))
+            .body(gzipped);
+        self.send(request, 1024 * 1024, "intel response")
+    }
+}
+
+fn schema_1(what: &str, schema: u32) -> Result<(), NetError> {
+    if schema == 1 {
+        Ok(())
+    } else {
+        Err(NetError::Rejected(format!(
+            "{what} schema {schema} is not 1"
+        )))
     }
 }
 
