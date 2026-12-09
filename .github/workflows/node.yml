@@ -1,0 +1,57 @@
+name: Node
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/*.c'
+      - '**/*.h'
+      - '**/*.py'
+  pull_request:
+    paths-ignore:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/*.c'
+      - '**/*.h'
+      - '**/*.py'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: npm run check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:coverage
+      - run: cat coverage/coverage-summary.json | node -e "const t=JSON.parse(require('fs').readFileSync(0,'utf8')).total; const rows=['lines','branches','functions','statements'].map(k=>'| '+k+' | '+t[k].pct+' % | '+t[k].covered+' / '+t[k].total+' |'); console.log(['| | Covered | |','|---|---|---|',...rows].join('\n'))" >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 14
+          if-no-files-found: ignore

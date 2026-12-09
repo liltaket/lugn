@@ -1,0 +1,30 @@
+name: Photo brain
+on:
+  push:
+    branches: [main]
+    paths: ['agents/linux/photo-brain/**', '.github/workflows/photo-brain.yml']
+  pull_request:
+    paths: ['agents/linux/photo-brain/**', '.github/workflows/photo-brain.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: agents/linux/photo-brain
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agents/linux/photo-brain
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
