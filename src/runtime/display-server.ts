@@ -2064,34 +2064,20 @@ function buildAcceptedHosts(options: LugnDisplayServerOptions): Set<string> {
 }
 
 function normalizeAllowedHost(value: string, port: number): string | undefined {
-  try {
-    if (
-      value.length === 0 ||
-      value.trim() !== value ||
-      value.includes('/') ||
-      value.includes('@')
-    )
-      return undefined;
-    const parsed = new URL(`http://${value}`);
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.pathname !== '/' ||
-      parsed.search ||
-      parsed.hash ||
-      isWildcardHost(parsed.hostname)
-    )
-      return undefined;
-    if (parsed.port && Number(parsed.port) !== port) return undefined;
-    return parsed.port
-      ? parsed.host.toLowerCase()
-      : `${parsed.host.toLowerCase()}:${port}`;
-  } catch {
-    return undefined;
-  }
+  const parsed = parseBareHost(value);
+  if (!parsed || isWildcardHost(parsed.hostname)) return undefined;
+  if (parsed.port && Number(parsed.port) !== port) return undefined;
+  return parsed.port
+    ? parsed.host.toLowerCase()
+    : `${parsed.host.toLowerCase()}:${port}`;
 }
 
 function normalizeHostHeader(value: string): string | undefined {
+  return parseBareHost(value)?.host.toLowerCase();
+}
+
+/** `host[:port]` alone: no credentials, path, query or fragment. */
+function parseBareHost(value: string): URL | undefined {
   try {
     if (
       value.length === 0 ||
@@ -2109,7 +2095,7 @@ function normalizeHostHeader(value: string): string | undefined {
       parsed.hash
     )
       return undefined;
-    return parsed.host.toLowerCase();
+    return parsed;
   } catch {
     return undefined;
   }
