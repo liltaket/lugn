@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 type Photo = {
   id: string;
@@ -44,10 +44,7 @@ function load(): Api {
   const sandbox: Record<string, unknown> = {};
   sandbox['globalThis'] = sandbox;
   const context = createContext(sandbox);
-  runInContext(
-    readFileSync(new URL('../src/ui/photos-page.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runBrowserScript(context, 'src/ui/photos-page.js');
   return (sandbox as { lugnPhotos: Api }).lugnPhotos;
 }
 const api = load();

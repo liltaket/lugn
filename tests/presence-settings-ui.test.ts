@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 class Element {
   value = '';
@@ -142,10 +142,7 @@ function setup(recalibrates: boolean) {
     setTimeout,
     clearTimeout,
   });
-  runInContext(
-    readFileSync(new URL('../web/presence.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runBrowserScript(context, 'web/presence.js');
   runInContext(
     `applyDocument(${JSON.stringify(config(recalibrates))})`,
     context,

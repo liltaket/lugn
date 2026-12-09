@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 class Element {
   value = '';
@@ -144,10 +144,7 @@ function setup(initial: Overview | null) {
     Set,
     RegExp,
   });
-  runInContext(
-    readFileSync(new URL('../web/optical-switch.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runBrowserScript(context, 'web/optical-switch.js');
   return {
     get,
     fetch,

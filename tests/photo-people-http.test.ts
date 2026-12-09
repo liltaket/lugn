@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +7,7 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { LugnHttpServer } from '../src/runtime/http-server.js';
 import { PeopleError } from '../src/runtime/photo-intel/people.js';
+import { runBrowserScript } from './support/browser-script.js';
 import type {
   PhotoLibrary,
   PhotoPeopleApi,
@@ -401,11 +401,8 @@ describe('the panel status chip', () => {
       Date,
     };
     const context = createContext(sandbox);
-    runInContext(
-      `${readFileSync(new URL('../web/photo-people.js', import.meta.url), 'utf8')}
-globalThis.statusText = statusText;`,
-      context,
-    );
+    runBrowserScript(context, 'web/photo-people.js');
+    runInContext('globalThis.statusText = statusText;', context);
     return sandbox['statusText'] as (s: Status, n?: number) => [string, string];
   }
   const statusText = load();

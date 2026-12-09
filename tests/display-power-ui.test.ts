@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 class Element {
   value = '';
@@ -148,10 +148,7 @@ function setup(initial: ReturnType<typeof overviewWith> | null) {
     Object,
     Set,
   });
-  runInContext(
-    readFileSync(new URL('../web/display-power.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runBrowserScript(context, 'web/display-power.js');
   return {
     get,
     fetch,

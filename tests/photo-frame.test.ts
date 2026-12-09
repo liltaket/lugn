@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AlbumError,
@@ -26,6 +25,7 @@ import {
 } from '../src/runtime/photo-frame.js';
 import sharp from 'sharp';
 import { FakeClock } from '../src/core/clock.js';
+import { runBrowserScript } from './support/browser-script.js';
 
 // A binary plist with lat 55.52987 and lon 13.3773, as Apple stores a location.
 const LOCATION =
@@ -626,13 +626,9 @@ describe('processing and places', () => {
 });
 
 describe('photo page veils', () => {
-  const script = readFileSync(
-    new URL('../src/ui/photos-page.js', import.meta.url),
-    'utf8',
-  );
   const context = createContext({ globalThis: {}, document: undefined });
   (context as { globalThis: unknown }).globalThis = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/photos-page.js');
   const bottom = (
     context as unknown as {
       lugnPhotos: { bottomCell: (layout: string, index: number) => boolean };
@@ -653,13 +649,9 @@ describe('photo page veils', () => {
 });
 
 describe('photo page order', () => {
-  const script = readFileSync(
-    new URL('../src/ui/photos-page.js', import.meta.url),
-    'utf8',
-  );
   const context = createContext({ globalThis: {}, document: undefined });
   (context as { globalThis: unknown }).globalThis = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/photos-page.js');
   type Q = {
     id: string;
     t: number | null;
@@ -723,13 +715,9 @@ describe('photo page order', () => {
 });
 
 describe('photo page planner', () => {
-  const script = readFileSync(
-    new URL('../src/ui/photos-page.js', import.meta.url),
-    'utf8',
-  );
   const context = createContext({ globalThis: {}, document: undefined });
   (context as { globalThis: unknown }).globalThis = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/photos-page.js');
   type P = {
     id: string;
     w: number;

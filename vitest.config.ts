@@ -14,7 +14,7 @@ export default defineConfig({
       include: [
         'src/**/*.{ts,js}',
         'web/**/*.js',
-        'agents/browser-extension/**/*.js',
+        'agents/browser-extension/src/**/*.{ts,js}',
       ],
       reporter: ['text-summary', 'json-summary', 'json', 'html'],
       reportsDirectory: 'coverage',

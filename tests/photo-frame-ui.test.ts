@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 // A very small DOM and clock: just what photos-page.js and quick-menu.js (the
 // navbar) use.
@@ -298,10 +298,7 @@ function makeWorld(fixture: Fixture = {}) {
   const currentPage = { id: 'foto' };
   const context = createContext(sandbox);
   for (const file of ['quick-menu.js', 'photos-page.js']) {
-    runInContext(
-      readFileSync(new URL(`../src/ui/${file}`, import.meta.url), 'utf8'),
-      context,
-    );
+    runBrowserScript(context, `src/ui/${file}`);
   }
   const flush = async () => {
     for (let i = 0; i < 30; i += 1) await Promise.resolve();

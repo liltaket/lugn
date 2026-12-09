@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lightingFeedbackBrowserScript } from '../src/runtime/lighting-feedback-script.js';
+import { runBrowserScript } from './support/browser-script.js';
 
 type Listener = (event?: {
   target?: Element;
@@ -114,10 +115,6 @@ class Element {
     this.parentElement?.bubble(event);
   }
 }
-const source = readFileSync(
-  new URL('../src/ui/display.js', import.meta.url),
-  'utf8',
-);
 const initial = JSON.parse(
   readFileSync(new URL('./fixtures/hub/state.json', import.meta.url), 'utf8'),
 );
@@ -237,7 +234,8 @@ function dashboard(hash = '', themed = false) {
       return { ok: true, json: async () => structuredClone(payload) };
     },
   });
-  runInContext(lightingFeedbackBrowserScript + source, context);
+  runInContext(lightingFeedbackBrowserScript, context);
+  runBrowserScript(context, 'src/ui/display.js');
   return {
     get,
     context,

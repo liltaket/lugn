@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
@@ -11,6 +10,7 @@ import {
   type MusicCommandRecord,
 } from '../src/core/schemas.js';
 import { lightingFeedbackBrowserScript } from '../src/runtime/lighting-feedback-script.js';
+import { runBrowserScript } from './support/browser-script.js';
 
 type Listener = (...args: unknown[]) => void;
 
@@ -282,11 +282,8 @@ function dashboard(
       ...(streaming ? { EventSource: TestEventSource } : {}),
     },
   });
-  runInContext(
-    lightingFeedbackBrowserScript +
-      readFileSync(new URL('../src/ui/display.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runInContext(lightingFeedbackBrowserScript, context);
+  runBrowserScript(context, 'src/ui/display.js');
   return {
     clock,
     adapter,

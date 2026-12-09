@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/pointer-bridge.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Listener = (event: FakeEvent) => void;
 
@@ -307,7 +302,7 @@ async function load(status = 200, pointerEvents = true) {
       windowListeners.addEventListener(type, listener),
   });
   context['window'] = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/pointer-bridge.js');
   await settle();
   const runFrames = () => {
     for (const frame of frames.splice(0)) frame();

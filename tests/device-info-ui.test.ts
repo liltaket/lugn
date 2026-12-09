@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { runBrowserScript } from './support/browser-script.js';
 
 class Element {
   hidden = false;
@@ -47,10 +47,7 @@ function setup() {
     Math,
     Object,
   });
-  runInContext(
-    readFileSync(new URL('../web/device-info.js', import.meta.url), 'utf8'),
-    context,
-  );
+  runBrowserScript(context, 'web/device-info.js');
   return {
     section,
     list,
