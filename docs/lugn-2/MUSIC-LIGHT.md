@@ -124,36 +124,52 @@ it against reference beats (skipping the first `--skip` seconds, default 10 s;
 4 s is used for 30 s previews): the share of beats within 70 ms of a reference
 beat (all, and only those sent as trusted), beat F-measure at the same, half,
 double and off-beat level, downbeat F, onset F and the median timing error.
-`--dump` writes the events and states; `--odf` writes every onset function per
+`--dump` writes the events, the states and the confidence and bar evidence per
+beat; `--odf` writes every onset function per
 frame for offline analysis; `--lgau` every datagram as sent, which the engine
 tests' simulator (`tests/support/music-light-sim.ts`) can play into a lamp.
 Synthetic patterns with exact beats come from
 `SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
 
 Results (December 2026), skipping 10 s on full tracks and synthetic songs, 4 s
-on 30 s previews (scored against offline beat references, running at 185–277×
+on 30 s previews (scored against offline beat references, running at 159–243×
 real time in release):
 
 | Material                                                     | Flashes on beat | Trusted on beat (cov-weighted) | Trusted coverage | Tempo / notes                                  |
 | ------------------------------------------------------------ | --------------- | ------------------------------ | ---------------- | ---------------------------------------------- |
-| 4 full drum and bass tracks, 171-177 BPM                     | 92.0 %          | 95.2 % (96.2 %)                | 68 %             | 99, 100, 73, 96 %; 4/4 exact 174 BPM, 0 ms err |
-| 14 pop tracks (slow ballads, dance, bass-heavy)              | 85.4 %          | 87.3 % (96.3 %)                | 70 %             | hard/bass 98-100 % trusted; slow drops trust   |
-| 20 multi-genre previews (pop, hip-hop, house, rock, ballads) | 94.7 %          | 97.0 % (98.4 %)                | 79 %             | 0 non-octave errors; ballads drop to 39 % cov  |
-| all 38 real tracks combined                                  | 90.9 %          | 93.2 % (97.5 %)                | 75 %             | 0 non-octave tempo errors, downbeat F 0.32     |
+| 4 full drum and bass tracks, 171-177 BPM                     | 98.2 %          | 99.2 % (99.3 %)                | 93 %             | 99, 100, 95, 99 %; 0 ms err, downbeat F 0.50   |
+| 14 pop tracks (slow ballads, dance, bass-heavy)              | 87.3 %          | 85.2 % (99.0 %)                | 83 %             | two sparse ballads: 2-3 % coverage, see below  |
+| 20 multi-genre previews (pop, hip-hop, house, rock, ballads) | 98.7 %          | 100 % (100 %)                  | 87 %             | 0 non-octave errors; ballads 29-50 % coverage  |
+| all 38 real tracks combined                                  | 94.4 %          | 94.5 % (99.6 %)                | 86 %             | downbeat F 0.45                                |
 | synthetic patterns 96, 120, 128, 174 BPM                     | 99.5 %          | 99.5 % (99.5 %)                | 100 %            | exact tempo, median error −2..+10 ms, dwn 0.99 |
 
-Compared with the earlier 1-beat tracker on the same 38 real tracks (84.0 % on
-beat, 84.3 % / 83.8 % trusted precision, 4 non-octave tempo errors, downbeat F
-0.09), the 2-beat multi-band model eliminates off-beat locks on syncopated bass
-grooves and cuts false flashes on sparse breakdowns, slow rubato ballads and
+The plain mean of "trusted on beat" counts a track with a handful of trusted
+beats as much as one trusted throughout: the two sparse rubato ballads have
+one and three trusted beats in the scored part, all beside the beat, and read
+0 %. Weighted by coverage, 99.6 % of the trusted beats are on a beat.
+
+Before the established grid and the bass-note downbeat cue, the same model
+gave 91.8 % on beat, 93.3 % (97.3 %) trusted on beat, 80 % coverage and
+downbeat F 0.33 on these 38 tracks. The grid holds the pulse through
+breakdowns, off-beat stabs and eighth-note passages that used to flip the
+phase or double the tempo, which gives both fewer wrong trusted beats (88 →
+19 in the scored parts) and more coverage. Where coverage fell (a house
+track's 12/8 intro, one pop verse), what went was trusted beats beside the
+beat. Still weak: sparse and rubato ballads (little coverage, and their few
+trusted beats are not reliable), swung 12/8 passages (untrusted until the
+straight beat comes in), and downbeats in music without a clear bass or
+drum pattern.
+
+The 2-beat model itself replaced an earlier 1-beat tracker (84.0 % on beat,
+84.3 % / 83.8 % trusted precision, 4 non-octave tempo errors and downbeat F
+0.09 on the same 38 tracks): it ended off-beat locks on syncopated bass
+grooves and cut false flashes on sparse breakdowns, slow rubato ballads and
 beatless outros. Beat-synchronous drum gating and density-scaled snare ring
-detection lift kick/snare recall across the real corpus from 0.65/0.36 to
-0.72/0.62 events/s while increasing 8th-grid alignment from 75 % to 82 %.
-The price is trusted coverage (85 % → 75 % of the music): slow, sparse and
-rubato passages now leave the grid untrusted more often, and the lamps then
-take the drum events as they come instead of flashing beside the beat.
-Remaining weak spots are sparse rubato ballads where even offline reference
-trackers disagree, and occasional half-beat locks on syncopated or 12/8 intros.
+detection lifted kick/snare recall across the real corpus from 0.65/0.36 to
+0.72/0.62 events/s and 8th-grid alignment from 75 % to 82 %. On its own the
+model paid for this with trusted coverage, which the established grid wins
+back. Where the grid is untrusted the lamps take the drum events as they
+come instead of flashing beside the beat.
 
 ## LGAU v2 datagram
 
