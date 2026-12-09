@@ -28,7 +28,7 @@ use align::Similarity;
 use align::{CROP, aligned_crop, eye_angle, face_quality, frontalness, rotated_square, sample};
 use detect::{Detection, Level, Pass, Point, padded, plan, suppress};
 use imageops::{Filter, fit_long_edge, resize_rgb};
-use manifest::{ChannelOrder, EmbedModel, FaceModel, Manifest, Resize, path_in};
+use manifest::{ChannelOrder, EmbedModel, FaceModel, Manifest, Resize};
 
 /// Landmark refinement: side of the view around a face (times the box),
 /// its size in pixels, the turns tried, and the score a view must reach.
@@ -161,7 +161,7 @@ fn runtime_path(config: &InferConfig, manifest: &Manifest) -> PathBuf {
     if let Some(path) = std::env::var_os("ORT_DYLIB_PATH") {
         return PathBuf::from(path);
     }
-    path_in(&config.models_dir, &manifest.runtime.file)
+    config.models_dir.join(&manifest.runtime.file)
 }
 
 fn session(env: &ort::environment::Environment, path: &Path, threads: usize) -> Result<Session> {
@@ -204,11 +204,7 @@ impl Analyzer {
         let dir = &config.models_dir;
         let embed_model = manifest.embed_model().clone();
         let face_model = manifest.face_model().clone();
-        let embedder = session(
-            &env,
-            &path_in(dir, &embed_model.download.file),
-            config.threads,
-        )?;
+        let embedder = session(&env, &dir.join(&embed_model.download.file), config.threads)?;
         let embed_output = match &embed_model.output {
             Some(name) => {
                 if !embedder.outputs().iter().any(|o| o.name() == name) {
@@ -220,14 +216,10 @@ impl Analyzer {
         };
         let detector = session(
             &env,
-            &path_in(dir, &manifest.detector_model().download.file),
+            &dir.join(&manifest.detector_model().download.file),
             config.threads,
         )?;
-        let recogniser = session(
-            &env,
-            &path_in(dir, &face_model.download.file),
-            config.threads,
-        )?;
+        let recogniser = session(&env, &dir.join(&face_model.download.file), config.threads)?;
         let ids = ModelIds {
             embed: manifest.chosen.embed.clone(),
             detector: format!(
@@ -550,7 +542,7 @@ impl PictureAnalyzer for Analyzer {
         let t = Instant::now();
         let picture = decode::decode_file(path)?;
         self.last.decode = t.elapsed();
-        self.analyse_picture(&picture.rgb)
+        self.analyse_picture(&picture)
     }
 }
 

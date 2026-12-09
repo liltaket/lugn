@@ -13,7 +13,7 @@ use crate::analysis::{ModelIds, PictureAnalyzer};
 use crate::client::{
     AlbumListing, AlbumPhoto, DownloadRules, Downloader, Lugn, NetError, PeopleResponse,
 };
-use crate::cluster::{self, LatLon, scenes::Vocabulary};
+use crate::cluster::{self, scenes::Vocabulary};
 use crate::config::{Config, Token};
 use crate::disk;
 use crate::people::{self, Assigned, FaceId, Labels, Thresholds};
@@ -497,10 +497,7 @@ impl Brain {
             None => None,
         };
         let options = cluster::Options {
-            home: self.config.home.map(|h| LatLon {
-                lat: h.lat,
-                lon: h.lon,
-            }),
+            home: self.config.home,
             event_gap_ms: (self.config.events.gap_hours * 3_600_000.0) as i64,
             event_km: self.config.events.km,
             ..Default::default()

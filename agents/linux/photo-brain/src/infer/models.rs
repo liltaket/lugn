@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use super::manifest::{Download, Manifest, path_in};
+use super::manifest::{Download, Manifest};
 
 /// Which entries to fetch.
 #[derive(Debug, Clone)]
@@ -90,7 +90,7 @@ fn fetch_one(
     download: &Download,
     log: &mut dyn FnMut(&str),
 ) -> Result<Outcome> {
-    let target = path_in(models_dir, &download.file);
+    let target = models_dir.join(&download.file);
     if target.is_file() {
         let actual = sha256_file(&target)?;
         match pinned(&download.sha256) {

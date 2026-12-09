@@ -8,7 +8,8 @@ pub fn distance_km(a: LatLon, b: LatLon) -> f64 {
     dx.hypot(dy)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LatLon {
     pub lat: f64,
     pub lon: f64,

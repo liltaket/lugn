@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::cluster::LatLon;
+
 pub const TOKEN_ENV: &str = "LUGN_PHOTO_BRAIN_TOKEN";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,7 +35,7 @@ pub struct Config {
     pub min_free_gb: f64,
     /// Overrides the home the pictures suggest.
     #[serde(default)]
-    pub home: Option<HomeOverride>,
+    pub home: Option<LatLon>,
     /// Only the newest this many pictures of the album are kept and analysed.
     #[serde(default)]
     pub max_pictures: Option<usize>,
@@ -49,13 +51,6 @@ pub struct Config {
     pub events: EventConfig,
     #[serde(default)]
     pub faces: FaceConfig,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct HomeOverride {
-    pub lat: f64,
-    pub lon: f64,
 }
 
 /// Per vocabulary kind (see `cluster::scenes`): a label whose raw cosine is
