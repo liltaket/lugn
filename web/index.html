@@ -54,6 +54,7 @@
     <script type="module" src="/ui/presence.js"></script>
     <script type="module" src="/ui/display-power.js"></script>
     <script type="module" src="/ui/optical-switch.js"></script>
+    <script type="module" src="/ui/duolingo.js"></script>
     <script type="module" src="/ui/device-info.js"></script>
     <script type="module" src="/ui/photo-people.js"></script>
   </head>
@@ -1726,6 +1727,83 @@
             </div>
           </div>
           <div class="computer-list" id="device-info-list"></div>
+        </section>
+
+        <section
+          class="display-power-section"
+          data-pages="rutiner"
+          id="duolingo-section"
+          aria-labelledby="duolingo-title"
+          hidden
+        >
+          <div class="section-heading">
+            <div>
+              <h2 id="duolingo-title">Duolingo</h2>
+              <p>
+                När kvällens lektion inte är gjord kikar Duo in på Hubben då och
+                då, allt argare ju senare det blir, och en lampa blir kort röd.
+                Det slutar så fort lektionen är gjord.
+              </p>
+            </div>
+          </div>
+          <div class="computer-list" id="duolingo-status"></div>
+          <form id="duolingo-form" class="editor-surface">
+            <fieldset id="duolingo-fields">
+              <legend>Påminnelser</legend>
+              <label class="settings-toggle"
+                ><input id="duolingo-enabled" type="checkbox" /> Påminn när
+                dagens lektion inte är gjord</label
+              >
+              <p class="field-help">
+                Samma brytare som Duolingo-påminnelser på Hubbens
+                inställningssida.
+              </p>
+              <h3>Prova</h3>
+              <div class="form-grid">
+                <label
+                  >Kvällens steg<select id="duolingo-stage">
+                    <option value="1">1 · vänlig</option>
+                    <option value="2">2 · undrande</option>
+                    <option value="3">3 · besviken</option>
+                    <option value="4">4 · arg</option>
+                    <option value="5">5 · rasande</option>
+                  </select></label
+                >
+              </div>
+              <div class="button-row">
+                <button
+                  id="duolingo-test"
+                  class="button button-primary"
+                  type="button"
+                >
+                  Låt Duo kika in</button
+                ><button
+                  id="duolingo-stop"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Avsluta</button
+                ><button
+                  id="duolingo-check"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Kolla Duolingo nu</button
+                ><button
+                  id="duolingo-resume"
+                  class="button button-quiet"
+                  type="button"
+                >
+                  Påminn igen ikväll
+                </button>
+              </div>
+              <p class="field-help">
+                Duo kikar in på Hubbarna med en slumpad replik från steget och
+                lampan blir röd, oavsett tid, närvaro och om lektionen är gjord.
+              </p>
+            </fieldset>
+            <p id="duolingo-message" role="status" aria-live="polite"></p>
+          </form>
         </section>
 
         <section

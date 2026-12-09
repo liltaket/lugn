@@ -28,6 +28,8 @@ export type HubSettingsDependencies = {
   presence?: Pick<PresenceFeedback, 'getSettings' | 'updateSettings'>;
   /** Offered only when the monitor bar's rear light has a music mode. */
   musicLight?: boolean;
+  /** Offered only when the Duolingo reminder is set up. */
+  duolingo?: boolean;
   /** Told after every change to Lugn's own settings. */
   onOwnChange?: (settings: HubSettings) => void;
   display?: Pick<DisplayPowerSettingsService, 'snapshot' | 'update'>;
@@ -220,6 +222,16 @@ export class HubSettingsService {
           value: this.settings.musicLight,
         },
         apply: (value) => this.saveOwn({ musicLight: value as boolean }),
+      });
+    if (this.options.duolingo)
+      entries.push({
+        item: {
+          id: 'duolingo',
+          label: 'Duolingo-påminnelser',
+          kind: 'toggle',
+          value: this.settings.duolingo ?? true,
+        },
+        apply: (value) => this.saveOwn({ duolingo: value as boolean }),
       });
     const switches: Array<[HubRuleSwitch, string]> = [
       ['film', 'Dimma skärmarna vid film'],
