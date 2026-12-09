@@ -1,20 +1,3 @@
-:root {
-  color-scheme: dark;
-  font-family: 'Segoe UI', Cantarell, 'Helvetica Neue', sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  --ground: #18201f;
-  --surface: #222d2a;
-  --surface-raised: #2c3934;
-  --ink: #edf1e7;
-  --quiet: #c4cfc4;
-  --muted: #aebdb0;
-  --line: #415149;
-  --accent: #e7bc78;
-  --accent-contrast: #28251c;
-  --warn: #e7bc78;
-  --bad: #efb1a4;
-}
 * {
   box-sizing: border-box;
 }
@@ -64,9 +47,6 @@ button[aria-busy='true'] {
   margin-inline: auto;
   position: relative;
 }
-.screen[data-role='desk'] {
-  --accent: #a4c7d2;
-}
 .glance {
   min-width: 0;
 }
@@ -104,10 +84,6 @@ button[aria-busy='true'] {
 }
 .environment-metric[data-state='available'] .metric-state {
   visibility: hidden;
-}
-/* Keep the Bed Hub's top-right system overlay clear. */
-.screen[data-role='bed'] .environment-grid {
-  padding-inline-end: 96px;
 }
 .control-layout {
   min-height: 0;
@@ -758,26 +734,11 @@ h2 {
 }
 
 /* A Rutor: the live Hub keeps the established controls and state handling. */
-:root {
-  --ground: #121816;
-  --surface: #1c2522;
-  --surface-raised: #293630;
-  --ink: #eef1ea;
-  --quiet: #ccd8cc;
-  --muted: #9aa99f;
-  --line: #394c42;
-  --accent: #f0a05a;
-  --accent-contrast: #201b16;
-  font-family: 'IBM Plex Sans', 'Ubuntu Sans', system-ui, sans-serif;
-}
 .screen {
   width: 100%;
   max-width: none;
   grid-template-rows: 76px minmax(0, 1fr);
   gap: 14px;
-}
-.screen[data-role='desk'] {
-  --accent: #f0a05a;
 }
 .glance {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -913,6 +874,13 @@ h2 {
    Fixed zones use the same coordinates for Bed, Desk and changing content.
    All facts and commands still come from display.js and the existing API. */
 :root {
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --warn: #e7bc78;
+  --bad: #efb1a4;
+  --line: #394c42;
+  font-family: 'IBM Plex Sans', 'Ubuntu Sans', system-ui, sans-serif;
   --ground: #141b18;
   --surface: #1d2622;
   --surface-raised: #293630;
@@ -1655,13 +1623,6 @@ h2 {
   --W: 960px;
   --rw: 340px;
   --accent-contrast: #10232a;
-}
-#app-root[data-time='night'] {
-  --ink: #e8dfcd;
-  --ink-2: rgba(232, 223, 205, 0.6);
-  --ink-3: rgba(232, 223, 205, 0.4);
-  --quiet: rgba(232, 223, 205, 0.6);
-  --muted: rgba(232, 223, 205, 0.4);
 }
 #app-root[data-role='bed'][data-time='night'] {
   --ground: #0b0f0e;
@@ -2822,6 +2783,11 @@ body {
   --art-glow-soft: rgba(164, 199, 210, 0.05);
 }
 #app-root[data-time='night'] {
+  --ink: #e8dfcd;
+  --ink-2: rgba(232, 223, 205, 0.6);
+  --ink-3: rgba(232, 223, 205, 0.4);
+  --quiet: rgba(232, 223, 205, 0.6);
+  --muted: rgba(232, 223, 205, 0.4);
   --art-deep: #0f1514;
   --art-panel: #161d1c;
 }
@@ -3455,8 +3421,6 @@ body {
   object-position: center;
   -webkit-mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
-}
-#app-root .music-artwork[data-aspect] img {
   object-fit: cover;
 }
 #app-root .music-artwork[data-aspect='tall'] img {

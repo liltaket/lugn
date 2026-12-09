@@ -229,7 +229,6 @@
    as one piece with what plays. Everything that moves is opacity or transform. */
 .music-page {
   --music-accent: #e7bc78;
-  --music-on-accent: #1b1a17;
   display: grid;
   grid-template-columns: 372px minmax(0, 1fr);
   align-items: center;
