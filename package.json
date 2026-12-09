@@ -25,6 +25,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run && bash tests/install-user-service.test.sh && bash tests/install-govee-effects-service.test.sh",
+    "perf:measure": "node scripts/perf-measure.mjs node --out perf-results/node.json",
+    "perf:check": "node scripts/perf-check.mjs check perf-results/*.json",
     "bench:lighting": "tsc -p tsconfig.bench.json && node dist-bench/bench/lighting-latency.js"
   },
   "engines": {
