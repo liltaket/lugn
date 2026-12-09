@@ -9,7 +9,7 @@
 //! and the last frame is held until the stream timeout, then the rear goes to its
 //! solid colour (`fallback`, black unless a solid colour was set before).
 
-use crate::analyse::{Eye, ProbeClock, Strip};
+use crate::analyse::{Eye, ProbeClock, Rect, Strip};
 use crate::color::{C3, FW_GAMMA8, dist, hsv, lin_to_oklab, srgb_to_linear};
 use crate::config::{Params, Profile};
 use crate::deep::Deep;
@@ -482,6 +482,35 @@ impl Scene {
             }
         }
     }
+
+    /// Renders each screen area of a `w` x `h` screen into its buffer of `bufs`
+    /// (resized to match) and returns them as strips, like one capture of them all.
+    pub fn strips<'a>(
+        self,
+        areas: &[Rect],
+        (w, h): (usize, usize),
+        t: f64,
+        frame: u64,
+        bufs: &'a mut Vec<Vec<u8>>,
+    ) -> Vec<Strip<'a>> {
+        bufs.resize(areas.len(), Vec::new());
+        for (a, b) in areas.iter().zip(bufs.iter_mut()) {
+            let a = (a.0 as usize, a.1 as usize, a.2 as usize, a.3 as usize);
+            self.render_area(a, w, h, t, frame, b);
+        }
+        areas
+            .iter()
+            .zip(bufs.iter())
+            .map(|(a, b)| Strip {
+                data: b,
+                stride: a.2 as usize * 4,
+                width: a.2 as usize,
+                height: a.3 as usize,
+                x0: a.0 as usize,
+                screen_width: w,
+            })
+            .collect()
+    }
 }
 
 /// What the LEDs show (linear, 1 = wire 255) given the packets received.
@@ -547,6 +576,7 @@ impl Default for Firmware {
 }
 
 /// Light per output tick (`HZ`), per LED.
+#[derive(Default)]
 pub struct Trace {
     pub frames: Vec<Vec<C3>>,
     pub packets: u32,
@@ -588,7 +618,7 @@ pub fn run_new(scene: Scene, params: &Params, profile: &Profile, o: RunOpts) -> 
     let mut r = Renderer::new(params.clone(), profile.clone(), LEDS, false);
     let mut sender = Sender::default();
     let mut fw = Firmware::new();
-    let mut buf = Vec::new();
+    let mut band_buf: Vec<Vec<u8>> = Vec::new();
     let mut line_bufs: Vec<Vec<u8>> = Vec::new();
     let mut deep = Deep::new();
     let mut deep_bufs: Vec<Vec<u8>> = Vec::new();
@@ -603,24 +633,7 @@ pub fn run_new(scene: Scene, params: &Params, profile: &Profile, o: RunOpts) -> 
         while next_cap <= t + 1e-9 {
             evidence |= eye.take_evidence();
             if clock.due(next_cap, params, probe.pending(), evidence) {
-                let areas = probe.areas();
-                line_bufs.resize(areas.len(), Vec::new());
-                for (a, b) in areas.iter().zip(line_bufs.iter_mut()) {
-                    let a = (a.0 as usize, a.1 as usize, a.2 as usize, a.3 as usize);
-                    scene.render_area(a, w, h, next_cap, cap_k, b);
-                }
-                let strips: Vec<Strip> = areas
-                    .iter()
-                    .zip(&line_bufs)
-                    .map(|(a, b)| Strip {
-                        data: b,
-                        stride: a.2 as usize * 4,
-                        width: a.2 as usize,
-                        height: a.3 as usize,
-                        x0: a.0 as usize,
-                        screen_width: w,
-                    })
-                    .collect();
+                let strips = scene.strips(&probe.areas(), (w, h), next_cap, cap_k, &mut line_bufs);
                 let t0 = std::time::Instant::now();
                 let allowed = eye.allowed(profile);
                 let pic = probe.update(
@@ -644,46 +657,16 @@ pub fn run_new(scene: Scene, params: &Params, profile: &Profile, o: RunOpts) -> 
             if let Some(plan) = eye.deep_plan(params, profile) {
                 if next_cap + 1e-9 >= next_deep {
                     let areas = deep.next_areas(plan);
-                    deep_bufs.resize(areas.len(), Vec::new());
-                    for (a, b) in areas.iter().zip(deep_bufs.iter_mut()) {
-                        let a = (a.0 as usize, a.1 as usize, a.2 as usize, a.3 as usize);
-                        scene.render_area(a, w, h, next_cap, cap_k, b);
-                    }
-                    let strips: Vec<Strip> = areas
-                        .iter()
-                        .zip(&deep_bufs)
-                        .map(|(a, b)| Strip {
-                            data: b,
-                            stride: a.2 as usize * 4,
-                            width: a.2 as usize,
-                            height: a.3 as usize,
-                            x0: a.0 as usize,
-                            screen_width: w,
-                        })
-                        .collect();
+                    let strips = scene.strips(&areas, (w, h), next_cap, cap_k, &mut deep_bufs);
                     deep.update(&strips, next_cap, params);
                     deep_us += f64::from(deep.us);
                     next_deep = next_cap + 1.0 / f64::from(params.deep_hz);
                 }
             }
             let (band, area) = eye.band(params, profile);
-            let (ax, ay, aw, ah) = (
-                area.0 as usize,
-                area.1 as usize,
-                area.2 as usize,
-                area.3 as usize,
-            );
-            scene.render_area((ax, ay, aw, ah), w, h, next_cap, cap_k, &mut buf);
-            let s = Strip {
-                data: &buf,
-                stride: aw * 4,
-                width: aw,
-                height: ah,
-                x0: ax,
-                screen_width: w,
-            };
+            let s = scene.strips(&[area], (w, h), next_cap, cap_k, &mut band_buf);
             r.observe_measurement(eye.measure(
-                &s,
+                &s[0],
                 area,
                 band,
                 next_cap,
@@ -761,14 +744,7 @@ pub fn run_legacy(scene: Scene, o: RunOpts) -> Trace {
         packets: fw.packets,
         max_gap: fw.max_gap,
         analyse_us: a_us / n as f64,
-        render_us: 0.0,
-        cuts_detected: 0,
-        final_box: None,
-        mapping: None,
-        probe_us: 0.0,
-        probes: 0,
-        deep_rounds: 0,
-        deep_us: 0.0,
+        ..Trace::default()
     }
 }
 
