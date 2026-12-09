@@ -1682,12 +1682,8 @@ export class LugnEngine {
     if (!observation.available) return undefined;
     const source = observation.values.source;
     const commands = this.musicController.state.commands;
-    let command: MusicCommandRecord | undefined;
-
-    // Bolt optimization: Iterating backward avoids O(N) allocation overhead compared to [...arr].reverse().find()
-    for (let i = commands.length - 1; i >= 0; i--) {
-      const item = commands[i]!;
-      if (
+    const command = commands.findLast(
+      (item) =>
         item.target === observation.target &&
         !['failed', 'superseded'].includes(item.status) &&
         observation.observedAt >= item.issuedAt &&
@@ -1704,13 +1700,8 @@ export class LugnEngine {
               source?.toLowerCase() ===
                 (item.requested.value === 'spotify_dj'
                   ? 'spotify'
-                  : 'optical'))))
-      ) {
-        command = item;
-        break;
-      }
-    }
-
+                  : 'optical')))),
+    );
     if (command) {
       this.attributedMusicSourceCommands.add(command.id);
       for (const id of this.attributedMusicSourceCommands)
