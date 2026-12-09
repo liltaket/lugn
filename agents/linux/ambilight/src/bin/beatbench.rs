@@ -2,7 +2,7 @@
 //! scores it against reference beats (a JSON file per track).
 //!
 //! ```sh
-//! cargo run --release --features bench --bin beatbench -- track.mp3 [--ref track.json] [--dump out.json]
+//! cargo run --release --features bench --bin beatbench -- track.mp3 [--ref track.json] [--skip 10] [--dump out.json]
 //! ```
 //!
 //! The reference is `{"beats": [[seconds, position_in_bar], ...], "onsets": [seconds, ...]}`
@@ -125,6 +125,7 @@ fn main() -> Result<()> {
     let mut dump = None;
     let mut odf_path: Option<String> = None;
     let mut lgau_path: Option<String> = None;
+    let mut skip = 10.0f64;
     let mut lgau_out = String::new();
     let mut odf_out: Vec<f32> = Vec::new();
     let mut it = args.iter();
@@ -134,11 +135,20 @@ fn main() -> Result<()> {
             "--dump" => dump = it.next().cloned(),
             "--odf" => odf_path = it.next().cloned(),
             "--lgau" => lgau_path = it.next().cloned(),
+            "--skip" => {
+                skip = it
+                    .next()
+                    .context("--skip requires seconds")?
+                    .parse()
+                    .context("invalid --skip value")?;
+            }
             s if !s.starts_with("--") => file = Some(s.to_string()),
             other => bail!("unknown argument {other}"),
         }
     }
-    let file = file.context("usage: beatbench FILE [--ref REF.json] [--dump OUT.json]")?;
+    let file = file.context(
+        "usage: beatbench FILE [--ref REF.json] [--skip SECONDS] [--dump OUT.json] [--odf OUT.bin] [--lgau OUT.txt]",
+    )?;
     let (mono, rate) = decode(&file)?;
     let x = to_48k(&mono, rate);
     let secs = x.len() as f64 / 48_000.0;
@@ -248,8 +258,8 @@ fn main() -> Result<()> {
             .iter()
             .map(|b| (b[0].as_f64().unwrap_or(0.0), b[1].as_i64().unwrap_or(0)))
             .collect();
-        // Skip the first 10 s: the tracker needs time, as does a listener.
-        let from = 10.0;
+        // Skip the opening warm-up (default 10 s): the tracker needs time, as does a listener.
+        let from = skip;
         let truth: Vec<f64> = ref_beats
             .iter()
             .map(|b| b.0)
@@ -373,7 +383,7 @@ fn main() -> Result<()> {
         let covered =
             (trusted_beats.len() as f64 * 60.0 / bpm_med.max(1.0) as f64 / span.max(1.0)).min(1.0);
         println!(
-            "  trusted flashes on a beat {:.0} % (covering {:.0} % of the music after 10 s)",
+            "  trusted flashes on a beat {:.0} % (covering {:.0} % of the music after {from:.0} s)",
             trusted_on * 100.0,
             covered * 100.0
         );
