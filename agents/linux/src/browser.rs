@@ -165,41 +165,31 @@ struct WireSnapshot {
 #[serde(deny_unknown_fields)]
 struct WireWindow {
     focused: bool,
-    #[serde(default)]
     focused_at_ms: Option<u64>,
     state: WindowState,
-    #[serde(default)]
     tab: Option<WireTab>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireTab {
     category: Category,
-    #[serde(default)]
     site: Option<String>,
-    #[serde(default)]
     page: Option<Page>,
-    #[serde(default)]
     page_at_ms: Option<u64>,
-    #[serde(default)]
     activated_at_ms: Option<u64>,
     audible: bool,
     visible: bool,
-    #[serde(default)]
     media: Option<WireMedia>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireMedia {
     state: MediaState,
-    #[serde(default)]
     state_at_ms: Option<u64>,
-    #[serde(default)]
     changed_at_ms: Option<u64>,
     fullscreen: bool,
     ad: bool,
     live: bool,
-    #[serde(default)]
     interaction_at_ms: Option<u64>,
 }
 
@@ -409,43 +399,35 @@ fn observe(
     ))
 }
 
+/// Both absent, or both present and `same`.
+fn both<T>(a: &Option<T>, b: &Option<T>, same: impl Fn(&T, &T) -> bool) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same(a, b),
+        _ => false,
+    }
+}
 fn near(a: Option<u64>, b: Option<u64>, tolerance: u64) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.abs_diff(b) <= tolerance,
-        _ => false,
-    }
+    both(&a, &b, |a, b| a.abs_diff(*b) <= tolerance)
 }
-fn same_media(a: &Option<BrowserMedia>, b: &Option<BrowserMedia>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.state == b.state
-                && a.fullscreen == b.fullscreen
-                && a.ad == b.ad
-                && a.live == b.live
-                && near(a.state_ms, b.state_ms, TIME_TOLERANCE_MS)
-                && near(a.changed_ms, b.changed_ms, TIME_TOLERANCE_MS)
-                && near(a.interaction_ms, b.interaction_ms, INTERACTION_TOLERANCE_MS)
-        }
-        _ => false,
-    }
+fn same_media(a: &BrowserMedia, b: &BrowserMedia) -> bool {
+    a.state == b.state
+        && a.fullscreen == b.fullscreen
+        && a.ad == b.ad
+        && a.live == b.live
+        && near(a.state_ms, b.state_ms, TIME_TOLERANCE_MS)
+        && near(a.changed_ms, b.changed_ms, TIME_TOLERANCE_MS)
+        && near(a.interaction_ms, b.interaction_ms, INTERACTION_TOLERANCE_MS)
 }
-fn same_tab(a: &Option<BrowserTab>, b: &Option<BrowserTab>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.category == b.category
-                && a.site == b.site
-                && a.page == b.page
-                && a.audible == b.audible
-                && a.visible == b.visible
-                && near(a.page_ms, b.page_ms, TIME_TOLERANCE_MS)
-                && near(a.activated_ms, b.activated_ms, TIME_TOLERANCE_MS)
-                && same_media(&a.media, &b.media)
-        }
-        _ => false,
-    }
+fn same_tab(a: &BrowserTab, b: &BrowserTab) -> bool {
+    a.category == b.category
+        && a.site == b.site
+        && a.page == b.page
+        && a.audible == b.audible
+        && a.visible == b.visible
+        && near(a.page_ms, b.page_ms, TIME_TOLERANCE_MS)
+        && near(a.activated_ms, b.activated_ms, TIME_TOLERANCE_MS)
+        && both(&a.media, &b.media, same_media)
 }
 /// True when the observations only differ by receipt jitter and `updated_ms`,
 /// so a keepalive snapshot is not a state change.
@@ -458,7 +440,7 @@ pub fn same_observation(a: &BrowserObservation, b: &BrowserObservation) -> bool 
             a.focused == b.focused
                 && a.state == b.state
                 && near(a.focused_ms, b.focused_ms, TIME_TOLERANCE_MS)
-                && same_tab(&a.tab, &b.tab)
+                && both(&a.tab, &b.tab, same_tab)
         })
 }
 
