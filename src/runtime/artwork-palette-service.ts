@@ -2,6 +2,11 @@ import type { PaletteSource } from '../application/dynamic-lighting.js';
 import { paletteFromArtwork, type Rgb } from '../core/artwork-palette.js';
 import type { ArtworkProvider } from '../core/artwork.js';
 import type { RoomState } from '../core/schemas.js';
+import {
+  admittedArtwork,
+  ChangeListeners,
+  rememberBounded,
+} from './artwork-service.js';
 
 const PREFIX = '/palette/';
 const MAX_CACHED = 32;
@@ -19,17 +24,15 @@ export type ArtworkPaletteOptions = {
 export class ArtworkPaletteService implements PaletteSource {
   private readonly cache = new Map<string, readonly Rgb[]>();
   private readonly loading = new Set<string>();
-  private readonly listeners = new Set<() => void>();
+  private readonly changes = new ChangeListeners();
+  readonly subscribe = this.changes.subscribe;
   private unsubscribe: (() => void) | undefined;
   private disposed = false;
 
   constructor(private readonly options: ArtworkPaletteOptions) {
-    this.unsubscribe = options.artwork?.subscribe?.(() => this.notify());
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    this.unsubscribe = options.artwork?.subscribe?.(() =>
+      this.changes.notify(),
+    );
   }
 
   current(state: RoomState): { playing: boolean; palette: readonly Rgb[] } {
@@ -42,22 +45,15 @@ export class ArtworkPaletteService implements PaletteSource {
       );
     });
     if (!target) return { playing: false, palette: [] };
-    const artwork = this.options.artwork;
-    const entry = artwork?.snapshot(state, PREFIX)[target];
-    // Not admitted (yet): the artwork service notifies us once it is.
-    if (!artwork || !entry?.url?.startsWith(PREFIX))
-      return { playing: true, palette: [] };
-    const token = entry.url.slice(PREFIX.length);
-    const observed = state.music.devices[target]!.observed;
-    // The token names this artwork, so new artwork for an unchanged title is a new key.
-    const key = JSON.stringify([
+    const admitted = admittedArtwork(
+      this.options.artwork,
+      state,
+      PREFIX,
       target,
-      observed.source ?? null,
-      observed.title ?? null,
-      observed.artist ?? null,
-      observed.album ?? null,
-      token,
-    ]);
+    );
+    // Not admitted (yet): the artwork service notifies us once it is.
+    if (!admitted) return { playing: true, palette: [] };
+    const { key, token } = admitted;
     const cached = this.cache.get(key);
     if (cached) return { playing: true, palette: cached };
     this.load(key, token, state);
@@ -67,7 +63,7 @@ export class ArtworkPaletteService implements PaletteSource {
   dispose(): void {
     this.disposed = true;
     this.unsubscribe?.();
-    this.listeners.clear();
+    this.changes.clear();
   }
 
   private load(key: string, token: string, state: RoomState): void {
@@ -81,28 +77,16 @@ export class ArtworkPaletteService implements PaletteSource {
         // Only a real image is remembered (an undecodable one as "no colours");
         // a missing asset may still arrive, so it is tried again.
         if (asset) {
-          this.remember(key, paletteFromArtwork(asset));
-          this.notify();
+          rememberBounded(
+            this.cache,
+            key,
+            paletteFromArtwork(asset),
+            MAX_CACHED,
+          );
+          this.changes.notify();
         }
       })
       .catch(() => undefined)
       .finally(() => this.loading.delete(key));
-  }
-
-  private remember(key: string, palette: readonly Rgb[]): void {
-    this.cache.delete(key);
-    this.cache.set(key, palette);
-    while (this.cache.size > MAX_CACHED)
-      this.cache.delete(this.cache.keys().next().value!);
-  }
-
-  private notify(): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch {
-        /* A controller error must not break artwork delivery. */
-      }
-    }
   }
 }

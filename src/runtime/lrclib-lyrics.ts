@@ -11,9 +11,12 @@ const USER_AGENT = 'room-dashboard-lyrics/1.0';
 const TIMEOUT_MS = 8_000;
 const MAX_BYTES = 1_000_000;
 const CACHE_ENTRIES = 100;
+/** How long an answer is kept: lyrics found (or instrumental), none, failed. */
 const FOUND_TTL_MS = 24 * 3_600_000;
-const MISSING_TTL_MS = 3_600_000;
-const FAILED_TTL_MS = 20_000;
+const TTL_MS: Partial<Record<Lyrics['status'], number>> = {
+  none: 3_600_000,
+  unavailable: 20_000,
+};
 /** A search result is the same recording only if its length is this close. */
 const DURATION_TOLERANCE_S = 3;
 /** Longer than any song: a video or a mix, which is not looked up. */
@@ -66,13 +69,7 @@ export class LrclibLyrics implements LyricsProvider {
     while (this.cache.size > CACHE_ENTRIES)
       this.cache.delete(this.cache.keys().next().value!);
     void entry.result.then((result) => {
-      entry.expires =
-        this.now() +
-        (result.status === 'unavailable'
-          ? FAILED_TTL_MS
-          : result.status === 'none'
-            ? MISSING_TTL_MS
-            : FOUND_TTL_MS);
+      entry.expires = this.now() + (TTL_MS[result.status] ?? FOUND_TTL_MS);
     });
     return entry.result;
   }
