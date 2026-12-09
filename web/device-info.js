@@ -8,27 +8,7 @@ const THERMAL = {
   2: ['För varm: ljuset är avstängt', 'bad'],
 };
 
-const el = (id) => document.getElementById(id);
-function node(tag, className = '', text = '') {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
-
-function chip(label, tone) {
-  const element = node('span', 'state-chip', label);
-  element.dataset.tone = tone;
-  return element;
-}
-
-function reading(list, label, value, tone) {
-  const wrapper = node('div', 'reading');
-  const dd = node('dd', '', value);
-  if (tone) dd.dataset.tone = tone;
-  wrapper.append(node('dt', '', label), dd);
-  list.append(wrapper);
-}
+const { el, node, chip, reading, deviceRow } = window.lugnKit;
 
 /** Same readable name as the light list (app.js displayTarget). */
 function displayTarget(target) {
@@ -75,19 +55,12 @@ function seenText(ms) {
   });
 }
 
-function deviceRow(info, label) {
-  const row = node('article', 'computer-row');
-  row.dataset.deviceId = info.deviceId;
-  const heading = node('header', 'computer-device-heading');
-  heading.append(node('h3', '', label ?? info.deviceId));
-  const chips = node('div', 'computer-status-chips');
-  chips.append(
+function infoRow(info, label) {
+  const chips = [
     info.reachable ? chip('Svarar', 'good') : chip('Svarar inte', 'bad'),
-  );
+  ];
   const thermal = THERMAL[info.thermalState];
-  if (thermal) chips.append(chip(thermal[0], thermal[1]));
-  heading.append(chips);
-  row.append(heading);
+  if (thermal) chips.push(chip(thermal[0], thermal[1]));
   const lines = node('dl', 'computer-readings');
   if (info.firmware)
     reading(
@@ -113,8 +86,7 @@ function deviceRow(info, label) {
     );
   if (info.host) reading(lines, 'Adress', info.host);
   reading(lines, 'Senast hörd', seenText(info.lastSeenAt));
-  row.append(lines);
-  return row;
+  return deviceRow(info.deviceId, label ?? info.deviceId, chips, lines);
 }
 
 function render() {
@@ -131,7 +103,7 @@ function render() {
     return;
   }
   list.replaceChildren(
-    ...entries.map((info) => deviceRow(info, displayTarget(info.deviceId))),
+    ...entries.map((info) => infoRow(info, displayTarget(info.deviceId))),
   );
 }
 

@@ -145,6 +145,10 @@ function setup(initial: Overview | null) {
     RegExp,
   });
   runInContext(
+    readFileSync(new URL('../web/panel-kit.js', import.meta.url), 'utf8'),
+    context,
+  );
+  runInContext(
     readFileSync(new URL('../web/optical-switch.js', import.meta.url), 'utf8'),
     context,
   );
