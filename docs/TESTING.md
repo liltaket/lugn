@@ -7,6 +7,45 @@ For implemented music ownership, restart, clock and reconnect coverage, see
 future capabilities; source-context ownership and durable routines are not
 implemented guarantees.
 
+## Test layout and CI
+
+Tests live in `tests/` as one vitest file per subject (`*.test.ts`, a few
+`.test.mjs` for plain-JavaScript scripts), plus the shell tests
+`tests/install-*.test.sh`. Shared builders and fakes are in `tests/support/`;
+use them instead of copying a setup into a new file:
+
+| Module                            | Gives                                                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `async.ts`                        | `flush(rounds)` microtask turns, `deferred()`                                                                             |
+| `net.ts`                          | `freePort()` (TCP) and `freeUdpPort()` on 127.0.0.1                                                                       |
+| `browser-script.ts`               | `runBrowserScript(context, 'web/x.js')`: runs a browser script in a vm context under its file name, so coverage counts it |
+| `lighting.ts`                     | the engine builder for lighting, scene and presence tests                                                                 |
+| `music.ts`                        | `musicRoom()`: an engine with music players on a `FakeClock`, simulated or Home Assistant adapter                         |
+| `govee-engine.ts`                 | the Govee preset engine and socket stack                                                                                  |
+| `mqtt.ts`                         | fake MQTT port and runtime subscribers                                                                                    |
+| `runtime.ts`                      | the whole runtime with fake Home Assistant, MQTT and config directory                                                     |
+| `hub-dom.ts`, `hub-server.ts`     | fake DOM for `src/ui/display.js`, display server on a free port                                                           |
+| `panel-dom.ts`                    | fake DOM for the `web/` panel scripts                                                                                     |
+| `photo-camera.ts`                 | operator server, panel sign-in and camera stack                                                                           |
+| `fake-lamp15.ts`, `fake-lb100.ts` | the lamp firmwares on a fake LAN                                                                                          |
+
+`npm run check` runs format, lint, typecheck, vitest and the install-script
+tests. `npm run test:coverage` runs vitest with v8 coverage over `src/`,
+`web/` and the browser extension (`coverage/index.html`). Tests that cut
+functions out of `web/app.js` run edited text, so that file is not counted.
+
+GitHub Actions run on pull requests and pushes to `main`, each only when its
+paths change, and cancel a run superseded by a newer push:
+
+- **Node** (`.github/workflows/node.yml`): `npm run check`, and in parallel
+  the coverage run, whose report is uploaded as the `coverage` artifact with
+  totals on the run page. Changes that touch only Rust, C or Python skip it.
+- **Linux desktop agent** (`linux-agent.yml`): the `agents/linux` crate with
+  its MQTT, D-Bus and install tests.
+- **Hub pointer agent**, **Photo brain**, **Ambilight**: `cargo fmt --check`,
+  `clippy -D warnings` and `cargo test` for each crate; Ambilight also runs the
+  web UI Python tests and the LB100 and lamp15 firmware host tests.
+
 ## Deterministic domain tests
 
 Use an injectable clock and simulated events.

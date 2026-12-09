@@ -1,4 +1,3 @@
-import { createServer } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
@@ -27,6 +26,8 @@ import {
 } from '../src/core/lamp15-ambilight.js';
 import type { LightingScene } from '../src/core/schemas.js';
 import { LugnDisplayServer } from '../src/runtime/display-server.js';
+import { flush } from './support/async.js';
+import { freePort } from './support/net.js';
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -123,10 +124,6 @@ const scene = (id: string, dynamic?: 'music' | 'adaptive'): LightingScene => ({
   ...(dynamic ? { dynamic } : {}),
 });
 
-const flush = async () => {
-  for (let i = 0; i < 60; i++) await Promise.resolve();
-};
-
 async function room() {
   const clock = new FakeClock(Date.parse('2026-11-22T11:00:00Z'));
   const engine = new LugnEngine(clock, {
@@ -215,17 +212,18 @@ async function room() {
     for (let left = ms; left > 0; left -= 500) {
       clock.advanceBy(Math.min(500, left));
       view?.();
-      await flush();
+      await flush(60);
     }
   };
+  // Dynamisk on, the computer at its desktop.
+  computer('desktop');
+  await engine.activateScene('scene.adaptive', user);
   return { clock, engine, dynamic, request, decisions, computer, run };
 }
 
 describe('AmbilightRequest with Dynamisk', () => {
   it('asks for cinema on a full-screen video and keeps the rear dim underneath', async () => {
     const r = await room();
-    r.computer('desktop');
-    await r.engine.activateScene('scene.adaptive', user);
     await r.run(2_000);
     expect(r.request.current().ambilight).toBe('off');
     const film = () => r.computer('video', { fullscreen: true });
@@ -257,8 +255,6 @@ describe('AmbilightRequest with Dynamisk', () => {
 
   it('prefers gaming, survives a short alt-tab and ends after leaveMs', async () => {
     const r = await room();
-    r.computer('desktop');
-    await r.engine.activateScene('scene.adaptive', user);
     const play = () => r.computer('gaming', { fullscreen: true });
     play();
     await r.run(8_000, play);
@@ -279,8 +275,6 @@ describe('AmbilightRequest with Dynamisk', () => {
 
   it('ends at once for a hand on the rear and for the music mode', async () => {
     const r = await room();
-    r.computer('desktop');
-    await r.engine.activateScene('scene.adaptive', user);
     const film = () => r.computer('video', { fullscreen: true });
     await r.run(8_000, film);
     expect(r.request.current().ambilight).toBe('cinema');
@@ -305,15 +299,6 @@ describe('AmbilightRequest with Dynamisk', () => {
     });
   });
 });
-
-async function freePort(): Promise<number> {
-  const finder = createServer();
-  await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
-  const address = finder.address();
-  if (!address || typeof address === 'string') throw new Error('No test port');
-  await new Promise<void>((resolve) => finder.close(() => resolve()));
-  return address.port;
-}
 
 describe('GET /api/lamp15/ambilight', () => {
   const token = 'ambilight-token-0123456789';

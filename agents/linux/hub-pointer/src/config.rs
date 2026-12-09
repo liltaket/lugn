@@ -12,106 +12,81 @@ use crate::gate::Policy;
 
 pub const TOKEN_ENV: &str = "LUGN_HUB_POINTER_TOKEN";
 
+/// The file as written; every key is optional.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 struct RawConfig {
-    #[serde(default = "default_listen")]
     listen: String,
-    #[serde(default)]
     token: Option<String>,
-    #[serde(default)]
     allowed_origins: Vec<String>,
-    #[serde(default = "default_hub_width_px")]
     hub_width_px: u32,
-    #[serde(default = "default_entry_slack_px")]
     entry_slack_px: u32,
-    #[serde(default = "default_entry_push_px")]
     entry_push_px: u32,
-    #[serde(default = "default_entry_timeout_ms")]
     entry_timeout_ms: u64,
-    #[serde(default = "default_gain")]
     gain: f64,
-    #[serde(default = "default_log_latency")]
     log_latency: bool,
-    #[serde(default = "default_suppress_effects")]
     suppress_effects: Vec<String>,
-    #[serde(default = "default_game_app_ids")]
     game_app_ids: Vec<String>,
-    #[serde(default = "default_fullscreen_ok_app_ids")]
     fullscreen_ok_app_ids: Vec<String>,
-    #[serde(default = "default_exit_on_key")]
     exit_on_key: bool,
 }
 
-fn default_listen() -> String {
-    "0.0.0.0:8791".into()
-}
-fn default_hub_width_px() -> u32 {
-    480
-}
-fn default_entry_slack_px() -> u32 {
-    40
-}
-fn default_entry_push_px() -> u32 {
-    40
-}
-fn default_entry_timeout_ms() -> u64 {
-    350
-}
-fn default_gain() -> f64 {
-    2.0
-}
-fn default_log_latency() -> bool {
-    true
-}
-fn default_exit_on_key() -> bool {
-    true
-}
 fn strings(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
-fn default_suppress_effects() -> Vec<String> {
-    strings(&["shakecursor"])
-}
-fn default_game_app_ids() -> Vec<String> {
-    strings(&[
-        "gamescope",
-        "lutris",
-        "heroic",
-        "net.lutris.Lutris",
-        "com.heroicgameslauncher.hgl",
-        "steam_proton",
-        "minecraft-launcher",
-        "retroarch",
-        "org.libretro.RetroArch",
-    ])
-}
-fn default_fullscreen_ok_app_ids() -> Vec<String> {
-    strings(&[
-        "zen",
-        "zen-browser",
-        "app.zen_browser.zen",
-        "firefox",
-        "firefox_firefox",
-        "org.mozilla.firefox",
-        "chromium",
-        "google-chrome",
-        "brave-browser",
-        "com.brave.Browser",
-        "vivaldi-stable",
-        "mpv",
-        "vlc",
-        "org.videolan.VLC",
-        "celluloid",
-        "io.github.celluloid_player.Celluloid",
-        "org.kde.haruna",
-        "kodi",
-        "plex",
-        "com.github.iwalton3.jellyfin-media-player",
-        "org.jellyfin.JellyfinDesktop",
-        "freetube",
-        "io.freetubeapp.FreeTube",
-    ])
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:8791".into(),
+            token: None,
+            allowed_origins: Vec::new(),
+            hub_width_px: 480,
+            entry_slack_px: 40,
+            entry_push_px: 40,
+            entry_timeout_ms: 350,
+            gain: 2.0,
+            log_latency: true,
+            suppress_effects: strings(&["shakecursor"]),
+            game_app_ids: strings(&[
+                "gamescope",
+                "lutris",
+                "heroic",
+                "net.lutris.Lutris",
+                "com.heroicgameslauncher.hgl",
+                "steam_proton",
+                "minecraft-launcher",
+                "retroarch",
+                "org.libretro.RetroArch",
+            ]),
+            fullscreen_ok_app_ids: strings(&[
+                "zen",
+                "zen-browser",
+                "app.zen_browser.zen",
+                "firefox",
+                "firefox_firefox",
+                "org.mozilla.firefox",
+                "chromium",
+                "google-chrome",
+                "brave-browser",
+                "com.brave.Browser",
+                "vivaldi-stable",
+                "mpv",
+                "vlc",
+                "org.videolan.VLC",
+                "celluloid",
+                "io.github.celluloid_player.Celluloid",
+                "org.kde.haruna",
+                "kodi",
+                "plex",
+                "com.github.iwalton3.jellyfin-media-player",
+                "org.jellyfin.JellyfinDesktop",
+                "freetube",
+                "io.freetubeapp.FreeTube",
+            ]),
+            exit_on_key: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

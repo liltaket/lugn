@@ -62,7 +62,7 @@ The detailed presence/continuity path is included in this implementation because
 - command attribution must account for fade trajectories and settling time.
 - self-generated WiiM feedback must not create false passive/manual state.
 - explicit user changes should be respected.
-- confirmed-empty pauses music; eligible room entry may resume recent context or start Spotify DJ preset 1 between 06:00 and 23:00, but never automatically starts or resumes playback from 23:00 until 06:00 (Europe/Stockholm).
+- confirmed-empty pauses music; eligible room entry may resume recent context or start Spotify DJ preset 1 between 05:45 and 23:00, but never automatically starts or resumes playback from 23:00 until 05:45 (Europe/Stockholm). (Originally 06:00; moved so a wake at quarter to six can start its music.)
 - automatic music volume follows the Stockholm daily curve and applies a further 10-point reduction when the room reports more than one person.
 
 ### Routines

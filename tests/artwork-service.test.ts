@@ -10,6 +10,7 @@ import {
   type RoomState,
 } from '../src/core/schemas.js';
 import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
+import { deferred, flush } from './support/async.js';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBZkAAAAASUVORK5CYII=',
@@ -18,6 +19,10 @@ const png = Buffer.from(
 const picture =
   '/api/media_player_proxy/media_player.room?token=ha_image_token';
 const prefix = '/ui/api/artwork/';
+const twoPlayers = {
+  'music.room': 'media_player.room',
+  'music.desk': 'media_player.desk',
+};
 function state(): RoomState {
   const engine = new LugnEngine(new FakeClock(), {
     music: { targets: { 'music.room': [] } },
@@ -37,9 +42,26 @@ function state(): RoomState {
 }
 const image = () =>
   new Response(png, { headers: { 'content-type': 'image/png' } });
-async function settle() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
+const settle = () => flush(40);
+/** A transport whose first answer waits for `resolve`; later ones are images. */
+function firstHeld() {
+  const first = deferred<Response>();
+  const transport = vi
+    .fn()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(async () => image());
+  return { transport, resolve: first.resolve };
 }
+const haMusic = () =>
+  new HomeAssistantMusicAdapter(
+    {
+      baseUrl: 'http://ha.test',
+      token: 'private',
+      entities: { 'music.room': { entityId: 'media_player.room' } },
+    },
+    vi.fn(),
+    new FakeClock(),
+  );
 function setup(
   options: Partial<
     ConstructorParameters<typeof HomeAssistantArtworkService>[0]
@@ -91,15 +113,7 @@ describe('HA metadata extraction', () => {
       title: 'Song',
     };
     expect(MusicObservationValuesSchema.parse(legacy)).toEqual(legacy);
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.test',
-        token: 'private',
-        entities: { 'music.room': { entityId: 'media_player.room' } },
-      },
-      vi.fn(),
-      new FakeClock(),
-    );
+    const adapter = haMusic();
     const listener = vi.fn();
     adapter.subscribe(listener);
     adapter.acceptState({
@@ -241,19 +255,8 @@ describe('local-first artwork projection', () => {
   });
 
   it('does not publish slow previous-track completion as current artwork', async () => {
-    let resolve!: (value: Response) => void;
-    const s = setup(
-      {},
-      vi
-        .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise<Response>((r) => {
-              resolve = r;
-            }),
-        )
-        .mockImplementation(async () => image()),
-    );
+    const { transport, resolve } = firstHeld();
+    const s = setup({}, transport);
     url(s);
     await settle();
     s.state.music.devices['music.room']!.observed.title = 'Song B';
@@ -508,25 +511,8 @@ describe('bounded cache and concurrency', () => {
     }
   });
   it('deduplicates in-flight requests and bounds concurrency across targets', async () => {
-    let resolve!: (value: Response) => void;
-    const s = setup(
-      {
-        maxConcurrent: 1,
-        entities: {
-          'music.room': 'media_player.room',
-          'music.desk': 'media_player.desk',
-        },
-      },
-      vi
-        .fn()
-        .mockImplementationOnce(
-          () =>
-            new Promise<Response>((r) => {
-              resolve = r;
-            }),
-        )
-        .mockImplementation(async () => image()),
-    );
+    const { transport, resolve } = firstHeld();
+    const s = setup({ maxConcurrent: 1, entities: twoPlayers }, transport);
     s.state.music.devices['music.desk'] = structuredClone(
       s.state.music.devices['music.room']!,
     );
@@ -576,18 +562,17 @@ describe('HA path-prefix and lifecycle regressions', () => {
     expect(s.fetch).not.toHaveBeenCalled();
   });
   it('drops in-flight artwork when identity changes, including A → B → A', async () => {
-    let resolve!: (response: Response) => void;
-    const s = setup(
-      {},
-      () =>
-        new Promise<Response>((r) => {
-          resolve = r;
-        }),
-    );
+    // Each request waits; only the first is answered.
+    const answers: Array<(response: Response) => void> = [];
+    const s = setup({}, () => {
+      const answer = deferred<Response>();
+      answers.push(answer.resolve);
+      return answer.promise;
+    });
     url(s);
     await settle();
     s.metadata.generation = 3; // Adapter observed B, then A before the next projection.
-    resolve(image());
+    answers[0]!(image());
     await settle();
     expect(url(s)).toBeNull();
     await settle();
@@ -598,13 +583,7 @@ describe('HA path-prefix and lifecycle regressions', () => {
   });
   it('does not let cache memory pressure trigger an endless current-player refetch loop', async () => {
     for (const limits of [{ maxEntries: 1 }, { maxBytes: png.length }]) {
-      const s = setup({
-        ...limits,
-        entities: {
-          'music.room': 'media_player.room',
-          'music.desk': 'media_player.desk',
-        },
-      });
+      const s = setup({ ...limits, entities: twoPlayers });
       s.state.music.devices['music.desk'] = structuredClone(
         s.state.music.devices['music.room']!,
       );
@@ -640,15 +619,7 @@ describe('HA path-prefix and lifecycle regressions', () => {
     expect(changed.fetch).not.toHaveBeenCalled();
   });
   it('keeps private HA identity stable across volume updates, advances on A → B → A, and rejects stale state', () => {
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.test',
-        token: 'private',
-        entities: { 'music.room': { entityId: 'media_player.room' } },
-      },
-      vi.fn(),
-      new FakeClock(),
-    );
+    const adapter = haMusic();
     const observe = (title: string, last_updated: string, volume: number) =>
       adapter.acceptState({
         entity_id: 'media_player.room',

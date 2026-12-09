@@ -27,13 +27,7 @@ const NUMBERED = 9;
 /** A finger or a hand moves a little when it clicks. */
 const DRAG_PX = 4;
 
-const el = (id) => document.getElementById(id);
-function node(tag, className = '', text = '') {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text) element.textContent = text;
-  return element;
-}
+const { el, node } = window.lugnKit;
 const percent = (value) => `${(value * 100).toFixed(3)}%`;
 const cropUrl = (face) =>
   `${API}/faces/${face.id}.jpg?b=${[face.x, face.y, face.w, face.h]

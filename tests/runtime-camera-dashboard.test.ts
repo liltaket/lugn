@@ -1,5 +1,4 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -14,6 +13,8 @@ import {
 } from '../src/core/cameras.js';
 import { CameraSettingsStore } from '../src/runtime/camera-settings-store.js';
 import { startRuntime } from '../src/runtime/main.js';
+import { flush } from './support/async.js';
+import { freePort } from './support/net.js';
 class FakeSocket implements HomeAssistantSocket {
   sent: string[] = [];
   listeners = new Map<
@@ -50,16 +51,7 @@ class FakeSocket implements HomeAssistantSocket {
     this.listeners.get('error')?.forEach((listener) => listener());
   }
 }
-const settle = async () => {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
-};
-async function freePort() {
-  const socket = createServer();
-  await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
-  const port = (socket.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => socket.close(() => resolve()));
-  return port;
-}
+const settle = () => flush(30);
 it('composes private camera settings and trusts only successfully seeded authenticated HA observations', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'lugn-camera-runtime-'));
   const port = await freePort();

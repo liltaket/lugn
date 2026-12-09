@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ComputerOpticalMqttAdapter,
   ComputerOpticalStateSchema,
-  type ComputerOpticalMqttPort,
   type ComputerOpticalState,
 } from '../src/adapters/computer-optical-mqtt.js';
 import {
@@ -24,6 +23,7 @@ import {
   type OpticalSwitchSettings,
 } from '../src/core/optical-switch-settings.js';
 import { OpticalSwitchSettingsStore } from '../src/runtime/optical-switch-settings-store.js';
+import { FakeMqttPort } from './support/mqtt.js';
 
 const defaults = defaultOpticalSwitchSettings();
 const changed: OpticalSwitchSettings = {
@@ -234,68 +234,37 @@ describe('optical switch settings', () => {
       expect(base.request).toHaveBeenCalledOnce();
     });
 
-    it('saves through the route and answers with the new generation', async () => {
-      const { api, service } = await fixture();
-      const result = (await api.request(
-        'optical/settings',
-        {
-          deviceId: 'kuffe',
-          settings: changed,
-          expectedGeneration: service.generation(),
-        },
-        invocation,
-      )) as { generation: string };
-      expect(result.generation).toBe(service.generation());
-      expect(service.effective('kuffe')).toEqual(changed);
-    });
-
-    it('maps conflicts and unknown computers to request errors, and rejects bad bodies', async () => {
+    it('saves through the route, maps conflicts and unknown computers to request errors, and rejects bad bodies', async () => {
       const { api, service } = await fixture();
       const generation = service.generation();
-      await api.request(
-        'optical/settings',
-        {
-          deviceId: 'kuffe',
-          settings: changed,
-          expectedGeneration: generation,
-        },
-        invocation,
-      );
-      await expect(
+      const save = (body: Record<string, unknown>) =>
         api.request(
           'optical/settings',
-          {
-            deviceId: 'kuffe',
-            settings: defaults,
-            expectedGeneration: generation,
-          },
+          { deviceId: 'kuffe', expectedGeneration: generation, ...body },
           invocation,
-        ),
-      ).rejects.toMatchObject({
+        );
+      const result = (await save({ settings: changed })) as {
+        generation: string;
+      };
+      expect(result.generation).toBe(service.generation());
+      expect(service.effective('kuffe')).toEqual(changed);
+      await expect(save({ settings: defaults })).rejects.toMatchObject({
         status: 409,
         code: 'optical_settings_changed',
       });
+      const current = service.generation();
       await expect(
-        api.request(
-          'optical/settings',
-          {
-            deviceId: 'ghost',
-            settings: defaults,
-            expectedGeneration: service.generation(),
-          },
-          invocation,
-        ),
+        save({
+          deviceId: 'ghost',
+          settings: defaults,
+          expectedGeneration: current,
+        }),
       ).rejects.toBeInstanceOf(ExperienceRequestError);
       await expect(
-        api.request(
-          'optical/settings',
-          {
-            deviceId: 'kuffe',
-            settings: { ...defaults, wiimHost: '8.8.8.8' },
-            expectedGeneration: service.generation(),
-          },
-          invocation,
-        ),
+        save({
+          settings: { ...defaults, wiimHost: '8.8.8.8' },
+          expectedGeneration: current,
+        }),
       ).rejects.toBeInstanceOf(ZodError);
     });
 
@@ -337,29 +306,10 @@ function state(
   };
 }
 
-class Port implements ComputerOpticalMqttPort {
-  handlers = new Map<
-    string,
-    (topic: string, payload: unknown, metadata: { retain: boolean }) => void
-  >();
-  publish = vi
-    .fn<ComputerOpticalMqttPort['publish']>()
-    .mockResolvedValue(undefined);
-  subscribe(
-    topic: string,
-    _options: { qos: 0 | 1 },
-    handler: (
-      topic: string,
-      payload: unknown,
-      metadata: { retain: boolean },
-    ) => void,
-  ): () => void {
-    this.handlers.set(topic, handler);
-    return () => this.handlers.delete(topic);
-  }
+class Port extends FakeMqttPort {
   emit(payload: unknown, retain = false): void {
-    const topic = `${ROOT}/state`;
-    this.handlers.get(topic)?.(topic, JSON.stringify(payload), { retain });
+    // Always JSON, as the agent sends it: a bare string arrives quoted.
+    this.deliver(`${ROOT}/state`, JSON.stringify(payload), retain);
   }
 }
 

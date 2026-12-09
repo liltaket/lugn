@@ -30,6 +30,10 @@ The custom room dashboard provides:
 - Play/pause.
 - Volume down/up in 5 percentage-point steps.
 
+The monitor light bar's wireless dial is a volume knob by default: turn for
+the volume, press for play/pause, double press for the next track (see
+[LIGHTING § The wireless dial](LIGHTING.md#the-wireless-dial-a-whole-room-control)).
+
 The capability API includes `music.getState`, `music.getPolicy`, `music.play`, `music.pause`,
 `music.setVolume` (0..1), `music.setVolumeAuthority`, `music.fadeVolume`, `music.cancelFade`, and
 `music.selectSource`. Fade requests use `{ target, volume, durationMs }`, with a
@@ -259,7 +263,7 @@ Human volume retries require the same live manual hold. Explicit automation
 handback cancels them; temporary BILRESA all-off/restore retains a valid hold.
 Automatic volume additionally requires occupied/non-away/enabled policy and the
 same person/day target and context. Automatic Play requires occupied/non-away,
-06:00–23:00 Stockholm time, a clear Pause hold and the original entry context.
+05:45–23:00 Stockholm time, a clear Pause hold and the original entry context.
 An automatic empty-room Pause is retried only while still confirmed empty; an
 away Pause only while still away. Unknown, return or home recovery cancels old
 work, even without a replacement command. Repeated identical samples do not
@@ -286,7 +290,7 @@ HA/WiiM timing and physical behavior remain subject to the protocol below and
 
 1. A confirmed room-empty transition pauses each configured player and records
    whether it was playing so a short return can preserve continuity.
-2. A confirmed room-entry transition from `confirmed_empty`, from 06:00 until 23:00
+2. A confirmed room-entry transition from `confirmed_empty`, from 05:45 until 23:00
    Europe/Stockholm time, resumes only an eligible Lugn-owned pause within 20
    minutes. A silent or uncertain short return does not start DJ. Receiver
    resume requires confirmed pause feedback and the same known source; a pending
@@ -295,8 +299,9 @@ HA/WiiM timing and physical behavior remain subject to the protocol below and
    entry can start Spotify DJ preset 1 for receiver playback if nothing is
    playing. A computer-routed input retains its separate lease-based behavior
    and does not fall back to DJ.
-3. From 23:00 until 06:00 (Europe/Stockholm), including after midnight, Lugn
-   does not automatically start or resume playback. Reaching 06:00 alone
+3. From 23:00 until 05:45 (Europe/Stockholm), including after midnight, Lugn
+   does not automatically start or resume playback. The early end leaves room
+   for a wake at quarter to six (see [Bedtime](BEDTIME.md)). Reaching 05:45 alone
    does not start music; a new eligible entry is required.
 4. A Home Assistant `away` observation immediately pauses currently playing
    music, prevents later presence-driven starts/resumes, and cancels automatic
@@ -440,7 +445,7 @@ The playback policy snapshot exposes typed `activityReason`, `entryEligible`,
 confirmed entry from empty**, not that playback is currently active or may start
 immediately. It can be true while the room is empty and waiting for entry.
 Occupied startup/repeated occupancy waits for a new entry. Pause, away, unknown
-room presence and quiet hours suppress eligibility; quiet hours are 23:00–06:00
+room presence and quiet hours suppress eligibility; quiet hours are 23:00–05:45
 in Europe/Stockholm. Availability suppression matches the existing restored
 continuity guard; ordinary playback entry does not acquire a new availability
 rule. The volume enable switch does not disable playback.

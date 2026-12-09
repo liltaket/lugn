@@ -128,6 +128,8 @@ let presetBusy = false;
 let presetReturnFocus = null;
 let presetConfirmationAction = null;
 let routineDraft = null;
+let wakeDraft = null;
+let wakeOriginal = null;
 let routineOriginal = null;
 let routineGeneration = null;
 let routinePreviewRevision = 0;
@@ -251,6 +253,21 @@ function setLoginError(message, tokenRejected = false) {
   else tokenInput.removeAttribute('aria-invalid');
 }
 
+// The token form takes input again; with Clerk its own sign-in does.
+function enableLoginForm() {
+  tokenInput.disabled = authProvider === 'clerk';
+  loginSubmit.disabled = authProvider === 'clerk';
+  loginSubmit.textContent = 'Anslut';
+}
+
+// Clerk's login shows one of a status line, its sign-in form or the retry button.
+function showClerk({ status = null, signIn = false, retry = false }) {
+  if (status !== null) clerkStatus.textContent = status;
+  clerkStatus.hidden = status === null;
+  clerkSignInTarget.hidden = !signIn;
+  clerkRetry.hidden = !retry;
+}
+
 function updateLoginPresentation() {
   const isClerk = authProvider === 'clerk';
   loginInitialStatus.hidden = authConfigLoaded;
@@ -316,28 +333,21 @@ function showLogin(message = '') {
   dashboardView.hidden = true;
   loginView.hidden = false;
   logoutButton.hidden = true;
-  tokenInput.disabled = authProvider === 'clerk';
-  loginSubmit.disabled = authProvider === 'clerk';
-  loginSubmit.textContent = 'Anslut';
+  enableLoginForm();
   tokenInput.value = '';
   updateLoginPresentation();
   setLoginError(message);
   if (authProvider === 'clerk') {
     if (clerkSignOutPending) {
-      clerkStatus.textContent =
-        'Lugn-sessionen är avslutad. Logga ut från Clerk för att slutföra.';
-      clerkStatus.hidden = false;
-      clerkSignInTarget.hidden = true;
-      clerkRetry.hidden = false;
+      showClerk({
+        status:
+          'Lugn-sessionen är avslutad. Logga ut från Clerk för att slutföra.',
+        retry: true,
+      });
     } else if (clerkClient?.session) {
-      clerkStatus.textContent = 'Slutför inloggningen till Lugn.';
-      clerkStatus.hidden = false;
-      clerkSignInTarget.hidden = true;
-      clerkRetry.hidden = true;
+      showClerk({ status: 'Slutför inloggningen till Lugn.' });
     } else {
-      clerkStatus.hidden = true;
-      clerkSignInTarget.hidden = false;
-      clerkRetry.hidden = true;
+      showClerk({ signIn: true });
       mountClerkSignIn();
     }
   }
@@ -373,10 +383,7 @@ async function startSession(credential, automatic) {
   setLoginError('');
   setLiveStatus('Skapar session', 'warn');
   if (authProvider === 'clerk') {
-    clerkStatus.textContent = 'Verifierar inloggningen med Lugn…';
-    clerkStatus.hidden = false;
-    clerkSignInTarget.hidden = true;
-    clerkRetry.hidden = true;
+    showClerk({ status: 'Verifierar inloggningen med Lugn…' });
     if (clerkSignInMounted) {
       clerkClient?.unmountSignIn?.(clerkSignInTarget);
       clerkSignInMounted = false;
@@ -431,21 +438,16 @@ async function startSession(credential, automatic) {
     if (automatic && !tokenRequired && authProvider === 'token')
       setLoginError('Den lokala sessionen kunde inte skapas. Försök igen.');
     if (authProvider === 'clerk') {
-      clerkStatus.hidden = true;
-      clerkSignInTarget.hidden = true;
-      clerkRetry.hidden = true;
       if (clerkClient?.session) {
         clerkRetry.textContent = clerkAccountRejected
           ? 'Byt Clerk-konto'
           : 'Försök igen';
-        clerkRetry.hidden = false;
-      } else clerkSignInTarget.hidden = false;
+        showClerk({ retry: true });
+      } else showClerk({ signIn: true });
     }
     setLiveStatus('Inte ansluten', 'bad');
   } finally {
-    tokenInput.disabled = authProvider === 'clerk';
-    loginSubmit.disabled = authProvider === 'clerk';
-    loginSubmit.textContent = 'Anslut';
+    enableLoginForm();
     loginSubmit.removeAttribute('aria-busy');
   }
 }
@@ -619,11 +621,10 @@ function mountClerkSignIn() {
     });
     clerkSignInMounted = true;
   } catch {
-    clerkStatus.textContent =
-      'Clerk kunde inte visa inloggningen. Försök igen.';
-    clerkStatus.hidden = false;
-    clerkSignInTarget.hidden = true;
-    clerkRetry.hidden = false;
+    showClerk({
+      status: 'Clerk kunde inte visa inloggningen. Försök igen.',
+      retry: true,
+    });
   }
 }
 
@@ -663,9 +664,7 @@ async function exchangeClerkSession(automatic) {
         ? error.message
         : 'Clerk-sessionen kunde inte skickas till Lugn. Försök igen.',
     );
-    clerkStatus.hidden = true;
-    clerkSignInTarget.hidden = true;
-    clerkRetry.hidden = false;
+    showClerk({ retry: true });
     setLiveStatus('Inte ansluten', 'bad');
   } finally {
     clerkExchangeInProgress = false;
@@ -833,11 +832,11 @@ async function restoreSessionOnStartup() {
                 'warn',
               );
             } else {
-              clerkStatus.textContent =
-                'Clerk kunde inte starta. Kontrollera anslutningen och försök igen.';
-              clerkStatus.hidden = false;
-              clerkSignInTarget.hidden = true;
-              clerkRetry.hidden = false;
+              showClerk({
+                status:
+                  'Clerk kunde inte starta. Kontrollera anslutningen och försök igen.',
+                retry: true,
+              });
             }
           });
         return;
@@ -874,9 +873,7 @@ async function restoreSessionOnStartup() {
       await startSession('', true);
       return;
     }
-    tokenInput.disabled = false;
-    loginSubmit.disabled = false;
-    loginSubmit.textContent = 'Anslut';
+    enableLoginForm();
     setLiveStatus('Inloggning krävs');
   } catch (error) {
     if (!authConfigLoaded) {
@@ -895,17 +892,15 @@ async function restoreSessionOnStartup() {
     }
     updateLoginPresentation();
     if (authProvider === 'clerk') {
-      clerkStatus.textContent =
-        'Clerk kunde inte starta. Kontrollera anslutningen och försök igen.';
-      clerkStatus.hidden = false;
-      clerkSignInTarget.hidden = true;
-      clerkRetry.hidden = false;
+      showClerk({
+        status:
+          'Clerk kunde inte starta. Kontrollera anslutningen och försök igen.',
+        retry: true,
+      });
     }
     tokenRequired = true;
     updateLoginPresentation();
-    tokenInput.disabled = authProvider === 'clerk';
-    loginSubmit.disabled = authProvider === 'clerk';
-    loginSubmit.textContent = 'Anslut';
+    enableLoginForm();
     setLoginError(
       error instanceof Error
         ? error.message
@@ -1006,10 +1001,7 @@ async function switchClerkAccount() {
     setLoginError(
       'Clerk kunde inte logga ut. Kontrollera anslutningen och försök igen.',
     );
-    clerkStatus.textContent = 'Utloggningen från Clerk väntar.';
-    clerkStatus.hidden = false;
-    clerkSignInTarget.hidden = true;
-    clerkRetry.hidden = false;
+    showClerk({ status: 'Utloggningen från Clerk väntar.', retry: true });
   } finally {
     clerkRetry.disabled = false;
     clerkRetry.removeAttribute('aria-busy');
@@ -1033,10 +1025,7 @@ async function retryClerkSignOut() {
     setLoginError(
       'Lugn-sessionen är avslutad, men Clerk kunde inte loggas ut. Kontrollera anslutningen och försök igen.',
     );
-    clerkStatus.textContent = 'Utloggningen från Clerk väntar.';
-    clerkStatus.hidden = false;
-    clerkSignInTarget.hidden = true;
-    clerkRetry.hidden = false;
+    showClerk({ status: 'Utloggningen från Clerk väntar.', retry: true });
   } finally {
     clerkRetry.disabled = false;
     clerkRetry.removeAttribute('aria-busy');
@@ -1197,17 +1186,23 @@ function stopLiveUpdates() {
   pollTimer = null;
 }
 
+// A Clerk session renews itself (returns true); a token session signs in again.
+function handleExpiredSession() {
+  if (authProvider === 'clerk' && clerkClient?.session) {
+    if (!sessionRenewInProgress) void renewClerkSession();
+    return true;
+  }
+  showLogin('Sessionen har gått ut. Logga in igen.');
+  return false;
+}
+
 async function refreshOverview() {
   try {
     await fetchOverview();
     render();
   } catch (error) {
     if (error instanceof SessionExpiredError) {
-      if (authProvider === 'clerk' && clerkClient?.session) {
-        if (!sessionRenewInProgress) void renewClerkSession();
-        return;
-      }
-      showLogin('Sessionen har gått ut. Logga in igen.');
+      handleExpiredSession();
       return;
     }
     setLiveStatus('Kan inte hämta status', 'bad');
@@ -1288,15 +1283,11 @@ async function invokeCapability(capability, input, actionKey) {
       }, 2000);
   } catch (error) {
     if (error instanceof SessionExpiredError) {
-      if (authProvider === 'clerk' && clerkClient?.session) {
-        if (!sessionRenewInProgress) void renewClerkSession();
+      if (handleExpiredSession())
         setActionMessage(
           'Sessionen förnyas. Försök skicka ändringen igen när den är klar.',
           'warn',
         );
-        return;
-      }
-      showLogin('Sessionen har gått ut. Logga in igen.');
       return;
     }
     setActionMessage(
@@ -2375,32 +2366,21 @@ function renderComputer(deviceId, observation = {}, detailsOpen = false) {
 
   const observed = observation.observed ?? {};
   const readings = node('dl', 'computer-readings');
-  appendReading(
-    readings,
-    'Låsning',
-    computerBooleanLabel(observed.locked, 'Låst', 'Olåst'),
-  );
-  appendReading(
-    readings,
-    'Datoraktivitet',
-    computerBooleanLabel(observed.idle, 'Inaktiv', 'Aktiv'),
-  );
-  appendReading(
-    readings,
-    'Helskärm',
-    computerBooleanLabel(observed.fullscreen, 'Ja', 'Nej'),
-  );
-  appendReading(
-    readings,
-    'Ljud',
-    observed.audio === null || observed.audio === undefined
-      ? 'Okänt'
-      : computerBooleanLabel(
-          observed.audio.playing,
-          'Ljud spelas',
-          'Ljud spelas inte',
-        ),
-  );
+  appendReadings(readings, [
+    ['Låsning', computerBooleanLabel(observed.locked, 'Låst', 'Olåst')],
+    ['Datoraktivitet', computerBooleanLabel(observed.idle, 'Inaktiv', 'Aktiv')],
+    ['Helskärm', computerBooleanLabel(observed.fullscreen, 'Ja', 'Nej')],
+    [
+      'Ljud',
+      observed.audio === null || observed.audio === undefined
+        ? 'Okänt'
+        : computerBooleanLabel(
+            observed.audio.playing,
+            'Ljud spelas',
+            'Ljud spelas inte',
+          ),
+    ],
+  ]);
   article.append(readings);
 
   const activity = node('dl', 'computer-activity');
@@ -2422,31 +2402,16 @@ function renderComputerDetails(deviceId, observed, detailsOpen) {
   details.append(summary);
 
   const readings = node('dl', 'computer-detail-readings');
-  appendReading(
-    readings,
-    'Internetåtkomst',
-    computerBooleanLabel(observed.networkOnline, 'Ja', 'Nej'),
-  );
-  appendReading(
-    readings,
-    'Aktiv app',
-    computerTextValue(observed.activeApplication?.id),
-  );
-  appendReading(
-    readings,
-    'Appklass',
-    computerTextValue(observed.activeApplication?.resourceClass),
-  );
-  appendReading(
-    readings,
-    'Ljudappar',
-    computerValuesLabel(observed.audio?.applications),
-  );
-  appendReading(
-    readings,
-    'Ljudroller',
-    computerValuesLabel(observed.audio?.roles),
-  );
+  appendReadings(readings, [
+    [
+      'Internetåtkomst',
+      computerBooleanLabel(observed.networkOnline, 'Ja', 'Nej'),
+    ],
+    ['Aktiv app', computerTextValue(observed.activeApplication?.id)],
+    ['Appklass', computerTextValue(observed.activeApplication?.resourceClass)],
+    ['Ljudappar', computerValuesLabel(observed.audio?.applications)],
+    ['Ljudroller', computerValuesLabel(observed.audio?.roles)],
+  ]);
   details.append(readings);
 
   const media = node('div', 'computer-media-list');
@@ -2471,20 +2436,14 @@ function renderComputerMedia(media) {
   item.append(heading);
 
   const readings = node('dl', 'computer-media-readings');
-  appendReading(readings, 'Titel', computerTextValue(media?.title));
-  appendReading(readings, 'Artist', computerValuesLabel(media?.artists));
-  appendReading(readings, 'Album', computerTextValue(media?.album));
-  appendReading(
-    readings,
-    'Innehållstyp',
-    computerTextValue(media?.contentType),
-  );
-  appendReading(readings, 'Mediaidentitet', computerTextValue(media?.identity));
-  appendReading(
-    readings,
-    'Skrivbordsapp',
-    computerTextValue(media?.desktopEntry),
-  );
+  appendReadings(readings, [
+    ['Titel', computerTextValue(media?.title)],
+    ['Artist', computerValuesLabel(media?.artists)],
+    ['Album', computerTextValue(media?.album)],
+    ['Innehållstyp', computerTextValue(media?.contentType)],
+    ['Mediaidentitet', computerTextValue(media?.identity)],
+    ['Skrivbordsapp', computerTextValue(media?.desktopEntry)],
+  ]);
   item.append(readings);
   return item;
 }
@@ -2594,34 +2553,27 @@ function renderMusicPlayer(target, device, commands, fade) {
       overview.health.integrations.home_assistant !== 'connected') ||
     newerPlaybackReport;
   const readings = node('dl', 'music-readings');
-  appendReading(
-    readings,
-    reportedOnly ? 'Senast rapporterad uppspelning' : 'Rapporterad uppspelning',
-    musicPlaybackLabel(observed.playback),
-  );
-  appendReading(
-    readings,
-    reportedOnly
-      ? 'Senast rapporterad titel'
-      : observed.playback === 'playing'
-        ? 'Nu spelas'
-        : 'Senaste titel',
-    typeof observed.title === 'string' && observed.title.trim()
-      ? observed.title
-      : 'Ingen titel rapporterad',
-  );
-  appendReading(
-    readings,
-    reportedOnly ? 'Senast rapporterad volym' : 'Rapporterad volym',
-    musicVolumeLabel(observed.volume),
-  );
-  appendReading(
-    readings,
-    reportedOnly ? 'Senast rapporterad källa' : 'Rapporterad källa',
-    typeof observed.source === 'string' && observed.source
-      ? observed.source
-      : 'Okänd',
-  );
+  const reported = reportedOnly ? 'Senast rapporterad' : 'Rapporterad';
+  appendReadings(readings, [
+    [`${reported} uppspelning`, musicPlaybackLabel(observed.playback)],
+    [
+      reportedOnly
+        ? 'Senast rapporterad titel'
+        : observed.playback === 'playing'
+          ? 'Nu spelas'
+          : 'Senaste titel',
+      typeof observed.title === 'string' && observed.title.trim()
+        ? observed.title
+        : 'Ingen titel rapporterad',
+    ],
+    [`${reported} volym`, musicVolumeLabel(observed.volume)],
+    [
+      `${reported} källa`,
+      typeof observed.source === 'string' && observed.source
+        ? observed.source
+        : 'Okänd',
+    ],
+  ]);
   article.append(readings);
 
   const controls = node('div', 'music-controls');
@@ -3031,45 +2983,27 @@ function renderLight(target, device, presenceState) {
   article.append(identity);
 
   const readings = node('dl', 'light-readings');
-  appendReading(
-    readings,
-    'Önskad ström',
-    formatPower(device.effectiveDesired?.power),
-    device.effectiveDesired?.power === undefined ? 'warn' : '',
-  );
-  appendReading(
-    readings,
-    'Rapporterad ström',
-    formatPower(device.observed?.power),
-    device.observed?.power === undefined ? 'warn' : '',
-  );
-  if (hasBrightness(device)) {
-    appendReading(
-      readings,
-      'Önskad ljusstyrka',
-      formatPercent(device.effectiveDesired?.brightness),
-      device.effectiveDesired?.brightness === undefined ? 'warn' : '',
-    );
-    appendReading(
-      readings,
-      'Rapporterad ljusstyrka',
-      formatPercent(device.observed?.brightness),
-      device.observed?.brightness === undefined ? 'warn' : '',
-    );
-  }
-  if (hasColorTemperature(device)) {
-    appendReading(
-      readings,
-      'Önskad färgtemperatur',
-      formatTemperature(device.effectiveDesired?.colorTemperature),
-      device.effectiveDesired?.colorTemperature === undefined ? 'warn' : '',
-    );
-    appendReading(
-      readings,
-      'Rapporterad färgtemperatur',
-      formatTemperature(device.observed?.colorTemperature),
-      device.observed?.colorTemperature === undefined ? 'warn' : '',
-    );
+  for (const [noun, key, format, shown] of [
+    ['ström', 'power', formatPower, true],
+    ['ljusstyrka', 'brightness', formatPercent, hasBrightness(device)],
+    [
+      'färgtemperatur',
+      'colorTemperature',
+      formatTemperature,
+      hasColorTemperature(device),
+    ],
+  ]) {
+    if (!shown) continue;
+    for (const [prefix, values] of [
+      ['Önskad', device.effectiveDesired],
+      ['Rapporterad', device.observed],
+    ])
+      appendReading(
+        readings,
+        `${prefix} ${noun}`,
+        format(values?.[key]),
+        values?.[key] === undefined ? 'warn' : '',
+      );
   }
   if (device.govee) appendGoveeReadings(readings, device.govee);
   article.append(readings);
@@ -3128,30 +3062,37 @@ function renderBrightnessControl(target, device, disabled) {
   const wrap = node('div', 'brightness-control');
   const current =
     device.effectiveDesired?.brightness ?? device.observed?.brightness;
-  const minus = node('button', 'adjust-button', '−10');
-  minus.type = 'button';
-  minus.disabled = disabled || !Number.isInteger(current) || current <= 0;
-  if (minus.disabled) {
-    if (disabled) {
-      minus.title = 'Justering tillfälligt inaktiverad';
-    } else if (!Number.isInteger(current)) {
-      minus.title = 'Okänd ljusstyrka';
-    } else {
-      minus.title = 'Redan på lägsta nivån';
+  const adjust = (delta) => {
+    const down = delta < 0;
+    const button = node('button', 'adjust-button', down ? '−10' : '+10');
+    button.type = 'button';
+    button.disabled =
+      disabled ||
+      !Number.isInteger(current) ||
+      (down ? current <= 0 : current >= 100);
+    if (button.disabled) {
+      if (disabled) {
+        button.title = 'Justering tillfälligt inaktiverad';
+      } else if (!Number.isInteger(current)) {
+        button.title = 'Okänd ljusstyrka';
+      } else {
+        button.title = down ? 'Redan på lägsta nivån' : 'Redan på högsta nivån';
+      }
     }
-  }
-  minus.setAttribute(
-    'aria-label',
-    `Sänk ljusstyrkan för ${displayTarget(target)} med 10 procentenheter`,
-  );
-  minus.dataset.focusKey = `adjust-down:${target}`;
-  minus.addEventListener('click', () => {
-    void invokeCapability(
-      'lighting.adjust',
-      { target, brightnessDelta: -10 },
-      `light:${target}`,
+    button.setAttribute(
+      'aria-label',
+      `${down ? 'Sänk' : 'Höj'} ljusstyrkan för ${displayTarget(target)} med 10 procentenheter`,
     );
-  });
+    button.dataset.focusKey = `${down ? 'adjust-down' : 'adjust-up'}:${target}`;
+    button.addEventListener('click', () => {
+      void invokeCapability(
+        'lighting.adjust',
+        { target, brightnessDelta: delta },
+        `light:${target}`,
+      );
+    });
+    return button;
+  };
 
   const slider = document.createElement('input');
   slider.type = 'range';
@@ -3185,32 +3126,7 @@ function renderBrightnessControl(target, device, disabled) {
     );
   });
 
-  const plus = node('button', 'adjust-button', '+10');
-  plus.type = 'button';
-  plus.disabled = disabled || !Number.isInteger(current) || current >= 100;
-  if (plus.disabled) {
-    if (disabled) {
-      plus.title = 'Justering tillfälligt inaktiverad';
-    } else if (!Number.isInteger(current)) {
-      plus.title = 'Okänd ljusstyrka';
-    } else {
-      plus.title = 'Redan på högsta nivån';
-    }
-  }
-  plus.setAttribute(
-    'aria-label',
-    `Höj ljusstyrkan för ${displayTarget(target)} med 10 procentenheter`,
-  );
-  plus.dataset.focusKey = `adjust-up:${target}`;
-  plus.addEventListener('click', () => {
-    void invokeCapability(
-      'lighting.adjust',
-      { target, brightnessDelta: 10 },
-      `light:${target}`,
-    );
-  });
-
-  wrap.append(minus, slider, value, plus);
+  wrap.append(adjust(-10), slider, value, adjust(10));
   return wrap;
 }
 
@@ -3221,6 +3137,11 @@ function appendReading(list, label, value, tone = '') {
   if (tone) result.dataset.tone = tone;
   item.append(result);
   list.append(item);
+}
+
+function appendReadings(list, rows) {
+  for (const [label, value, tone] of rows)
+    appendReading(list, label, value, tone);
 }
 
 function stateChip(label, tone) {
@@ -3958,6 +3879,7 @@ function initializeLugn2() {
     if (overview?.cameraDashboard) renderCameraWeb();
   };
   window.addEventListener('hashchange', () => navigate(true));
+  initializeWake();
   navigate();
   l2('routine-new').addEventListener('click', () => openRoutine());
   l2('routine-night').addEventListener('click', () =>
@@ -4705,6 +4627,348 @@ async function routineAction(id, action) {
       'Begäran mottagen. Körningsstatus visas från servern; enheternas rapporter bekräftar läget.';
   });
 }
+const WAKE_DAYS = [
+  'Måndag',
+  'Tisdag',
+  'Onsdag',
+  'Torsdag',
+  'Fredag',
+  'Lördag',
+  'Söndag',
+];
+const wakeDayFormat = new Intl.DateTimeFormat('sv-SE', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'Europe/Stockholm',
+});
+const wakeClockFormat = new Intl.DateTimeFormat('sv-SE', {
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'Europe/Stockholm',
+});
+const WAKE_REASONS = {
+  'Condition false: occupied': 'ingen var i rummet',
+  'Condition false: home': 'ingen var hemma',
+  'Scheduled context unavailable': 'borta eller tomt rum',
+  'Human intervention': 'avbruten av en manuell ändring',
+  'Cancelled explicitly': 'avbruten',
+  'Occurrence skipped': 'överhoppad',
+  'Occurrence snoozed': 'snoozad',
+  'Clock changed': 'klockan ändrades',
+  bedtime_lights_unavailable: 'lamporna svarade inte',
+  'Definition changed or disabled': 'inställningarna ändrades',
+};
+function wakeData() {
+  const value = overview?.routines?.bedtime;
+  return value && typeof value === 'object' && value.settings ? value : null;
+}
+function wakeDirty() {
+  return wakeDraft !== null && !same(wakeDraft, wakeOriginal);
+}
+function capitalized(text) {
+  return text.replace(/^./, (letter) => letter.toLocaleUpperCase('sv-SE'));
+}
+function wakeDateLabel(date) {
+  const [year, month, day] = date.split('-').map(Number);
+  return wakeDayFormat.format(Date.UTC(year, month - 1, day, 12));
+}
+function fillWakeForm(data) {
+  const settings = wakeDraft;
+  l2('wake-schedule-enabled').checked = settings.schedule.enabled;
+  const days = l2('wake-days');
+  if (!days.children.length)
+    WAKE_DAYS.forEach((name, index) => {
+      const row = node('div', 'wake-day');
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.id = `wake-day-${index}`;
+      const label = node('label', '', name);
+      label.htmlFor = toggle.id;
+      const time = document.createElement('input');
+      time.type = 'time';
+      time.id = `wake-day-time-${index}`;
+      time.setAttribute('aria-label', `Väcktid ${name.toLowerCase()}`);
+      row.append(toggle, label, time);
+      days.append(row);
+    });
+  settings.schedule.days.forEach((time, index) => {
+    l2(`wake-day-${index}`).checked = time !== null;
+    const input = l2(`wake-day-time-${index}`);
+    // An unchecked day keeps a suggested time ready for when it is turned on.
+    input.value = time ?? (input.value || (index < 5 ? '07:00' : '09:00'));
+  });
+  l2('wake-mode').value = settings.mode;
+  l2('wake-timing').value = settings.light.timing;
+  l2('wake-sunrise').value = String(settings.light.sunriseMinutes);
+  l2('wake-brightness').value = String(settings.light.brightness);
+  l2('wake-temperature').value = String(settings.light.colorTemperature);
+  const lights = l2('wake-lights');
+  const chosen = new Set(settings.light.targets ?? data.defaultTargets);
+  const choices = [...new Set([...data.lightChoices, ...chosen])];
+  lights.replaceChildren(node('legend', '', 'Lampor'));
+  for (const target of choices) {
+    const label = node('label', 'settings-toggle');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = target;
+    input.checked = chosen.has(target);
+    label.append(input, ` ${displayTarget(target)}`);
+    lights.append(label);
+  }
+  l2('wake-music').checked = settings.music.enabled;
+  l2('wake-music-at').value = settings.music.at;
+  l2('wake-music-offset').value = String(settings.music.offsetMinutes);
+  l2('wake-music-volume').value =
+    settings.music.volume === null
+      ? ''
+      : String(Math.round(settings.music.volume * 100));
+  l2('wake-after').checked = settings.after?.enabled !== false;
+  l2('wake-after-minutes').value = String(settings.after?.minutes ?? 30);
+  l2('wake-occupied').checked = settings.rules.requireOccupied;
+  l2('wake-grace').value = String(settings.rules.graceMinutes);
+  l2('wake-night').value = String(settings.night.fadeMinutes);
+}
+function readWakeForm() {
+  const data = wakeData();
+  if (!data || !wakeOriginal) return;
+  const number = (id) => Number(l2(id).value);
+  const checked = [...l2('wake-lights').querySelectorAll('input:checked')].map(
+    (input) => input.value,
+  );
+  const volume = l2('wake-music-volume').value.trim();
+  wakeDraft = {
+    schedule: {
+      enabled: l2('wake-schedule-enabled').checked,
+      days: WAKE_DAYS.map((_, index) =>
+        l2(`wake-day-${index}`).checked
+          ? l2(`wake-day-time-${index}`).value || ''
+          : null,
+      ),
+    },
+    mode: l2('wake-mode').value,
+    light: {
+      // The configured default stays implicit so it follows the evening scene.
+      targets:
+        wakeOriginal.light.targets === null &&
+        same([...checked].sort(), [...data.defaultTargets].sort())
+          ? null
+          : checked,
+      brightness: number('wake-brightness'),
+      colorTemperature: number('wake-temperature'),
+      sunriseMinutes: number('wake-sunrise'),
+      timing: l2('wake-timing').value,
+    },
+    music: {
+      enabled: l2('wake-music').checked,
+      at: l2('wake-music-at').value,
+      offsetMinutes: number('wake-music-offset'),
+      volume: volume === '' ? null : Number(volume) / 100,
+    },
+    after: {
+      enabled: l2('wake-after').checked,
+      minutes: number('wake-after-minutes'),
+    },
+    rules: {
+      requireOccupied: l2('wake-occupied').checked,
+      graceMinutes: number('wake-grace'),
+    },
+    night: { fadeMinutes: number('wake-night') },
+  };
+  renderWake();
+}
+function wakeProblem(settings) {
+  const whole = (value, min, max) =>
+    Number.isInteger(value) && value >= min && value <= max;
+  if (settings.schedule.days.some((time) => time === ''))
+    return 'Ange en tid för varje vald dag.';
+  if (settings.light.targets && !settings.light.targets.length)
+    return 'Välj minst en lampa.';
+  if (!whole(settings.light.sunriseMinutes, 0, 60))
+    return 'Soluppgången ska vara 0–60 minuter.';
+  if (!whole(settings.light.brightness, 1, 100))
+    return 'Ljusstyrkan ska vara 1–100 %.';
+  if (!whole(settings.light.colorTemperature, 2000, 6500))
+    return 'Färgtemperaturen ska vara 2000–6500 K.';
+  if (!whole(settings.music.offsetMinutes, 0, 30))
+    return 'Musiken kan starta 0–30 minuter efter väcktiden.';
+  if (
+    settings.music.volume !== null &&
+    !(settings.music.volume >= 0.02 && settings.music.volume <= 1)
+  )
+    return 'Volymen ska vara 2–100 % eller tom.';
+  if (!whole(settings.after.minutes, 0, 120))
+    return 'Dynamisk kan komma tillbaka 0–120 minuter efter väcktiden.';
+  if (!whole(settings.rules.graceMinutes, 0, 30))
+    return 'Sen start kan vara 0–30 minuter.';
+  if (!whole(settings.night.fadeMinutes, 0, 60))
+    return 'Godnatt kan släcka på 0–60 minuter.';
+  return null;
+}
+function wakeSummary(settings) {
+  const days = settings.schedule.days
+    .map((time, index) =>
+      time ? `${WAKE_DAYS[index].slice(0, 3).toLowerCase()} ${time}` : '',
+    )
+    .filter(Boolean);
+  const schedule = settings.schedule.enabled
+    ? days.length
+      ? `Schema: ${days.join(', ')}.`
+      : 'Schemat är på men ingen dag är vald.'
+    : 'Schemat är avstängt; Godnatt kan fortfarande planera en morgon.';
+  const light =
+    settings.mode === 'button'
+      ? 'Vid väcktiden visas God morgon-knappen i en timme; inget tänds förrän du trycker.'
+      : settings.light.timing === 'reach'
+        ? `Ljuset börjar ${settings.light.sunriseMinutes} min före väcktiden och når ${settings.light.brightness} % (${settings.light.colorTemperature} K) vid väcktiden.`
+        : `Ljuset börjar vid väcktiden och når ${settings.light.brightness} % (${settings.light.colorTemperature} K) efter ${settings.light.sunriseMinutes} min.`;
+  const music = !settings.music.enabled
+    ? 'Ingen musik.'
+    : settings.music.at === 'sunrise'
+      ? 'Musiken startar när ljuset börjar.'
+      : `Musiken startar ${settings.music.offsetMinutes ? `${settings.music.offsetMinutes} min efter` : 'vid'} väcktiden${settings.music.volume === null ? '' : ` på ${Math.round(settings.music.volume * 100)} %`}.`;
+  const after =
+    settings.after?.enabled === false
+      ? 'Ljuset stannar tills du väljer en scen.'
+      : `Rummet går tillbaka till Dynamisk ${settings.after?.minutes ? `${settings.after.minutes} min efter` : 'vid'} väcktiden.`;
+  return `${schedule} ${light} ${music} ${after}`;
+}
+function renderWake() {
+  const data = wakeData();
+  const available =
+    !!data && typeof overview?.routines?.generation === 'string';
+  l2('wake-form').hidden = !available;
+  l2('wake-skip').hidden = true;
+  l2('wake-skips').replaceChildren();
+  l2('wake-last').textContent = '';
+  if (!available) {
+    l2('wake-next').textContent =
+      'Väckning är inte tillgänglig på den här servern ännu.';
+    return;
+  }
+  const original = clone(data.settings);
+  delete original.skipDates;
+  const dirty = wakeDirty();
+  wakeOriginal = original;
+  if (!dirty) {
+    wakeDraft = clone(original);
+    if (!l2('wake-form').contains(document.activeElement)) fillWakeForm(data);
+  }
+  const plan = data.plan;
+  const upcoming = data.upcoming;
+  if (plan) {
+    const wakeAt = plan.wakeAt ?? plan.at;
+    l2('wake-next').textContent =
+      `Nästa väckning: ${capitalized(wakeDayFormat.format(wakeAt))} kl. ${plan.time}${
+        plan.mode === 'button'
+          ? ' · God morgon-knappen visas'
+          : wakeAt > plan.at
+            ? ` · ljuset börjar ${wakeClockFormat.format(plan.at)}`
+            : ' · ljuset börjar då'
+      }${plan.music ? ' · musik' : ''}${plan.source === 'once' ? ' · engångsval från Godnatt' : ''}.`;
+  } else if (upcoming) {
+    l2('wake-next').textContent =
+      `Nästa väckning: ${capitalized(wakeDayFormat.format(upcoming.wakeAt))} kl. ${upcoming.time}.`;
+  } else
+    l2('wake-next').textContent = data.settings.schedule.enabled
+      ? 'Ingen väckning de närmaste dagarna.'
+      : 'Ingen väckning planerad. Slå på schemat nedan eller välj Godnatt på Hubben.';
+  l2('wake-skip').hidden = !(plan || upcoming);
+  l2('wake-skip').disabled = overviewStale || l2Pending.has('wake-action');
+  for (const date of data.settings.skipDates) {
+    const item = node('li', '', `Hoppar över ${wakeDateLabel(date)}`);
+    const undo = l2Button(
+      'Ångra',
+      () => void wakeAction('unskip', date),
+      overviewStale || l2Pending.has('wake-action'),
+    );
+    undo.setAttribute('aria-label', `Väck ändå ${wakeDateLabel(date)}`);
+    item.append(' ', undo);
+    l2('wake-skips').append(item);
+  }
+  const last = data.lastWake;
+  if (last)
+    l2('wake-last').textContent =
+      `Senaste väckning ${routineDateFormat.format(last.startedAt)}: ${
+        {
+          running: 'pågår',
+          completed: 'klar',
+          cancelled: 'stoppad',
+          failed: 'misslyckades',
+        }[last.status] ?? last.status
+      }${last.reason ? ` – ${WAKE_REASONS[last.reason] ?? last.reason}` : ''}${
+        last.warnings.length
+          ? ` (${last.warnings.length} ${last.warnings.length === 1 ? 'varning' : 'varningar'})`
+          : ''
+      }.`;
+  const problem = wakeProblem(wakeDraft);
+  l2('wake-summary').textContent = problem ?? wakeSummary(wakeDraft);
+  l2('wake-summary').classList.toggle('wake-problem', !!problem);
+  l2('wake-music-fields').hidden = !wakeDraft.music.enabled;
+  l2('wake-music-offset').disabled = wakeDraft.music.at !== 'wake';
+  const busy = l2Pending.has('wake');
+  l2('wake-fields').disabled = busy;
+  l2('wake-save').disabled = overviewStale || busy || !wakeDirty() || !!problem;
+  l2('wake-reset').disabled = busy || !wakeDirty();
+  if (busy) l2('wake-save').setAttribute('aria-busy', 'true');
+  else l2('wake-save').removeAttribute('aria-busy');
+}
+async function wakeAction(action, date) {
+  await l2Operation('wake-action', 'wake-form-status', async () => {
+    await l2Mutation(
+      'routines/bedtime',
+      {
+        action,
+        ...(date ? { date } : {}),
+        expectedGeneration: overview.routines.generation,
+        requestId: crypto.randomUUID(),
+      },
+      'routines',
+    );
+    render();
+    l2('wake-form-status').textContent =
+      action === 'skip'
+        ? 'Hoppar över nästa väckning.'
+        : 'Väckningen är tillbaka.';
+  });
+}
+async function saveWake(event) {
+  event.preventDefault();
+  readWakeForm();
+  const problem = wakeProblem(wakeDraft);
+  if (problem) {
+    l2('wake-form-status').textContent = problem;
+    return;
+  }
+  await l2Operation('wake', 'wake-form-status', async () => {
+    await l2Mutation(
+      'routines/bedtime',
+      {
+        action: 'settings',
+        settings: wakeDraft,
+        expectedGeneration: overview.routines.generation,
+        requestId: crypto.randomUUID(),
+      },
+      'routines',
+    );
+    wakeDraft = null;
+    render();
+    l2('wake-form-status').textContent = 'Sparat. Gäller på Hubbarna och här.';
+  });
+}
+function initializeWake() {
+  l2('wake-form').addEventListener('input', readWakeForm);
+  l2('wake-form').addEventListener('change', readWakeForm);
+  l2('wake-form').addEventListener('submit', saveWake);
+  l2('wake-reset').addEventListener('click', () => {
+    wakeDraft = null;
+    l2('wake-form-status').textContent = '';
+    renderWake();
+    const data = wakeData();
+    if (data) fillWakeForm(data);
+  });
+  l2('wake-skip').addEventListener('click', () => void wakeAction('skip'));
+}
 function renderRoutines() {
   const data = overview.routines;
   const available =
@@ -5195,6 +5459,7 @@ function renderLugn2() {
   l2('system-snapshot').textContent =
     `Tillståndsrevision ${overview.state.revision}. ${overviewStale ? 'Inaktuellt tillstånd.' : 'Senaste mottagna serverstatus.'}`;
   renderRoutines();
+  renderWake();
   renderIntelligence();
   updateLugn2Controls();
 }

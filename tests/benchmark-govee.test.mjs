@@ -65,6 +65,26 @@ function fixture({ revoked = false, owned = true } = {}) {
   };
   return { native, fetcher, calls };
 }
+/** Runs the static benchmark over a LAN fake whose `send` updates `f.native`. */
+function runStaticOn(f, send, extra = {}) {
+  return runStatic({
+    device: { id: 'fixture', sku: 'H612A', target },
+    runtime,
+    lan: {
+      ensureReachable: async () => ({
+        ip: '192.0.2.2',
+        status: { ...f.native },
+      }),
+      status: async () => ({ ...f.native }),
+      send,
+    },
+    ws: { status: 'disconnected' },
+    fetcher: f.fetcher,
+    samples: 2,
+    baseline: {},
+    ...extra,
+  });
+}
 describe('Govee hardware benchmark boundaries', () => {
   it('does not count a retained but revoked lease as activation permission', async () => {
     const f = fixture({ revoked: true });
@@ -91,25 +111,9 @@ describe('Govee hardware benchmark boundaries', () => {
   it('compares LAN and HA brightness only after the same verified ON precondition', async () => {
     const f = fixture({ owned: false });
     const sends = [];
-    const lan = {
-      ensureReachable: async () => ({
-        ip: '192.0.2.2',
-        status: { ...f.native },
-      }),
-      status: async () => ({ ...f.native }),
-      send: async (_ip, command) => {
-        sends.push({ wasOn: f.native.onOff, command });
-        f.native.brightness = command.msg.data.value;
-      },
-    };
-    const result = await runStatic({
-      device: { id: 'fixture', sku: 'H612A', target },
-      runtime,
-      lan,
-      ws: { status: 'disconnected' },
-      fetcher: f.fetcher,
-      samples: 2,
-      baseline: {},
+    const result = await runStaticOn(f, async (_ip, command) => {
+      sends.push({ wasOn: f.native.onOff, command });
+      f.native.brightness = command.msg.data.value;
     });
     expect(sends.length).toBe(2);
     expect(sends.every((s) => s.wasOn === 1)).toBe(true);
@@ -130,23 +134,13 @@ describe('Govee hardware benchmark boundaries', () => {
 
 it('uses the same independent Kelvin feedback for LAN and HA temperature steps', async () => {
   const f = fixture({ owned: false });
-  const lan = {
-    ensureReachable: async () => ({ ip: '192.0.2.2', status: { ...f.native } }),
-    status: async () => ({ ...f.native }),
-    send: async (_ip, command) => {
+  const result = await runStaticOn(
+    f,
+    async (_ip, command) => {
       f.native.colorTemInKelvin = command.msg.data.colorTemInKelvin;
     },
-  };
-  const result = await runStatic({
-    device: { id: 'fixture', sku: 'H612A', target },
-    runtime,
-    lan,
-    ws: { status: 'disconnected' },
-    fetcher: f.fetcher,
-    samples: 2,
-    baseline: {},
-    operation: 'temperature',
-  });
+    { operation: 'temperature' },
+  );
   expect(result).toHaveLength(4);
   expect(
     result.every(

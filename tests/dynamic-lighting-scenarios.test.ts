@@ -26,6 +26,8 @@ import {
   type DynamicComputerInput,
 } from '../src/core/dynamic-lighting.js';
 import type { LightingScene, LightingValues } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import { presenceChanged } from './support/lighting.js';
 
 /**
  * Randomised room simulations of Musik and Dynamisk against the real room
@@ -40,9 +42,6 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
-const flush = async () => {
-  for (let i = 0; i < 60; i++) await Promise.resolve();
-};
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -330,7 +329,7 @@ async function room(seed: number) {
   /** Starts an engine call without waiting for lamps that answer late. */
   const fire = async (call: () => Promise<unknown>) => {
     void call().catch(() => undefined);
-    await flush();
+    await flush(60);
   };
   const engine = new LugnEngine(clock, {
     deviceIds: targets,
@@ -343,13 +342,7 @@ async function room(seed: number) {
   });
   cleanups.push(() => engine.dispose());
   await fire(() => engine.handleHomePresence('home'));
-  await fire(() =>
-    engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    }),
-  );
+  await fire(() => engine.handlePresence(presenceChanged('occupied', 1)));
   const palette = new FakePalette();
   const config = DynamicLightingConfigSchema.parse({
     targets: roles,
@@ -442,13 +435,13 @@ async function room(seed: number) {
     for (let left = ms; left > 0;) {
       const chunk = Math.min(left, 15 * SEC - sinceSent, 500);
       clock.advanceBy(chunk);
-      await flush();
+      await flush(60);
       left -= chunk;
       sinceSent += chunk;
       if (sinceSent >= 15 * SEC) {
         sinceSent = 0;
         send();
-        await flush();
+        await flush(60);
       }
     }
   };
@@ -480,16 +473,17 @@ async function room(seed: number) {
       6,
       () =>
         fire(() =>
-          engine.handlePresence({
-            type: 'presence.changed',
-            presence: random.pick([
-              'occupied',
-              'occupied',
-              'confirmed_empty',
-              'unknown',
-            ] as const),
-            personCount: 1,
-          }),
+          engine.handlePresence(
+            presenceChanged(
+              random.pick([
+                'occupied',
+                'occupied',
+                'confirmed_empty',
+                'unknown',
+              ] as const),
+              1,
+            ),
+          ),
         ),
       'presence',
     ],
@@ -567,7 +561,6 @@ async function room(seed: number) {
     violations,
     dynamicCalls,
     advance,
-    show,
     user,
     async randomStep(index: number) {
       let roll = random.int(total);
@@ -575,7 +568,7 @@ async function room(seed: number) {
         if (roll < weight) {
           step = `${index}:${name}`;
           await act();
-          await flush();
+          await flush(60);
           return;
         }
         roll -= weight;
@@ -676,13 +669,7 @@ async function runScenario(seed: number, steps: number) {
   // Settle: someone is home and in the room, the mode is selected, and nothing changes.
   r.setStep('settle');
   await r.fire(() => r.engine.handleHomePresence('home'));
-  await r.fire(() =>
-    r.engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    }),
-  );
+  await r.fire(() => r.engine.handlePresence(presenceChanged('occupied', 1)));
   const sceneId = r.engine.state.lighting.currentScene;
   if (!sceneId || !r.engine.scenes.get(sceneId)?.dynamic)
     await r.fire(() => r.engine.activateScene('scene.adaptive', r.user));

@@ -5,6 +5,7 @@ import {
   LAMP15_DRGB16_BYTES,
   LAMP15_REAR_LEDS,
   LAMP15_STREAM_PORT,
+  decodeDialEvent,
   decodeStatus,
   encodeDrgb16,
   encodeRearOff,
@@ -16,11 +17,14 @@ import {
   kelvinToRgb,
   rearSolidBytes,
   rearSolidValues,
+  type Lamp15DialEvent,
+  type Lamp15DialGesture,
   type Lamp15Status,
   type Rgb,
 } from '../core/lamp15.js';
 import {
   SemanticLightingIdSchema,
+  SemanticMusicIdSchema,
   type LightingValues,
 } from '../core/schemas.js';
 import type {
@@ -56,6 +60,45 @@ export const Lamp15MusicConfigSchema = z
     excludeScenes: z
       .array(z.string().regex(/^scene\.[a-z0-9_.-]+$/))
       .default([]),
+  })
+  .strict();
+
+const SceneIdSchema = z.string().regex(/^scene\.[a-z0-9][a-z0-9._-]*$/);
+
+/** The wireless dial as a whole-room control (firmware 1.2.0). */
+export const Lamp15DialConfigSchema = z
+  .object({
+    /** `false`: Lugn still counts the dial's events but acts on none. */
+    enabled: z.boolean().default(true),
+    /**
+     * `music`: a turn sets the volume, a press plays or pauses, a double press
+     * skips to the next track, press and turn sets the brightness. `lights`:
+     * a turn sets the brightness, press and turn browses the scenes, a press
+     * turns the room off or on. A long press selects `longPressScene` in both.
+     */
+    layout: z.enum(['music', 'lights']).default('music'),
+    /** Volume change per detent of a turn, in percentage points (music). */
+    volumeStep: z.number().int().min(1).max(10).default(2),
+    /**
+     * A second press within this many ms is a double press (music): a single
+     * press waits this long before it plays or pauses.
+     */
+    doublePressMs: z.number().int().min(150).max(800).default(300),
+    /** The music player the dial controls; the first configured one if absent. */
+    musicTarget: SemanticMusicIdSchema.optional(),
+    /** Brightness change per detent of a turn, in percentage points. */
+    brightnessStep: z.number().int().min(1).max(25).default(5),
+    /**
+     * Fade of each brightness change of a turn, in ms; 0 switches at once.
+     * About one change interval, so the steps blend while the light keeps up.
+     */
+    turnFadeMs: z.number().int().min(0).max(400).default(100),
+    /** Detents of a press-and-turn per scene step: 1 is the most sensitive. */
+    sceneDetentsPerStep: z.number().int().min(1).max(4).default(2),
+    /** Scene a press turns a dark room on with. */
+    pressScene: SceneIdSchema.default('scene.dynamic'),
+    /** Scene a long press selects. */
+    longPressScene: SceneIdSchema.default('scene.dynamic'),
   })
   .strict();
 
@@ -159,6 +202,7 @@ export const Lamp15ConfigSchema = z
       .strict()
       .default({}),
     music: Lamp15MusicConfigSchema.default(Lamp15MusicConfigSchema.parse({})),
+    dial: Lamp15DialConfigSchema.default(Lamp15DialConfigSchema.parse({})),
     /**
      * The screen ambilight on the desk computer asks Lugn whether it should
      * run (`GET /api/lamp15/ambilight` on the display server, which must be
@@ -231,6 +275,32 @@ const provenance = {
   actor: { type: 'home_assistant' as const },
   source: 'lamp15.status',
 };
+/**
+ * A dial counter in a status reply ahead of the events received is counted
+ * as missed only once it has stayed ahead this long: the event datagram and
+ * the status reply leave the lamp from different sockets.
+ */
+const dialMissGraceMs = 1_000;
+
+/**
+ * A new wireless dial event, after deduplication: `receivedAt` on the wall
+ * clock, `arrivedAt` monotonic (ms) for measuring what follows it.
+ */
+export type Lamp15DialInput = Lamp15DialEvent & {
+  receivedAt: number;
+  arrivedAt: number;
+};
+
+/** What Lugn has seen of the wireless dial since it started. */
+export type Lamp15DialStats = {
+  /** New events received. */
+  events: number;
+  /** Events the counter says the lamp sent but Lugn never received. */
+  missed: number;
+  last: Lamp15DialGesture | null;
+  /** Wall-clock ms of the last event received. */
+  lastAt: number | null;
+};
 
 type RearLook = {
   rgb?: Rgb;
@@ -282,6 +352,12 @@ export class Lamp15Controller {
   private packetIndex = 0;
   private readonly scaled = new Float32Array(LAMP15_REAR_LEDS * 3);
   private closed = false;
+  private readonly dialListeners = new Set<(event: Lamp15DialInput) => void>();
+  /** The newest dial counter Lugn has accounted for; null before 1.2.0. */
+  private dialSeq: number | null = null;
+  /** A status counter ahead of `dialSeq`, and when it was first seen. */
+  private dialAhead: { seq: number; at: number } | null = null;
+  private dialStats: Lamp15DialStats | null = null;
 
   constructor(
     readonly config: ResolvedLamp15Config,
@@ -293,6 +369,10 @@ export class Lamp15Controller {
   ) {
     this.address = config.host ?? null;
     this.unsubscribeReplies = transport.onReply((bytes, address) => {
+      if (bytes[2] === 0x85) {
+        this.receiveDial(bytes, address);
+        return;
+      }
       const status = decodeStatus(bytes);
       if (!status) return;
       if (this.search?.seq === status.seq) {
@@ -329,6 +409,23 @@ export class Lamp15Controller {
   /** Last status, for diagnostics. */
   get lastStatus(): Lamp15Status | null {
     return this.status;
+  }
+
+  /**
+   * The wireless dial as seen so far; null until the lamp reports a dial
+   * counter (firmware 1.2.0) or sends an event.
+   */
+  get dial(): Lamp15DialStats | null {
+    return this.dialStats === null ? null : { ...this.dialStats };
+  }
+
+  /**
+   * Each new wireless dial event, once (the lamp sends each twice) and only
+   * from the lamp in use. Returns the unsubscribe.
+   */
+  onDial(listener: (event: Lamp15DialInput) => void): () => void {
+    this.dialListeners.add(listener);
+    return () => this.dialListeners.delete(listener);
   }
 
   /** Polls the lamp until `stop`; the first poll runs at once. */
@@ -420,9 +517,10 @@ export class Lamp15Controller {
     const off = values.power === false || values.brightness === 0;
     const transitionMs = command.immediate
       ? 0
-      : isFront
-        ? this.config.front.transitionMs
-        : this.config.rear.transitionMs;
+      : (command.transitionMs ??
+        (isFront
+          ? this.config.front.transitionMs
+          : this.config.rear.transitionMs));
     this.commandGeneration++;
     let build: (seq: number) => Uint8Array;
     let after: () => void = () => undefined;
@@ -632,12 +730,80 @@ export class Lamp15Controller {
       );
   }
 
+  /**
+   * A 0x85 from the lamp in use: new when its counter is ahead of the last
+   * one (a jump counts the events in between as missed, never replayed); the
+   * second copy and anything older is dropped. Listeners run after the
+   * bookkeeping and can never disturb the light path.
+   */
+  private receiveDial(bytes: Uint8Array, address: string): void {
+    const arrivedAt = this.clock.monotonicNow();
+    if (this.closed || address !== this.address) return;
+    const event = decodeDialEvent(bytes);
+    if (!event) return;
+    const stats = (this.dialStats ??= {
+      events: 0,
+      missed: 0,
+      last: null,
+      lastAt: null,
+    });
+    if (this.dialSeq !== null) {
+      const ahead = (event.seq - this.dialSeq) & 0xff;
+      if (ahead === 0 || ahead >= 128) return;
+      stats.missed += ahead - 1;
+    }
+    this.dialSeq = event.seq;
+    this.dialAhead = null;
+    const receivedAt = this.clock.now();
+    stats.events++;
+    stats.last = event.gesture;
+    stats.lastAt = receivedAt;
+    for (const listener of this.dialListeners)
+      try {
+        listener({ ...event, receivedAt, arrivedAt });
+      } catch (error) {
+        this.log(
+          `lamp15 dial listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+  }
+
+  /**
+   * Follows the status reply's dial counter: a new boot (or first contact)
+   * starts from it; a counter that stays ahead of the events received for
+   * `dialMissGraceMs` counts the difference as missed.
+   */
+  private noteDialCounter(status: Lamp15Status, restart: boolean): void {
+    if (status.dialSeq === null) return;
+    this.dialStats ??= { events: 0, missed: 0, last: null, lastAt: null };
+    const now = this.clock.monotonicNow();
+    if (restart || this.dialSeq === null) {
+      this.dialSeq = status.dialSeq;
+      this.dialAhead = null;
+      return;
+    }
+    const pending = this.dialAhead;
+    if (pending && now - pending.at >= dialMissGraceMs) {
+      const gap = (pending.seq - this.dialSeq) & 0xff;
+      if (gap > 0 && gap < 128) {
+        this.dialStats.missed += gap;
+        this.dialSeq = pending.seq;
+      }
+      this.dialAhead = null;
+    }
+    // The oldest counter still ahead is the one that waits out the grace.
+    const ahead = (status.dialSeq - this.dialSeq) & 0xff;
+    if (ahead === 0 || ahead >= 128) this.dialAhead = null;
+    else this.dialAhead ??= { seq: status.dialSeq, at: now };
+  }
+
   /** Link and reboot bookkeeping for any status reply. */
   private accept(status: Lamp15Status, fresh: boolean): void {
     this.misses = 0;
     const rebooted =
       this.lastUptime !== null && status.uptimeS + 2 < this.lastUptime;
     const firstContact = this.linkState !== 'native';
+    this.noteDialCounter(status, rebooted || firstContact);
     this.lastUptime = status.uptimeS;
     const wasConfirmed = this.status?.confirmed;
     this.status = status;

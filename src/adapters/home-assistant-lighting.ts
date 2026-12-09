@@ -10,6 +10,12 @@ import {
   type Lamp15Transport,
 } from './lamp15.js';
 import {
+  Lb100ConfigSchema,
+  Lb100Controller,
+  type Lb100Config,
+  type Lb100Transport,
+} from './lb100.js';
+import {
   SemanticLightingIdSchema,
   LightingValuesSchema,
   type LightingValues,
@@ -124,6 +130,15 @@ export type HomeAssistantLightingOptions = {
     transport: Lamp15Transport;
     log?: (message: string) => void;
   };
+  /**
+   * The Cleverio LB100 strip on its native firmware. Its target is not a
+   * Home Assistant entity: Lugn drives it directly, with no fallback.
+   */
+  lb100?: {
+    config: Lb100Config;
+    transport: Lb100Transport;
+    log?: (message: string) => void;
+  };
 };
 
 const HomeAssistantStateSchema = z.object({
@@ -167,6 +182,7 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   private readonly lamp15Controller: Lamp15Controller | undefined;
   /** Latest Home Assistant state per lamp15 target, replayed on fallback. */
   private readonly lamp15HaStates = new Map<string, unknown>();
+  private readonly lb100Controller: Lb100Controller | undefined;
   private wledPollTimer: ReturnType<Clock['setTimeout']> | undefined;
   private serviceCaller: HomeAssistantServiceCaller | undefined;
 
@@ -218,6 +234,28 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         options.lamp15.log,
       );
     }
+    if (options.lb100) {
+      const lb100Config = Lb100ConfigSchema.parse(options.lb100.config);
+      if (
+        lb100Config.target in parsedConfig.entities ||
+        this.lamp15Controller?.has(lb100Config.target)
+      )
+        throw new Error(
+          `LB100 target ${lb100Config.target} must not be a Home Assistant entity or a lamp15 target`,
+        );
+      this.lb100Controller = new Lb100Controller(
+        lb100Config,
+        options.lb100.transport,
+        clock,
+        (observation) => this.emit(observation),
+        options.lb100.log,
+      );
+    }
+  }
+
+  /** The native LB100 strip controller, when configured. */
+  get lb100(): Lb100Controller | undefined {
+    return this.lb100Controller;
   }
 
   /** The native lamp15 controller, when configured (for rear streaming). */
@@ -228,6 +266,7 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
   /** Stops device polling and closes device sockets. */
   close(): void {
     this.lamp15Controller?.close();
+    this.lb100Controller?.close();
   }
 
   /**
@@ -240,6 +279,10 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
 
   async dispatch(command: LightingCommand): Promise<void> {
     LightingValuesSchema.parse(command.values);
+    if (this.lb100Controller?.target === command.target) {
+      await this.lb100Controller.dispatch(command);
+      return;
+    }
     const entityId = this.entityBySemanticId.get(command.target);
     if (!entityId) {
       throw new Error(
@@ -284,6 +327,11 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         data['color_temp_kelvin'] = command.values.colorTemperature;
       // Home Assistant drops this for lights without transition support.
       if (command.immediate) data['transition'] = immediateTransitionSeconds;
+      else if (command.transitionMs !== undefined)
+        data['transition'] = Math.max(
+          immediateTransitionSeconds,
+          command.transitionMs / 1000,
+        );
     }
 
     const isUnreliableCleverioOff =
@@ -407,10 +455,13 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     this.listeners.add(listener);
     this.scheduleWledPoll();
     this.lamp15Controller?.start();
+    this.lb100Controller?.start();
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
         this.lamp15Controller?.stop();
+        this.lb100Controller?.stop();
+        this.lb100Controller?.invalidate();
         for (const target of this.lamp15Controller?.targets ?? [])
           this.lamp15Controller?.invalidate(target);
         if (this.wledPollTimer !== undefined)

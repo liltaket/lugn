@@ -11,7 +11,7 @@ Lugn is a local Node.js/TypeScript room-control service with a Linux desktop age
 
 ## Commands
 
-- `npm run check` runs format, lint, typecheck and tests; `npm test` runs vitest plus the install-script tests.
+- `npm run check` runs format, lint, typecheck and tests; `npm test` runs vitest plus the install-script tests; `npm run test:coverage` writes a v8 coverage report to `coverage/`. Shared test builders and fakes are in `tests/support/` ([TESTING](docs/TESTING.md#test-layout-and-ci)).
 - `npm run config:check` validates a config; `npm run build` compiles `src/` to `dist/`.
 - Rust crates: build and test commands are in each crate's `README.md`.
 
@@ -32,10 +32,12 @@ Open the doc for the area you change, plus [GLOSSARY.md](docs/GLOSSARY.md) when 
 | Hub screens, rules, UI, DashCast             | [UI](docs/UI.md), [HUB-RULES](docs/HUB-RULES.md), [BEDTIME](docs/BEDTIME.md), [CAMERAS](docs/CAMERAS.md)           |
 | Desktop agent, computer control              | [COMPUTER](docs/COMPUTER.md), `agents/linux/README.md`, `agents/linux/protocol/`                                   |
 | Hub mouse bridge                             | [OPERATIONS § Desktop pointer on a Hub](docs/OPERATIONS.md#desktop-pointer-on-a-hub), `agents/linux/hub-pointer/`  |
+| Duolingo reminder (Duo on the Hub, red lamp) | [DUOLINGO](docs/DUOLINGO.md)                                                                                       |
 | Photos                                       | [PHOTO-BRAIN](docs/PHOTO-BRAIN.md), [PHOTO-INTELLIGENCE](docs/PHOTO-INTELLIGENCE.md)                               |
 | Capabilities and tool API                    | [TOOLS](docs/TOOLS.md)                                                                                             |
 | Routines                                     | [ROUTINES](docs/ROUTINES.md), [lugn-2/ROUTINES](docs/lugn-2/ROUTINES.md) (implementation)                          |
 | Test strategy                                | [TESTING](docs/TESTING.md)                                                                                         |
+| CI size and time budgets                     | [PERFORMANCE-BUDGETS](docs/PERFORMANCE-BUDGETS.md), `perf/budgets.json`                                            |
 | Status and plans                             | [MVP](docs/MVP.md), [ROADMAP](docs/ROADMAP.md), [FUTURE](docs/FUTURE.md), [DELIVERY_MAP](docs/DELIVERY_MAP.md)     |
 
 Dynamisk also depends on [COMPUTER § Browser and window context](docs/COMPUTER.md#browser-and-window-context), and Hub pages on HUB-RULES. The other `docs/lugn-2/` files ([HUB-UI](docs/lugn-2/HUB-UI.md), [WEB](docs/lugn-2/WEB.md), [ARTWORK](docs/lugn-2/ARTWORK.md), [COMPUTER-INTELLIGENCE](docs/lugn-2/COMPUTER-INTELLIGENCE.md)) are implementation notes the main docs link to.

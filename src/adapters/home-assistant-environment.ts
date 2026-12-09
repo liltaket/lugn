@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { stateEntityId } from './home-assistant-entity-filter.js';
 import {
-  mayNameEntity,
-  stateEntityId,
-} from './home-assistant-entity-filter.js';
+  parseObservationTime,
+  stateChangedReader,
+} from './home-assistant-common.js';
 import type { Clock } from '../core/clock.js';
 
 const SensorEntityIdSchema = z.string().regex(/^sensor\.[a-z0-9_]+$/);
@@ -62,18 +63,7 @@ const StateSchema = z.object({
   state: z.union([z.string(), z.number()]),
   last_updated: z.string().optional(),
 });
-const EventDataSchema = z.object({
-  entity_id: SensorEntityIdSchema,
-  new_state: StateSchema.nullable(),
-});
-const EventSchema = z.object({
-  event_type: z.literal('state_changed'),
-  data: EventDataSchema,
-});
-const EnvelopeSchema = z.object({
-  type: z.literal('event'),
-  event: EventSchema,
-});
+const readStateChanged = stateChangedReader(SensorEntityIdSchema, StateSchema);
 
 /** Observes configured Home Assistant air-quality and climate sensors. */
 export class HomeAssistantEnvironmentAdapter {
@@ -123,29 +113,10 @@ export class HomeAssistantEnvironmentAdapter {
   }
 
   acceptStateChangedEvent(payload: unknown): boolean {
-    if (!mayNameEntity(payload, (id) => this.metricByEntity.has(id)))
-      return false;
-    const envelope = EnvelopeSchema.safeParse(payload);
-    const event = EventSchema.safeParse(payload);
-    const data = EventDataSchema.safeParse(
-      envelope.success
-        ? envelope.data.event.data
-        : event.success
-          ? event.data.data
-          : payload,
+    const state = readStateChanged(payload, (id) =>
+      this.metricByEntity.has(id),
     );
-    if (!data.success) return false;
-    if (
-      data.data.new_state &&
-      data.data.new_state.entity_id !== data.data.entity_id
-    )
-      return false;
-    return this.acceptState(
-      data.data.new_state ?? {
-        entity_id: data.data.entity_id,
-        state: 'unavailable',
-      },
-    );
+    return state !== undefined && this.acceptState(state);
   }
 
   snapshot(): EnvironmentSnapshot {
@@ -175,10 +146,4 @@ function normalizeNumericState(state: string | number): number | null {
     return null;
   const value = Number(normalized);
   return Number.isFinite(value) ? value : null;
-}
-
-function parseObservationTime(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : undefined;
 }

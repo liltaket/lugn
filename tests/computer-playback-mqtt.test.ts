@@ -9,9 +9,9 @@ import {
   type ComputerPlaybackState,
   type ComputerPlaybackCommand,
   type ComputerPlaybackAck,
-  type ComputerPlaybackMqttPort,
 } from '../src/adapters/computer-playback-mqtt.js';
 import { FakeClock } from '../src/core/clock.js';
+import { FakeMqttPort } from './support/mqtt.js';
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 vi.mock('mqtt', () => ({ connect }));
@@ -96,37 +96,26 @@ function ack(
     ...overrides,
   };
 }
-class Port implements ComputerPlaybackMqttPort {
-  handlers = new Map<
-    string,
-    (topic: string, payload: unknown, metadata: { retain: boolean }) => void
-  >();
-  publish = vi
-    .fn<ComputerPlaybackMqttPort['publish']>()
-    .mockResolvedValue(undefined);
-  subscribe(
-    topic: string,
-    _options: { qos: 0 | 1 },
-    handler: (
-      topic: string,
-      payload: unknown,
-      metadata: { retain: boolean },
-    ) => void,
-  ) {
-    this.handlers.set(topic, handler);
-    return () => {
-      this.handlers.delete(topic);
-    };
-  }
+/** The acknowledgement of an applied Resume. */
+const resumedAck = () =>
+  ack({
+    action: 'resume',
+    reason: 'resumed',
+    resume_token: null,
+    lease_expires_at_ms: null,
+  });
+/** A Resume of the paused player, with its lease. */
+const resumeCommand = (overrides: Partial<ComputerPlaybackCommand> = {}) =>
+  command({
+    action: 'resume',
+    pause_command_id: COMMAND,
+    resume_token: TOKEN,
+    lease_ttl_ms: null,
+    ...overrides,
+  });
+class Port extends FakeMqttPort {
   receive(suffix: 'state' | 'ack', payload: unknown, retain = false) {
-    const topic = `${ROOT}/${suffix}`;
-    this.handlers.get(topic)?.(
-      topic,
-      typeof payload === 'string' || payload instanceof Uint8Array
-        ? payload
-        : JSON.stringify(payload),
-      { retain },
-    );
+    this.deliver(`${ROOT}/${suffix}`, payload, retain);
   }
 }
 function setup() {
@@ -377,15 +366,7 @@ describe('computer playback MQTT transport', () => {
         'ack',
         ack({ [key]: key === 'device_id' ? 'other' : OTHER }),
       );
-    mqtt.receive(
-      'ack',
-      ack({
-        action: 'resume',
-        reason: 'resumed',
-        resume_token: null,
-        lease_expires_at_ms: null,
-      }),
-    );
+    mqtt.receive('ack', resumedAck());
     mqtt.receive('ack', ack({ player: 'org.mpris.MediaPlayer2.other' }));
     mqtt.receive('ack', ack({ timestamp_ms: NOW - 2_001 }));
     mqtt.receive('ack', ack({ timestamp_ms: NOW + 2_001 }));
@@ -444,12 +425,7 @@ describe('computer playback MQTT transport', () => {
       command({ player_instance_id: OTHER }),
       command({ issued_at_ms: NOW + 2_001 }),
       command({ issued_at_ms: NOW - 15_000, expires_at_ms: NOW }),
-      command({
-        action: 'resume',
-        pause_command_id: COMMAND,
-        resume_token: TOKEN,
-        lease_ttl_ms: null,
-      }),
+      resumeCommand(),
     ])
       await expect(adapter.sendCommand(cmd)).rejects.toThrow();
     const paused = {
@@ -463,32 +439,12 @@ describe('computer playback MQTT transport', () => {
     };
     mqtt.receive('state', state({ sequence: 2, players: [paused] }));
     await expect(
-      adapter.sendCommand(
-        command({
-          action: 'resume',
-          pause_command_id: COMMAND,
-          resume_token: OTHER,
-          lease_ttl_ms: null,
-        }),
-      ),
+      adapter.sendCommand(resumeCommand({ resume_token: OTHER })),
     ).rejects.toThrow();
     expect(mqtt.publish).not.toHaveBeenCalled();
-    const resume = command({
-      action: 'resume',
-      pause_command_id: COMMAND,
-      resume_token: TOKEN,
-      lease_ttl_ms: null,
-    });
+    const resume = resumeCommand();
     const pending = adapter.sendCommand(resume);
-    mqtt.receive(
-      'ack',
-      ack({
-        action: 'resume',
-        reason: 'resumed',
-        resume_token: null,
-        lease_expires_at_ms: null,
-      }),
-    );
+    mqtt.receive('ack', resumedAck());
     await expect(pending).resolves.toMatchObject({ reason: 'resumed' });
     adapter.stop();
   });
@@ -543,6 +499,15 @@ describe('MQTT.js command publisher', () => {
   beforeEach(() => {
     connect.mockReset();
   });
+  /** A started subscriber whose client has connected. */
+  const connected = () => {
+    const client = new BrokerClient();
+    connect.mockReturnValue(client);
+    const subscriber = new MqttJsSubscriber({ url: 'mqtt://unused' });
+    subscriber.start();
+    client.emit('connect');
+    return { client, subscriber };
+  };
   it('refuses offline or aborted publication and clears QoS1 retransmission entries on disconnect', async () => {
     const client = new BrokerClient();
     connect.mockReturnValue(client);
@@ -575,11 +540,7 @@ describe('MQTT.js command publisher', () => {
     await subscriber.stop();
   });
   it('resolves on PUBACK and cancels in-flight publication on abort or stop', async () => {
-    const client = new BrokerClient();
-    connect.mockReturnValue(client);
-    const subscriber = new MqttJsSubscriber({ url: 'mqtt://unused' });
-    subscriber.start();
-    client.emit('connect');
+    const { client, subscriber } = connected();
     const first = subscriber.publish('control', 'one', {
       qos: 1,
       retain: false,
@@ -609,6 +570,7 @@ describe('MQTT.js command publisher', () => {
   it('refuses deferred MQTT.js publications after disconnect even when invoked on reconnect', async () => {
     const client = new BrokerClient();
     connect.mockReturnValue(client);
+    // The original store, before the subscriber wraps it.
     const storePut = client.outgoingStore.put;
     const subscriber = new MqttJsSubscriber({ url: 'mqtt://unused' });
     subscriber.start();

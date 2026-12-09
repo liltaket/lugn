@@ -1,30 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-
-class Element {
-  textContent = '';
-  className = '';
-  tagName: string;
-  dataset: Record<string, string> = {};
-  children: Element[] = [];
-  hidden = false;
-  open = false;
-
-  constructor(tagName = 'div') {
-    this.tagName = tagName;
-  }
-
-  append(...children: Element[]) {
-    this.children.push(...children);
-  }
-
-  replaceChildren(...children: Element[]) {
-    this.children = children;
-  }
-
-  setAttribute() {}
-}
+import { PanelElement } from './support/panel-dom.js';
 
 function computerPanel() {
   const source = readFileSync(
@@ -36,13 +13,13 @@ function computerPanel() {
   ]
     .map(([fn]) => fn)
     .join('\n');
-  const elements = new Map<string, Element>();
+  const elements = new Map<string, PanelElement>();
   const get = (id: string) => {
-    if (!elements.has(id)) elements.set(id, new Element());
+    if (!elements.has(id)) elements.set(id, new PanelElement());
     return elements.get(id)!;
   };
   const context = createContext({
-    document: { createElement: (tag: string) => new Element(tag) },
+    document: { createElement: (tag: string) => new PanelElement(tag) },
     computerSection: get('computer-section'),
     computerList: get('computer-list'),
   });
@@ -57,20 +34,16 @@ function computerPanel() {
     context,
   );
   return {
-    context,
     section: get('computer-section'),
     list: get('computer-list'),
+    render: (devices: Record<string, unknown>, unavailable?: boolean) =>
+      (context['renderComputers'] as (...args: unknown[]) => void)(
+        devices,
+        unavailable,
+      ),
+    /** The first computer row. */
+    row: () => get('computer-list').children[0]!,
   };
-}
-
-function descendants(element: Element): Element[] {
-  return [element, ...element.children.flatMap(descendants)];
-}
-
-function texts(element: Element): string[] {
-  return descendants(element)
-    .map((child) => child.textContent)
-    .filter(Boolean);
 }
 
 function observation(overrides: Record<string, unknown> = {}) {
@@ -116,51 +89,55 @@ function observation(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const unknownReadings = {
+  networkOnline: null,
+  locked: null,
+  idle: null,
+  activeApplication: null,
+  fullscreen: null,
+  audio: null,
+  media: null,
+};
+
 describe('computer dashboard observations', () => {
   it('hides and clears the panel when no computers are configured', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({ 'desktop-main': observation() });
+    ui.render({ 'desktop-main': observation() });
     expect(ui.section.hidden).toBe(false);
     expect(ui.list.children).toHaveLength(1);
 
-    ui.context['renderComputers']({});
+    ui.render({});
     expect(ui.section.hidden).toBe(true);
     expect(ui.list.children).toHaveLength(0);
   });
 
   it('shows physical readings separately from assessed activity and detail', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({ 'desktop-main': observation() });
-
-    const content = texts(ui.list.children[0]!);
-    expect(content).toContain('Online');
-    expect(content).toContain('Aktuell');
-    expect(content).toContain('Olåst');
-    expect(content).toContain('Aktiv');
-    expect(content).toContain('Ljud spelas inte');
-    expect(content).toContain('Bedömd aktivitet');
-    expect(content).toContain('Video');
-    expect(content).toContain('org.mozilla.firefox');
-    expect(content).toContain('Film');
-    expect(content).toContain('Artist');
-    expect(content).toContain('Pausad');
+    ui.render({ 'desktop-main': observation() });
+    expect(ui.row().texts()).toEqual(
+      expect.arrayContaining([
+        'Online',
+        'Aktuell',
+        'Olåst',
+        'Aktiv',
+        'Ljud spelas inte',
+        'Bedömd aktivitet',
+        'Video',
+        'org.mozilla.firefox',
+        'Film',
+        'Artist',
+        'Pausad',
+      ]),
+    );
   });
 
   it('keeps unknown readings distinct from false readings', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({
+    ui.render({
       'desktop-main': observation({
         availability: 'unknown',
         freshness: 'unknown',
-        observed: {
-          networkOnline: null,
-          locked: null,
-          idle: null,
-          activeApplication: null,
-          fullscreen: null,
-          audio: null,
-          media: null,
-        },
+        observed: unknownReadings,
         activity: {
           classification: 'unknown',
           source: 'desktop-agent',
@@ -169,12 +146,14 @@ describe('computer dashboard observations', () => {
       }),
     });
 
-    const content = texts(ui.list.children[0]!);
-    expect(content).toContain('Anslutning okänd');
-    expect(content).toContain('Aktualitet okänd');
-    const primaryReadings = descendants(ui.list.children[0]!).find(
-      (element) => element.className === 'computer-readings',
-    )!;
+    const content = ui.row().texts();
+    expect(content).toEqual(
+      expect.arrayContaining(['Anslutning okänd', 'Aktualitet okänd', 'Okänd']),
+    );
+    const primaryReadings = ui
+      .row()
+      .descendants()
+      .find((element) => element.className === 'computer-readings')!;
     expect(
       primaryReadings.children.map((reading) => [
         reading.children[0]?.textContent,
@@ -186,53 +165,44 @@ describe('computer dashboard observations', () => {
       ['Helskärm', 'Okänt'],
       ['Ljud', 'Okänt'],
     ]);
-    expect(content).toContain('Okänd');
-    expect(content).not.toContain('Olåst');
-    expect(content).not.toContain('Aktiv');
-    expect(content).not.toContain('Nej');
-    expect(content).not.toContain('Ljud spelas inte');
+    for (const known of ['Olåst', 'Aktiv', 'Nej', 'Ljud spelas inte'])
+      expect(content).not.toContain(known);
   });
 
   it('shows Swedish stale and disconnect reasons with unavailable fields cleared', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({
+    ui.render({
       'desktop-main': observation({
         availability: 'offline',
         freshness: 'stale',
         reason: 'offline',
-        observed: {
-          networkOnline: null,
-          locked: null,
-          idle: null,
-          activeApplication: null,
-          fullscreen: null,
-          audio: null,
-          media: null,
-        },
+        observed: unknownReadings,
       }),
     });
 
-    const content = texts(ui.list.children[0]!);
-    expect(content).toContain('Offline');
-    expect(content).toContain('Föråldrad');
-    expect(content).toContain('Datoragenten är offline.');
-    expect(content).not.toContain('Olåst');
-    expect(content).not.toContain('Film');
-    expect(content).not.toContain('org.mozilla.firefox');
+    const content = ui.row().texts();
+    expect(content).toEqual(
+      expect.arrayContaining([
+        'Offline',
+        'Föråldrad',
+        'Datoragenten är offline.',
+      ]),
+    );
+    for (const cleared of ['Olåst', 'Film', 'org.mozilla.firefox'])
+      expect(content).not.toContain(cleared);
   });
 
   it('keeps expanded details open when a new overview rerenders the row', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({ 'desktop-main': observation() });
-    const details = descendants(ui.list.children[0]!).find(
-      (element) => element.className === 'computer-details',
-    )!;
+    ui.render({ 'desktop-main': observation() });
+    const details = ui
+      .row()
+      .descendants()
+      .find((element) => element.className === 'computer-details')!;
     details.open = true;
 
-    ui.context['renderComputers']({
-      'desktop-main': observation({ sequence: 3 }),
-    });
-    const rerendered = descendants(ui.list.children[0]!);
+    ui.render({ 'desktop-main': observation({ sequence: 3 }) });
+    const rerendered = ui.row().descendants();
     const nextDetails = rerendered.find(
       (element) => element.className === 'computer-details',
     )!;
@@ -245,18 +215,19 @@ describe('computer dashboard observations', () => {
 
   it('marks computer readings unknown while the dashboard has no live contact', () => {
     const ui = computerPanel();
-    ui.context['renderComputers']({ 'desktop-main': observation() }, true);
+    ui.render({ 'desktop-main': observation() }, true);
 
-    const content = texts(ui.list.children[0]!);
-    expect(content).toContain('Anslutning okänd');
-    expect(content).toContain('Aktualitet okänd');
-    expect(content).toContain('Ingen livekontakt med Lugn.');
-    expect(content).toContain('Okänd');
-    expect(content).not.toContain('Online');
-    expect(content).not.toContain('Aktuell');
-    expect(content).not.toContain('Olåst');
-    expect(content).not.toContain('Aktiv');
-    expect(content).not.toContain('Video');
+    const content = ui.row().texts();
+    expect(content).toEqual(
+      expect.arrayContaining([
+        'Anslutning okänd',
+        'Aktualitet okänd',
+        'Ingen livekontakt med Lugn.',
+        'Okänd',
+      ]),
+    );
+    for (const live of ['Online', 'Aktuell', 'Olåst', 'Aktiv', 'Video'])
+      expect(content).not.toContain(live);
   });
 
   it('renders untrusted application and media strings as text', () => {
@@ -265,13 +236,15 @@ describe('computer dashboard observations', () => {
     const data = observation();
     data.observed.activeApplication.id = attack;
     data.observed.media[0]!.title = attack;
-    ui.context['renderComputers']({ 'desktop-main': data });
+    ui.render({ 'desktop-main': data });
 
-    const row = ui.list.children[0]!;
-    expect(texts(row)).toContain(attack);
-    expect(descendants(row).some((element) => element.tagName === 'img')).toBe(
-      false,
-    );
+    expect(ui.row().texts()).toContain(attack);
+    expect(
+      ui
+        .row()
+        .descendants()
+        .some((element) => element.tagName === 'img'),
+    ).toBe(false);
   });
 
   it.each([
@@ -283,9 +256,7 @@ describe('computer dashboard observations', () => {
     ['stopped', 'Mottagningen av datorstatus har stoppats.'],
   ])('translates the %s status reason', (reason, label) => {
     const ui = computerPanel();
-    ui.context['renderComputers']({
-      'desktop-main': observation({ reason }),
-    });
-    expect(texts(ui.list.children[0]!)).toContain(label);
+    ui.render({ 'desktop-main': observation({ reason }) });
+    expect(ui.row().texts()).toContain(label);
   });
 });

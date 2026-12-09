@@ -1,4 +1,4 @@
-# lamp15 native firmware 1.1.0: control protocol
+# lamp15 native firmware 1.3.0: control protocol
 
 Two UDP ports and a small HTTP API. Nothing is authenticated: anyone on the LAN can
 drive the lamp, as with the stock LAN protocol.
@@ -8,7 +8,7 @@ drive the lamp, as with the stock LAN protocol.
 | UDP 21324       | Realtime pixels: whole DRGB or DRGB16 frames                                                                                     |
 | UDP 21325       | Compact binary control (front white, rear solid colour, profile, status)                                                         |
 | TCP 80          | HTTP status, diagnostics, control, calibration, confirm/revert/reboot                                                            |
-| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.1.0 ip=… up=… confirmed=…` every 5 s |
+| UDP 18090 (out) | Optional beacon to `LAMP_BEACON_HOST` (`main/local_config.h`, off by default): `LAMP15 fw=1.3.0 ip=… up=… confirmed=…` every 5 s |
 
 **The firmware is stateless across reboots.** NVS is never touched, so every runtime
 setting in this document (profile, calibration, power budget, pulse limits …) is held in
@@ -189,7 +189,7 @@ Always answered.
 Same meaning as `POST /profile?name=…`: loads that profile's defaults (dropping earlier
 overrides) and switches detailed diagnostics off.
 
-### 0x84 status reply (30 bytes, sent to the sender's address and port)
+### 0x84 status reply (36 bytes, sent to the sender's address and port)
 
 | Byte  | Field                                                                                                                                                     |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -208,7 +208,22 @@ overrides) and switches detailed diagnostics off.
 | 28    | profile: bits0-6 `0` perf / `1` quality, bit7 = overridden after loading (new)                                                                            |
 | 29    | flags2: bit0 raw PWM test active, bit1 front kick running, bit2 last rear frame power-limited, bit3 render tick running, bit4 live stream is DRGB16 (new) |
 
-0.2.0 replies were 28 bytes; clients that read the first 28 bytes keep working.
+| 30 | reset reason (1.2.0): the SDK's `esp_reset_reason_t`: 0 unknown, 1 power on, 2 external, 3 software, 4 panic, 5 interrupt watchdog, 6 task watchdog, 7 other watchdog, 8 deep sleep, 9 brownout, 10 SDIO, 11 fast software reboot |
+| 31-32 | board ADC (1.2.0): last TOUT reading 0..1023 (read every 2 s), 0xFFFF when none. See "Operating information" |
+| 33-34 | free heap, bytes (1.2.0, capped at 65535) |
+| 35 | wireless dial event counter (1.2.0, wraps at 256): a jump means a missed 0x85 |
+
+0.2.0 replies were 28 bytes and 1.0 and 1.1 replies 30; clients that read the first 28 bytes
+keep working.
+
+### 0x85 dial event (8 bytes, lamp to status clients, 1.2.0)
+
+`'L'`, `1`, `0x85`, seq, cmd, step, dial id, `0`. Sent from the lamp's own port to every
+address and port that sent a STATUS request (0x04) in the last 30 s, twice, 40 ms apart:
+deduplicate on seq (the same counter as status byte 35). cmd: 1 press, 2 press and turn
+right, 3 press and turn left, 4 turn right, 5 turn left, 6 long press. step (i8) is the
+number of clicks, positive to the right and negative to the left: ±1 for a slow turn, up
+to ±3 for a fast one. Ignore it for presses (it may read −1 there). See "Wireless dial".
 
 ### Examples (hex)
 
@@ -222,11 +237,11 @@ overrides) and switches detailed diagnostics off.
 20 02  FF FF 00 00 00 00  …            DRGB16 (port 21324): LED 0 full red, 2 s timeout
 ```
 
-## Fades (1.1.0)
+## Fades (1.3.0)
 
 Every timed change eases in and out by default: front brightness, front colour
 temperature, the rear solid colour (each channel) and the rear's cross-fade from a
-stream back to the solid colour. Up to 1.0.x these were linear ramps, which start and
+stream back to the solid colour. Up to 1.2.x these were linear ramps, which start and
 stop abruptly.
 
 - **Curve.** A fade from rest follows smoothstep, 3s² − 2s³ with s = elapsed /
@@ -239,7 +254,7 @@ stop abruptly.
   passes the target and always ends at rest after the new transition); a reversal starts at
   rest. A stream of close commands (a slider, Lugn's stepped glides) therefore reads as one
   continuous movement instead of stopping at every step.
-- **`fade=linear`** (`POST /profile?fade=linear`) restores the 1.0.x linear ramps,
+- **`fade=linear`** (`POST /profile?fade=linear`) restores the 1.2.x linear ramps,
   restarted from the current value on a new command; `fade=smooth` is the boot default.
   The setting is lamp-wide, applies to fades that start after it, is not part of a
   profile (loading one keeps it, and it does not mark the profile `custom`) and is
@@ -328,6 +343,7 @@ picked up within one tick and never queue behind the dither frames.
 | `POST /revert`                                                                                                                                                     | Point boot at the stock slot and reboot; no automatic confirm happens before the reboot (stock stays)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `POST /reboot`                                                                                                                                                     | Plain restart. Confirmed: this firmware comes back (and confirms itself again after 30 s); not yet confirmed: stock comes up. The reply says which                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `GET /partitions`, `/dump/partitions`, `/dump/otadata`                                                                                                             | Read-only flash inspection                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GET /hw`, `POST /probe?do=…`                                                                                                                                      | Debug build only: the hardware probe, see "Hardware probe"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 Out-of-range values are clamped (except `/pwmraw` and a malformed `cct` list, which
 answer 400). There is no `/ota` endpoint: from this app the only other slot is the stock
@@ -510,6 +526,106 @@ show when raw mode ends. `GET /info` shows `front.raw` and `front.raw_rem_s`.
 - `render` (max/avg/n µs with diagnostics on, `total` renders, `skipped` renders not sent
   because the LEDs already show them, render tick state and count).
 - `wifi`, `heap`, `stack_free` (bytes), `pwm_deferred`, `cmd_q_full`, `kicks`.
+
+## Wireless dial (1.2.0)
+
+The bar's wireless dial (the "puck") talks to a 2.4 GHz receiver on the board, and the
+receiver sends each event as 4800 baud 8N1 serial to GPIO2; it is never written to. A
+frame is 8 bytes, `5A <id> 02 <cmd> <step> 00 00 <sum>`, where `sum` is the low byte of
+the sum of bytes 0..6; the receiver repeats an event three times with the same id
+(captured on the bar with the probe build, 2026-12-08). The firmware decodes it in a GPIO
+interrupt and a small task (`dial.c`, `dial_frame.h`, host tests in `test/test_dial.c`),
+drops repeats (the same id within 5 s; 1.2.0 counted the first event after a longer
+silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients.
+Since 1.2.2 the interrupt wakes the task at once instead of at its next 10 ms tick, and
+the frame's last byte is taken as soon as its stop bit has passed (a wait of at most
+~2 ms), not on the next tick. Since 1.2.3 the dial task runs at priority 6 (above `httpd` at 5, below
+`lamp_task` at 7), refreshes `mono_us()` and drains any newly arrived edges before the
+idle check so preemption cannot push a completed byte to the next 10 ms tick, skips the
+2 ms wait on repeat frames whose id already matches the last event, and defers the
+2-second board ADC read while a frame or turn burst is active. The lamp does
+nothing with the dial itself: the client (Lugn) decides what it controls. A line that
+toggles more than 3000 times a second is not the receiver: the firmware stops listening
+for 10 s.
+
+## Operating information (1.2.0)
+
+`GET /ops` is a small JSON page for a client that shows how the lamp is doing: `fw`,
+`uptime_s`, `confirmed`, `reset` (`poweron`, `sw`, `panic`, `task_wdt`, `wdt`, …),
+`rssi`, `free_heap`, `min_free_heap`, `wifi_reconnects`, `board_adc{raw, mean_x100}`,
+`dial{events, seq, last, last_step, last_age_s, frames, repeats, bad_sum, bad_cmd,
+framing_errors, drops, sent, peers, flood_pauses, decode_us_last, decode_us_max}` (the
+`decode_us` pair, 1.2.2: microseconds from the end of an event's last frame byte to its
+datagram), `rear{est_ma, est_ma_peak, limited}` and `ws{frames, torn, aborted, retx}`. The status reply carries the reset reason, the
+board ADC, the free heap and the dial counter, so a client that polls the status needs no
+HTTP.
+
+**Board ADC.** Something on the board holds the TOUT pin at a steady ~0.12 V (raw ~115).
+It does not move when the front or the rear (1.6 A) switch, so it is neither a current
+sense nor a supply divider; it reads higher at faster sampling, so the source has a high
+impedance. It is reported raw until it is known to be a temperature (an NTC would drift
+slowly with heat) or a fixed board identification divider.
+
+## Hardware probe (debug build only)
+
+The debug build (`-DLAMP15_PROBE=1`, README "Debug build") reports `fw` as `1.2.0-probe` and
+adds a search for what else is on the board. The normal image has none of it: `GET /hw`
+answers 404 there. Everything below is RAM only, like the rest of the firmware.
+
+**What it watches (passive, always on in the debug build).** Five seconds after boot, and
+on `POST /probe?do=scan`, every free pin is read 16 times with its internal pull off and 16
+times with it on. Pins 4, 5, 12 and 13 (light), 1 (our log output) and 6-11 (flash) are
+never touched.
+
+| GPIO | Notes                                                        |
+| ---- | ------------------------------------------------------------ |
+| 0    | Boot strap (must be high at reset)                           |
+| 2    | Not probed since 1.2.0: the wireless dial (`dial.c`) owns it |
+| 3    | UART0 RX: read and counted only, its function is left alone  |
+| 14   | HSPI clock pad, unused by this firmware                      |
+| 15   | Boot strap (must be low at reset; the board has a pull-down) |
+| 16   | RTC GPIO: pull-down only, no interrupt, polled every 10 ms   |
+
+Each pin gets a class: `high` or `low` (the same level with and without the pull: driven,
+or pulled on the board), `floating` (follows the pull: nothing on it, or a high-impedance
+input), `active` (it changed while being read). After the scan each pin stays an input
+with its pull on, and an interrupt counts its edges (`edges`, `rate` per second,
+`min_gap_us` = the shortest time between two edges, which is about one bit time on a
+serial line). A pin with more than 2000 edges/s stops being watched (`watched:false`).
+
+The edges of one pin can also be decoded as an 8N1 UART (`do=uart`, default off since 1.2.0;
+1.1.0-probe decoded GPIO2, where it found the dial).
+Bytes closer together than three byte times form a message; the last 8 are kept as hex.
+In 1.1.0-probe, turning the dial filled `uart.recent`; that is how its protocol was found.
+
+The ADC (TOUT pin, 0..1023 for 0..~1.0 V) is read once a second, and every 10 s an entry
+`[raw, front permille, rear estimated mA]` goes into a 10-minute history. The stock
+firmware has `over_tem_param` and `prod_info.rt_temp` settings, so an NTC thermistor on
+TOUT is likely: a reading that drifts slowly as the front runs bright and recovers when it
+is dark is a temperature; a reading that is 0 or jumps around without load is not
+connected. No temperature is computed until the divider is known.
+
+**`GET /hw`** (JSON):
+
+| Field                                                                                                                    | Meaning                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `probe`, `uptime_s`                                                                                                      | Always 1; seconds since boot                                                                                                       |
+| `chip{mac, reset, flash_id, sdk, free_heap}`                                                                             | Station MAC, last reset reason (`poweron`, `sw`, `panic`, `task_wdt`, …), JEDEC flash id                                           |
+| `scan{count, age_s}`                                                                                                     | Scans done, seconds since the last (-1: none yet)                                                                                  |
+| `adc{ok, raw, mv, min, max, mean_x100, var_x100, n, hist_every_s, hist}`                                                 | TOUT readings since boot (mean and variance ×100); `hist` oldest first                                                             |
+| `pins[]{gpio, class, free_ones, pulled_ones, of, level, edges, rate, min_gap_us, last_age_ms, watched, may_drive, note}` | Per pin, see above; `free_ones`/`pulled_ones` = reads that were 1 out of `of`                                                      |
+| `uart{gpio, baud, bytes, framing_errors, drops, messages, recent[]{age_ms, len, truncated, hex}}`                        | The soft UART decoder; `recent[0]` is the newest message                                                                           |
+| `found[]`                                                                                                                | The gist: `uart-gpioN` (messages decoded), `adc` (TOUT reads above 10), `gpioN-signal` (edges seen), `gpioN-high`/`-low`/`-active` |
+
+**`POST /probe?do=…`** (503 until the first scan has run):
+
+| Request                             | Effect                                                                                                                                                                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `do=scan`                           | Scan the pins again; answers like `GET /hw`                                                                                                                                                                                                                                         |
+| `do=adc&n=256&us=500`               | A burst of `n` (≤ 1024) readings `us` (100-10000) apart, at most 2 s: `min`, `max`, `mean_x100`, `var_x100`, the first 32 values. A microphone shows a large variance with sound and a small one in silence                                                                         |
+| `do=uart&gpio=2&baud=4800`          | Decode another pin or baud (300-57600); `gpio=-1` stops. Resets the messages                                                                                                                                                                                                        |
+| `do=pulse&gpio=14&level=1&ms=500`   | **Drives a pin.** Only a `floating` pin with no edges (409 otherwise), 10-3000 ms; GPIO0/2 low and GPIO15 high at most 500 ms, because a reset at that moment would boot the ROM loader or SDIO mode. Watch for a light                                                             |
+| `do=i2c&sda=14&scl=0[&driven_ok=1]` | **Drives pins.** A 10 kHz open-drain address scan (0x08-0x77) on two of GPIO0/2/14/15: refused on `low`/`active` pins or pins with edges; `high` pins (an external pull-up, or a driver) need `driven_ok=1`. Answers `bus` (`idle`/`stuck_low`) and the addresses that acknowledged |
 
 ## Safety behaviour
 

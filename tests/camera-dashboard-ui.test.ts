@@ -74,6 +74,7 @@ const camera = () => ({
   ],
   active: null as ReturnType<typeof active> | null,
 });
+type Answer = { cameraDashboard: ReturnType<typeof camera> };
 async function microtasks() {
   for (let index = 0; index < 12; index++) await Promise.resolve();
 }
@@ -210,6 +211,9 @@ function setup(surface: 'hub' | 'web') {
     surface,
     decoder,
     decoders,
+    /** Waits until a frame is being decoded. */
+    decoding: () =>
+      vi.waitFor(() => expect(typeof decoder().onload).toBe('function')),
     async decode(fails = false) {
       await vi.waitFor(() => expect(typeof decoder().onload).toBe('function'));
       if (fails) decoder().onerror!();
@@ -233,6 +237,25 @@ function setup(surface: 'hub' | 'web') {
     setActive(id = 'view-one') {
       runInContext(`testCamera.active=${JSON.stringify(active(id))}`, context);
     },
+    /** Show or Hide, as the surface's own camera action. */
+    action: (...args: string[]) =>
+      runInContext(
+        `${surface === 'hub' ? 'cameraAction' : 'cameraWebAction'}(${args.map((arg) => JSON.stringify(arg)).join(',')})`,
+        context,
+      ),
+    /** The next Show or Hide stays pending until the returned call. */
+    holdPost: () => {
+      let finish!: (value: Answer) => void;
+      post.mockImplementationOnce(
+        () => new Promise<Answer>((resolve) => (finish = resolve)),
+      );
+      return (value: Answer) => finish(value);
+    },
+    panel: surface === 'hub' ? refs['cameraPanel']! : get('camera-web-panel'),
+    countdown:
+      surface === 'hub'
+        ? refs['cameraCountdown']!
+        : get('camera-web-countdown'),
     image: surface === 'hub' ? refs['cameraImage']! : get('camera-web-image'),
     status:
       surface === 'hub'
@@ -241,15 +264,20 @@ function setup(surface: 'hub' | 'web') {
   };
 }
 afterEach(() => vi.useRealTimers());
+/** A surface showing the first camera view. */
+function showing(surface: 'hub' | 'web') {
+  const ui = setup(surface);
+  ui.setActive();
+  ui.render();
+  return ui;
+}
 
 it.each(['hub', 'web'] as const)(
   'empties a decoded %s camera candidate rather than removing its src',
   async (surface) => {
     // Chrome never frees a detached picture whose `src` attribute was removed.
-    const ui = setup(surface);
-    ui.setActive();
-    ui.render();
-    await vi.waitFor(() => expect(typeof ui.decoder().onload).toBe('function'));
+    const ui = showing(surface);
+    await ui.decoding();
     const candidate = ui.decoder();
     const removed = vi.spyOn(candidate, 'removeAttribute');
     await ui.decode();
@@ -262,12 +290,8 @@ describe.each(['hub', 'web'] as const)(
   '%s camera media lifecycle with simulated APIs',
   (surface) => {
     it('keeps media stable through SSE, serializes one-second refreshes and labels frames truthfully', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
-      await vi.waitFor(() =>
-        expect(typeof ui.decoder().onload).toBe('function'),
-      );
+      const ui = showing(surface);
+      await ui.decoding();
       expect(ui.fetch).toHaveBeenCalledTimes(1);
       await ui.decode();
       expect(ui.status.textContent).toMatch(/^Uppdaterad bild kl\./);
@@ -292,9 +316,7 @@ describe.each(['hub', 'web'] as const)(
       expect(ui.revoke).toHaveBeenCalledWith('blob:frame-1');
     });
     it('retries an undecodable first frame and resumes normal refresh after recovery', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
+      const ui = showing(surface);
       await ui.decode(true);
       expect(ui.image.src).toBe('');
       expect(ui.revoke).toHaveBeenCalledWith('blob:frame-1');
@@ -310,9 +332,7 @@ describe.each(['hub', 'web'] as const)(
       expect(ui.fetch).toHaveBeenCalledTimes(3);
     });
     it('keeps the last decoded frame through candidate failures and revokes it only on successful replacement', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
+      const ui = showing(surface);
       await ui.decode();
       await vi.advanceTimersByTimeAsync(1000);
       await ui.decode(true);
@@ -328,9 +348,7 @@ describe.each(['hub', 'web'] as const)(
       expect(ui.revoke).not.toHaveBeenCalledWith('blob:frame-3');
     });
     it('bounds consecutive decode failures even through state rerenders', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
+      const ui = showing(surface);
       for (let index = 0; index < 3; index++) {
         if (index) await vi.advanceTimersByTimeAsync(2000);
         await ui.decode(true);
@@ -359,9 +377,7 @@ describe.each(['hub', 'web'] as const)(
     it.each(['closed', 'hidden', 'expired'])(
       'cancels a pending decode retry when %s',
       async (state) => {
-        const ui = setup(surface);
-        ui.setActive();
-        ui.render();
+        const ui = showing(surface);
         await ui.decode(true);
         if (state === 'closed') ui.run('testCamera.active=null');
         if (state === 'hidden') ui.doc.visibilityState = 'hidden';
@@ -376,12 +392,8 @@ describe.each(['hub', 'web'] as const)(
     it.each(['closed', 'hidden', 'expired'])(
       'cleans a pending decoder and ignores late events when %s',
       async (state) => {
-        const ui = setup(surface);
-        ui.setActive();
-        ui.render();
-        await vi.waitFor(() =>
-          expect(typeof ui.decoder().onload).toBe('function'),
-        );
+        const ui = showing(surface);
+        await ui.decoding();
         const candidate = ui.decoder();
         const loaded = candidate.onload!;
         const failed = candidate.onerror!;
@@ -405,12 +417,8 @@ describe.each(['hub', 'web'] as const)(
       },
     );
     it('aborts pending decoding on view replacement and ignores captured stale callbacks', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
-      await vi.waitFor(() =>
-        expect(typeof ui.decoder().onload).toBe('function'),
-      );
+      const ui = showing(surface);
+      await ui.decoding();
       const stale = ui.decoder();
       const loaded = stale.onload!;
       const failed = stale.onerror!;
@@ -433,12 +441,8 @@ describe.each(['hub', 'web'] as const)(
       expect(ui.revoke).not.toHaveBeenCalledWith('blob:frame-2');
     });
     it('bounds a stalled decoder with the existing timeout and can retry', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
-      await vi.waitFor(() =>
-        expect(typeof ui.decoder().onload).toBe('function'),
-      );
+      const ui = showing(surface);
+      await ui.decoding();
       const stalled = ui.decoder();
       await vi.advanceTimersByTimeAsync(8000);
       expect(stalled.onload).toBeNull();
@@ -499,12 +503,8 @@ describe.each(['hub', 'web'] as const)(
       expect(ui.fetch).toHaveBeenCalledTimes(3);
     });
     it('stops at expiry and when the page is hidden without reopening old views', async () => {
-      const ui = setup(surface);
-      ui.setActive();
-      ui.render();
-      await vi.waitFor(() =>
-        expect(typeof ui.decoder().onload).toBe('function'),
-      );
+      const ui = showing(surface);
+      await ui.decoding();
       await ui.decode();
       ui.doc.visibilityState = 'hidden';
       ui.render();
@@ -520,9 +520,7 @@ describe.each(['hub', 'web'] as const)(
 );
 
 it('hub fetches no camera frames while another page is shown and resumes on Hem with the last frame kept', async () => {
-  const ui = setup('hub');
-  ui.setActive();
-  ui.render();
+  const ui = showing('hub');
   await ui.decode();
   expect(ui.fetch).toHaveBeenCalledTimes(1);
   expect(ui.image.src).toBe('blob:frame-1');
@@ -576,8 +574,6 @@ it('preserves a dirty camera preference draft and original generation across liv
   ui.fetch.mockResolvedValueOnce(
     new Response(JSON.stringify({ cameraDashboard: saved })),
   );
-  const formListeners = ui.run('document');
-  void formListeners;
   // The real handler receives the native submit event after browser constraints pass.
   const listener = ui.get('camera-form').listeners.get('submit')![0]!;
   await (listener as (event: { preventDefault(): void }) => Promise<void>)({
@@ -603,36 +599,12 @@ describe.each(['hub', 'web'] as const)(
       if (surface === 'web') ui.run('cameraWebRequest=postJson');
       ui.setActive('A');
       ui.render();
-      await vi.waitFor(() =>
-        expect(typeof ui.decoder().onload).toBe('function'),
-      );
+      await ui.decoding();
       await ui.decode();
-      let finishShow!: (value: {
-        cameraDashboard: ReturnType<typeof camera>;
-      }) => void;
-      let finishHide!: (value: {
-        cameraDashboard: ReturnType<typeof camera>;
-      }) => void;
-      ui.post.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finishShow = resolve;
-          }),
-      );
-      ui.post.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finishHide = resolve;
-          }),
-      );
-      const show = ui.run(
-        surface === 'hub'
-          ? "cameraAction('show','front')"
-          : "cameraWebAction('show','front')",
-      );
-      const hide = ui.run(
-        surface === 'hub' ? "cameraAction('hide')" : "cameraWebAction('hide')",
-      );
+      const finishShow = ui.holdPost();
+      const finishHide = ui.holdPost();
+      const show = ui.action('show', 'front');
+      const hide = ui.action('hide');
       ui.setActive('B');
       ui.run('testCamera.active.expiresAt=121000');
       ui.render();
@@ -663,30 +635,13 @@ describe.each(['hub', 'web'] as const)(
     it('shows an independently cancellable pending panel before the first Show receives an active view', async () => {
       const ui = setup(surface);
       if (surface === 'web') ui.run('cameraWebRequest=postJson');
-      let finish!: (value: {
-        cameraDashboard: ReturnType<typeof camera>;
-      }) => void;
-      ui.post.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
-      const showing = ui.run(
-        surface === 'hub'
-          ? "cameraAction('show','entrance')"
-          : "cameraWebAction('show','entrance')",
-      );
-      const panel =
-        surface === 'hub'
-          ? ui.refs['cameraPanel']!
-          : ui.get('camera-web-panel');
+      const finish = ui.holdPost();
+      const showing = ui.action('show', 'entrance');
+      const panel = ui.panel;
       expect(panel.hidden).toBe(false);
       expect(ui.fetch).not.toHaveBeenCalled();
       expect(ui.status.textContent).toContain('stänga');
-      await ui.run(
-        surface === 'hub' ? "cameraAction('hide')" : "cameraWebAction('hide')",
-      );
+      await ui.action('hide');
       expect(panel.hidden).toBe(true);
       ui.setActive('late-first-view');
       ui.render();
@@ -743,43 +698,20 @@ it.each(['hub', 'web'] as const)(
     if (surface === 'web') ui.run('cameraWebRequest=postJson');
     ui.setActive('A');
     ui.render();
-    const completions: ((value: {
-      cameraDashboard: ReturnType<typeof camera>;
-    }) => void)[] = [];
-    for (let index = 0; index < 3; index++)
-      ui.post.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            completions.push(resolve);
-          }),
-      );
-    const show = ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','front')"
-        : "cameraWebAction('show','front')",
-    );
-    const close = ui.run(
-      surface === 'hub' ? "cameraAction('hide')" : "cameraWebAction('hide')",
-    );
+    const completions = [ui.holdPost(), ui.holdPost(), ui.holdPost()];
+    const show = ui.action('show', 'front');
+    const close = ui.action('hide');
     completions[0]!({ cameraDashboard: camera() });
     await vi.advanceTimersByTimeAsync(0);
     expect(ui.post).toHaveBeenCalledTimes(3);
     completions[1]!({ cameraDashboard: camera() });
     await close;
     // The original Close has settled, but its followup Hide is still pending.
-    await ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','entrance')"
-        : "cameraWebAction('show','entrance')",
-    );
+    await ui.action('show', 'entrance');
     expect(ui.post).toHaveBeenCalledTimes(3);
     completions[2]!({ cameraDashboard: camera() });
     await show;
-    await ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','entrance')"
-        : "cameraWebAction('show','entrance')",
-    );
+    await ui.action('show', 'entrance');
     expect(ui.post).toHaveBeenCalledTimes(4);
   },
 );
@@ -789,39 +721,17 @@ it.each(['hub', 'web'] as const)(
   async (surface) => {
     const ui = setup(surface);
     if (surface === 'web') ui.run('cameraWebRequest=postJson');
-    let oldShowDone!: (value: {
-      cameraDashboard: ReturnType<typeof camera>;
-    }) => void;
-    ui.post.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          oldShowDone = resolve;
-        }),
-    );
-    const oldShow = ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','front')"
-        : "cameraWebAction('show','front')",
-    );
-    await ui.run(
-      surface === 'hub' ? "cameraAction('hide')" : "cameraWebAction('hide')",
-    );
+    const oldShowDone = ui.holdPost();
+    const oldShow = ui.action('show', 'front');
+    await ui.action('hide');
     expect(ui.post).toHaveBeenCalledTimes(2);
     // Even though Close has completed, the first Show remains unconfirmed.
-    await ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','entrance')"
-        : "cameraWebAction('show','entrance')",
-    );
+    await ui.action('show', 'entrance');
     expect(ui.post).toHaveBeenCalledTimes(2);
     oldShowDone({ cameraDashboard: camera() });
     await oldShow;
     expect(ui.post).toHaveBeenCalledTimes(3);
-    await ui.run(
-      surface === 'hub'
-        ? "cameraAction('show','entrance')"
-        : "cameraWebAction('show','entrance')",
-    );
+    await ui.action('show', 'entrance');
     expect(ui.post).toHaveBeenCalledTimes(4);
   },
 );
@@ -829,19 +739,14 @@ it.each(['hub', 'web'] as const)(
 it.each(['hub', 'web'] as const)(
   '%s follows same-view activity deadline changes without restarting media or dismissing an extended view',
   async (surface) => {
-    const ui = setup(surface);
-    ui.setActive();
-    ui.render();
-    await vi.waitFor(() => expect(typeof ui.decoder().onload).toBe('function'));
+    const ui = showing(surface);
+    await ui.decoding();
     await ui.decode();
     const imageUrl = ui.image.src;
     // The authoritative detector extends this exact view from 30 to 60 seconds.
     ui.run('testCamera.active.expiresAt=61000');
     ui.render();
-    const countdown =
-      surface === 'hub'
-        ? ui.refs['cameraCountdown']!
-        : ui.get('camera-web-countdown');
+    const countdown = ui.countdown;
     expect(countdown.textContent).toBe('60 s');
     vi.setSystemTime(32000);
     ui.render();
@@ -861,15 +766,12 @@ it.each(['hub', 'web'] as const)(
     ui.setActive();
     ui.run('testCamera.active.expiresAt=61000');
     ui.render();
-    await vi.waitFor(() => expect(typeof ui.decoder().onload).toBe('function'));
+    await ui.decoding();
     await ui.decode();
     vi.setSystemTime(20000);
     ui.run('testCamera.active.expiresAt=31000');
     ui.render();
-    const countdown =
-      surface === 'hub'
-        ? ui.refs['cameraCountdown']!
-        : ui.get('camera-web-countdown');
+    const countdown = ui.countdown;
     expect(countdown.textContent).toBe('11 s');
     expect(ui.image.hidden).toBe(false);
     vi.setSystemTime(32000);
@@ -884,12 +786,12 @@ it('hub keeps the camera entry visible when unavailable and rejects a stale or u
   ui.render();
   expect(ui.refs['cameraMenu']!.hidden).toBe(false);
   expect(ui.refs['cameraMenu']!.attributes.get('aria-disabled')).toBe('true');
-  await runInContext("cameraAction('show', 'entrance')", ui.context);
+  await ui.action('show', 'entrance');
   expect(ui.post).not.toHaveBeenCalled();
   ui.run(
     "testCamera.settings.enabled = true; testCamera.settings.viewers = ['desk']",
   );
   ui.render();
-  await runInContext("cameraAction('show', 'entrance')", ui.context);
+  await ui.action('show', 'entrance');
   expect(ui.post).not.toHaveBeenCalled();
 });

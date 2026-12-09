@@ -1,0 +1,259 @@
+/* The lamp15 dial on the Hub (dial-overlay.js), made to be read across the
+   room. On the dashboard's 600 px canvas, in the middle band between the
+   navbar's top row (to 72 px) and its scene dock (from 506 px), above the
+   pages and the navbar, under the night dimming sheet. Only opacity and
+   transform change, and no motion takes longer than 120 ms. */
+.dial-overlay {
+  --W: 1024px;
+  --do-rgb: 231, 188, 120;
+  --do-ink: #fbfcf8;
+  --do-soft: rgba(251, 252, 248, 0.82);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--W);
+  height: 600px;
+  z-index: 30;
+  pointer-events: none;
+  color: var(--do-ink);
+  font-family: system-ui, sans-serif;
+  opacity: 0;
+  contain: layout style paint;
+  will-change: opacity;
+  transition: opacity 120ms ease-out;
+}
+.dial-overlay[data-role='desk'] {
+  --do-rgb: 164, 199, 210;
+}
+.dial-overlay[data-visible='true'] {
+  opacity: 1;
+  transition-duration: 45ms;
+}
+
+/* A shade behind whatever shows, so it reads over a photo or a cover. */
+.dial-overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    56% 50% at 50% 50%,
+    rgba(8, 11, 10, 0.72),
+    rgba(8, 11, 10, 0) 100%
+  );
+}
+/* The strip runs edge to edge, so its shade is a solid band across the
+   middle. */
+.dial-overlay[data-kind='scenes']::before {
+  background: linear-gradient(
+    to bottom,
+    rgba(8, 11, 10, 0) 150px,
+    rgba(8, 11, 10, 0.97) 180px,
+    rgba(8, 11, 10, 0.97) 420px,
+    rgba(8, 11, 10, 0) 450px
+  );
+}
+
+/* ── Brightness and toast: one centred card ── */
+.do-card {
+  position: absolute;
+  left: 50%;
+  top: 300px;
+  width: 560px;
+  box-sizing: border-box;
+  padding: 26px 40px 30px;
+  border-radius: 36px;
+  background: rgb(20, 27, 25);
+  box-shadow:
+    inset 0 0 0 2px rgba(251, 252, 248, 0.14),
+    0 20px 56px rgba(0, 0, 0, 0.55);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  contain: layout style;
+  will-change: transform;
+  transform: translate(-50%, -50%) scale(0.97);
+  transition: transform 60ms ease-out;
+}
+.dial-overlay[data-visible='true'] .do-card {
+  transform: translate(-50%, -50%) scale(1);
+}
+.dial-overlay[data-kind='scenes'] .do-card,
+.dial-overlay:not([data-kind='scenes']) .do-strip {
+  display: none;
+}
+.do-label {
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--do-soft);
+}
+.do-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  /* Own layer so digit updates do not re-rasterize the card's drop shadow. */
+  transform: translateZ(0);
+}
+.do-value-number {
+  font-size: 168px;
+  font-weight: 600;
+  line-height: 0.9;
+  letter-spacing: -0.02em;
+}
+.do-value-unit {
+  font-size: 56px;
+  font-weight: 500;
+  color: var(--do-soft);
+}
+.do-bar {
+  position: relative;
+  width: 100%;
+  height: 20px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(251, 252, 248, 0.16);
+}
+.do-bar-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: rgb(var(--do-rgb));
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  transition: transform 45ms linear;
+}
+.do-meta {
+  min-height: 32px;
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--do-soft);
+}
+/* A toast is a title and a line, without number or bar. */
+.dial-overlay[data-kind='toast'] .do-value,
+.dial-overlay[data-kind='toast'] .do-bar {
+  display: none;
+}
+.dial-overlay[data-kind='toast'] .do-card {
+  padding: 34px 40px 38px;
+}
+.dial-overlay[data-kind='toast'] .do-label {
+  font-size: 64px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--do-ink);
+}
+.dial-overlay[data-kind='toast'] .do-meta {
+  font-size: 28px;
+}
+.dial-overlay[data-kind='toast'] .do-meta:empty {
+  display: none;
+}
+
+/* ── Scene strip: press and turn, three scenes in view ── */
+.do-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 300px;
+  transform: translateY(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+.do-strip-window {
+  position: relative;
+  width: 100%;
+  height: 170px;
+  overflow: hidden;
+  contain: layout style;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 9%,
+    #000 91%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 9%,
+    #000 91%,
+    transparent 100%
+  );
+}
+.do-track {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  height: 150px;
+  display: flex;
+  gap: 20px;
+  will-change: transform;
+  transition: transform 90ms ease-out;
+}
+.do-scene {
+  position: relative;
+  flex: 0 0 300px;
+  height: 150px;
+  box-sizing: border-box;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 32px;
+  background: rgb(38, 48, 45);
+  font-size: 40px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: rgba(251, 252, 248, 0.5);
+  transform: scale(0.86);
+  will-change: transform;
+  transition: transform 90ms ease-out;
+}
+/* The highlight is a solid layer of the accent that fades by opacity; the
+   name on it turns dark so it reads at a glance. */
+.do-scene::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(var(--do-rgb));
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity 60ms;
+}
+.do-scene-name {
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.do-scene[data-on='true'] {
+  color: rgb(14, 20, 18);
+  transform: scale(1);
+}
+.do-scene[data-on='true']::before {
+  opacity: 1;
+}
+.do-strip-state {
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--do-soft);
+}
+.do-strip[data-state='selected'] .do-strip-state {
+  font-weight: 700;
+  color: rgb(var(--do-rgb));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dial-overlay,
+  .do-card,
+  .do-bar-fill,
+  .do-track,
+  .do-scene,
+  .do-scene::before {
+    transition: none;
+  }
+}

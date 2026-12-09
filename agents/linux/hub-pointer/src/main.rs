@@ -37,7 +37,8 @@ mod server;
 mod stats;
 mod stray;
 
-use capture::{Abort, Ended, EntryRule, Exit, Pointer, ReleaseTo, in_entry_zone, leftmost_zone};
+use capture::Zone;
+use capture::{Abort, Ended, EntryRule, Pointer, ReleaseTo, in_entry_zone, leftmost_zone};
 use coalesce::MoveCoalescer;
 use config::Config;
 use kwin::{Effects, KwinEvent, Script, approach_for};
@@ -256,18 +257,8 @@ async fn run(config_path: PathBuf) -> Result<()> {
         app.zones_missing(id, &why)?;
     }
     let result = loop {
-        let far = Instant::now() + Duration::from_secs(86400);
-        let pong_deadline = app
-            .page
-            .as_ref()
-            .map_or(far, |p| p.last_pong + PONG_TIMEOUT);
-        let rearm_at = app.rearm_at.unwrap_or(far);
-        let move_due = app.coalescer.deadline();
-        let cool_at = app.warm.cool_at;
-        let entry_due = app.pointer.pending_deadline();
-        let stray_due = app.stray.deadline();
-        let zones_due = app.zone_recovery.deadline();
-        let next_ping = app.next_ping;
+        let pong_due = app.page.as_ref().map(|p| p.last_pong + PONG_TIMEOUT);
+        let ping_due = app.page.is_some().then_some(app.next_ping);
         let step = tokio::select! {
             _ = sigterm.recv() => break Ok(()),
             _ = sigint.recv() => break Ok(()),
@@ -279,19 +270,13 @@ async fn run(config_path: PathBuf) -> Result<()> {
             Some(page) = page_rx.recv() => app.on_new_page(page).await,
             Some(event) = kwin_rx.recv() => app.on_kwin(event).await,
             Some(keys::KeyDown) = key_rx.recv() => app.on_key().await,
-            _ = sleep_until(move_due.unwrap_or(far)), if move_due.is_some() => {
+            _ = wake_at(app.coalescer.deadline()) => {
                 app.on_move_due();
                 Ok(())
             }
-            _ = sleep_until(entry_due.unwrap_or(far)), if entry_due.is_some() => {
-                app.on_entry_due().await
-            }
-            _ = sleep_until(stray_due.unwrap_or(far)), if stray_due.is_some() => {
-                app.on_stray_due().await
-            }
-            _ = sleep_until(zones_due.unwrap_or(far)), if zones_due.is_some() => {
-                app.refresh_zones().await
-            }
+            _ = wake_at(app.pointer.pending_deadline()) => app.on_entry_due().await,
+            _ = wake_at(app.stray.deadline()) => app.on_stray_due().await,
+            _ = wake_at(app.zone_recovery.deadline()) => app.refresh_zones().await,
             Some(event) = event_rx.recv() => app.on_page_event(event).await,
             signal = activated.next() => match signal {
                 Some(a) if a.session_handle().as_str() == portal.session_path => {
@@ -333,18 +318,16 @@ async fn run(config_path: PathBuf) -> Result<()> {
                 None => Err(anyhow!("ZonesChanged signal stream ended")),
             },
             _ = session_closed.next() => Err(anyhow!("portal closed the session")),
-            _ = sleep_until(next_ping), if app.page.is_some() => {
+            _ = wake_at(ping_due) => {
                 app.on_ping_due();
                 Ok(())
             }
-            _ = sleep_until(cool_at.unwrap_or(far)), if cool_at.is_some() => {
+            _ = wake_at(app.warm.cool_at) => {
                 app.on_warm_cooled();
                 Ok(())
             }
-            _ = sleep_until(pong_deadline), if app.page.is_some() => {
-                app.drop_page("no pong for 2.5 s").await
-            }
-            _ = sleep_until(rearm_at), if app.rearm_at.is_some() => app.on_rearm().await,
+            _ = wake_at(pong_due) => app.drop_page("no pong for 2.5 s").await,
+            _ = wake_at(app.rearm_at) => app.on_rearm().await,
             _ = report.tick() => {
                 app.report_latency();
                 Ok(())
@@ -360,6 +343,14 @@ async fn run(config_path: PathBuf) -> Result<()> {
     app.shutdown().await;
     drop(key_tx);
     result
+}
+
+/// Sleeps until `deadline`; never wakes without one.
+async fn wake_at(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 struct Page {
@@ -630,11 +621,8 @@ impl<'p> App<'p> {
     /// Ends a capture on our side, however `Pointer` decided it ends.
     async fn finish(&mut self, to: ReleaseTo, ended: Ended) -> Result<()> {
         match ended {
-            Ended::Exit(edge) => {
-                let edge = match edge {
-                    Exit::Top => "top",
-                };
-                log!("capture: left the Hub's {edge}, release to {:?}", to.cursor);
+            Ended::Exit => {
+                log!("capture: left the Hub's top, release to {:?}", to.cursor);
                 self.capture_ended();
                 self.release(to).await?;
                 self.rest_after_exit().await
@@ -683,6 +671,12 @@ impl<'p> App<'p> {
             log!("portal: no zones to place a barrier on");
             return Ok(());
         };
+        self.place_barrier(zone).await
+    }
+
+    /// Places the barrier and enables capture; a failure disarms and tries
+    /// again later.
+    async fn place_barrier(&mut self, zone: Zone) -> Result<()> {
         self.pointer.set_zone(Some(zone));
         self.armed = true;
         if let Err(e) = self.portal.arm(self.zones.id, zone).await {
@@ -905,17 +899,10 @@ impl<'p> App<'p> {
         log!(
             "capture: stray capture {sequence} with no activation; enabling to get the pointer back"
         );
-        self.pointer.set_zone(Some(zone));
-        self.armed = true;
         // A pause that was already running is not shortened.
         let settled = Instant::now() + STRAY_SETTLE;
         self.rearm_at = Some(self.rearm_at.map_or(settled, |at| at.max(settled)));
-        if let Err(e) = self.portal.arm(self.zones.id, zone).await {
-            log!("portal: arming failed: {e:#}; retrying in {REARM_AFTER_FAILURE:?}");
-            self.disarm().await?;
-            self.rearm_at = Some(Instant::now() + REARM_AFTER_FAILURE);
-        }
-        Ok(())
+        self.place_barrier(zone).await
     }
 
     async fn on_activated(

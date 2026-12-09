@@ -172,18 +172,19 @@ impl Config {
             "mqtt_ca_file requires mqtt_tls"
         );
         ensure!(
-            !self.control_enabled
-                || (self.mqtt_username.as_deref().is_some_and(|v| !v.is_empty())
-                    && self.mqtt_password.as_deref().is_some_and(|v| !v.is_empty())),
+            !self.control_enabled || self.has_credentials(),
             "control_enabled requires configured MQTT username and password"
         );
         ensure!(
-            !self.display_control_enabled
-                || (self.mqtt_username.as_deref().is_some_and(|v| !v.is_empty())
-                    && self.mqtt_password.as_deref().is_some_and(|v| !v.is_empty())),
+            !self.display_control_enabled || self.has_credentials(),
             "display_control_enabled requires configured MQTT username and password"
         );
         Ok(())
+    }
+    /// A non-empty MQTT username and password, which every subscription needs.
+    pub fn has_credentials(&self) -> bool {
+        self.mqtt_username.as_deref().is_some_and(|v| !v.is_empty())
+            && self.mqtt_password.as_deref().is_some_and(|v| !v.is_empty())
     }
     pub fn topic(&self, leaf: &str) -> String {
         format!("{}/{}/{}", self.topic_prefix, self.device_id, leaf)

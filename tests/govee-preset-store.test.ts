@@ -1,30 +1,32 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { ScenePresetStore } from '../src/runtime/scene-preset-store.js';
+import {
+  disposeGoveeEngines,
+  simulatedGoveeEngine,
+} from './support/govee-engine.js';
 
 const target = 'lighting.govee_ceiling';
 const other = 'lighting.govee_table';
 const directories: string[] = [];
-const engines: LugnEngine[] = [];
 afterEach(async () => {
-  engines.splice(0).forEach((engine) => engine.dispose());
+  disposeGoveeEngines();
   await Promise.all(
     directories
       .splice(0)
       .map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
+const store = (filePath: string) =>
+  new ScenePresetStore({ filePath, deviceIds: [target, other] });
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'lugn-govee-preset-'));
   directories.push(directory);
-  const clock = new FakeClock();
-  const adapter = Object.assign(new SimulatedLightingAdapter(clock), {
-    goveeCapabilities: {
+  const { engine, adapter } = simulatedGoveeEngine(
+    {
       [target]: {
         effects: ['Aurora', 'Forest'],
         zones: true,
@@ -32,20 +34,22 @@ async function fixture() {
       },
       [other]: { effects: ['Forest B'], zones: false },
     },
-  });
-  const engine = new LugnEngine(clock, {
-    adapter,
-    deviceIds: [target, other],
-    scenes: [],
-  });
-  engines.push(engine);
+    { deviceIds: [target, other], scenes: [] },
+    new FakeClock(),
+  );
   const path = join(directory, 'presets.json');
-  const store = new ScenePresetStore({
-    filePath: path,
-    deviceIds: [target, other],
-  });
-  await store.load([]);
-  return { store, engine, adapter, path };
+  const s = store(path);
+  await s.load([]);
+  return { store: s, engine, adapter, path };
+}
+/** Rewrites the saved file as an older Lugn could have left it. */
+async function editFile(
+  path: string,
+  edit: (stored: { scenes: { id: string; name: string }[] }) => void,
+) {
+  const stored = JSON.parse(await readFile(path, 'utf8'));
+  edit(stored);
+  await writeFile(path, JSON.stringify(stored));
 }
 const input = {
   name: 'Ring och bord',
@@ -67,10 +71,7 @@ it('persists effects and zone masks without actuation and reloads them without a
   expect(created.lighting[other]?.colorTemperature).toBeUndefined();
   expect(s.adapter.dispatched).toEqual([]);
   const original = await readFile(s.path, 'utf8');
-  const loaded = await new ScenePresetStore({
-    filePath: s.path,
-    deviceIds: [target, other],
-  }).load([]);
+  const loaded = await store(s.path).load([]);
   expect(loaded).toEqual([created]);
   expect(await readFile(s.path, 'utf8')).toBe(original);
   const white = await s.store.update(s.engine, created.id, {
@@ -118,11 +119,16 @@ it('detects effect-only and mask-only concurrent edits, including stale deletion
   expect(s.engine.scenes.has(original.id)).toBe(false);
 });
 
-it('rejects unsupported targets, effects and masks before saving or dispatching', async () => {
+it('rejects unsupported targets, effects, rotation labels and masks before saving or dispatching', async () => {
   const s = await fixture();
   for (const govee of [
     { [target]: { effect: 'Missing animation' } },
     { [other]: { effect: 'Forest B', zones: { main: false, ring: true } } },
+    {
+      [target]: {
+        rotation: { effects: ['Aurora', 'Missing'], intervalSeconds: 60 },
+      },
+    },
   ]) {
     await expect(
       s.store.create(s.engine, { ...input, govee }),
@@ -163,10 +169,7 @@ it('persists ordered rotations without normalizing them into static white', asyn
   });
   expect(scene.lighting[target]).toEqual({ power: true, brightness: 30 });
   expect(scene.govee?.[target]?.rotation).toEqual(rotation);
-  const loaded = await new ScenePresetStore({
-    filePath: s.path,
-    deviceIds: [target, other],
-  }).load([]);
+  const loaded = await store(s.path).load([]);
   expect(loaded).toEqual([scene]);
   expect(s.adapter.dispatched).toEqual([]);
 });
@@ -217,36 +220,14 @@ it('detects concurrent rotation interval and ordering edits', async () => {
   expect(s.engine.scenes.has(original.id)).toBe(false);
 });
 
-it('rejects any unsupported rotation label before saving', async () => {
-  const s = await fixture();
-  await expect(
-    s.store.create(s.engine, {
-      name: 'Invalid loop',
-      lighting: { [target]: { power: true, brightness: 30 } },
-      govee: {
-        [target]: {
-          rotation: { effects: ['Aurora', 'Missing'], intervalSeconds: 60 },
-        },
-      },
-    }),
-  ).rejects.toMatchObject({ code: 'govee_unsupported' });
-  expect(s.engine.scenes.size).toBe(0);
-  expect(s.adapter.dispatched).toEqual([]);
-});
-
 it('turns a saved Party preset into Musik without losing its lamps or Govee animation', async () => {
   const s = await fixture();
   const created = await s.store.create(s.engine, input);
-  const { readFile: read, writeFile: write } = await import('node:fs/promises');
-  const stored = JSON.parse(await read(s.path, 'utf8'));
-  stored.scenes[0].id = 'scene.party';
-  stored.scenes[0].name = 'Party';
-  await write(s.path, JSON.stringify(stored));
-  const reloaded = new ScenePresetStore({
-    filePath: s.path,
-    deviceIds: [target, other],
+  await editFile(s.path, (stored) => {
+    stored.scenes[0]!.id = 'scene.party';
+    stored.scenes[0]!.name = 'Party';
   });
-  const scenes = await reloaded.load([]);
+  const scenes = await store(s.path).load([]);
   expect(scenes).toHaveLength(1);
   expect(scenes[0]).toMatchObject({
     id: 'scene.music',
@@ -260,16 +241,15 @@ it('turns a saved Party preset into Musik without losing its lamps or Govee anim
 it('keeps an existing Musik preset and leaves Party alone beside it', async () => {
   const s = await fixture();
   await s.store.create(s.engine, input);
-  const { readFile: read, writeFile: write } = await import('node:fs/promises');
-  const stored = JSON.parse(await read(s.path, 'utf8'));
-  stored.scenes.push({ ...stored.scenes[0], id: 'scene.music', name: 'Musik' });
-  stored.scenes[0].id = 'scene.party';
-  await write(s.path, JSON.stringify(stored));
-  const reloaded = new ScenePresetStore({
-    filePath: s.path,
-    deviceIds: [target, other],
+  await editFile(s.path, (stored) => {
+    stored.scenes.push({
+      ...stored.scenes[0],
+      id: 'scene.music',
+      name: 'Musik',
+    });
+    stored.scenes[0]!.id = 'scene.party';
   });
-  const ids = (await reloaded.load([])).map((scene) => scene.id).sort();
+  const ids = (await store(s.path).load([])).map((scene) => scene.id).sort();
   expect(ids).toEqual(['scene.music', 'scene.party']);
 });
 
@@ -288,9 +268,5 @@ it('keeps what drives a dynamic scene when its lamps are edited', async () => {
   });
   expect(updated.dynamic).toBe('music');
   expect(s.engine.scenes.get('scene.music')?.dynamic).toBe('music');
-  const reloaded = new ScenePresetStore({
-    filePath: s.path,
-    deviceIds: [target, other],
-  });
-  expect((await reloaded.load([]))[0]?.dynamic).toBe('music');
+  expect((await store(s.path).load([]))[0]?.dynamic).toBe('music');
 });

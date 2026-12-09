@@ -6,6 +6,7 @@ The sections to open instead of the whole file:
 
 - [Goals](#goals) — what lighting must guarantee
 - [Scenes](#scenes) — room-wide presets, including dedicated WLED CCT white strips
+- [Monitor light bar on native firmware (lamp15)](#monitor-light-bar-on-native-firmware-lamp15), [Cleverio LB100 strip on native firmware](#cleverio-lb100-strip-on-native-firmware) — lights Lugn drives directly over UDP, the LB100's device details; [the bar's wireless dial](#the-wireless-dial-a-whole-room-control) as a whole-room control
 - [Automatic entry policy](#automatic-entry-policy) — confirmed entry at any hour, the `away` gate, when temporary prelight is suppressed
 - [Lighting control modes](#lighting-control-modes) — `respect_manual` (default) and `enforce`
 - [Scene definitions](#scene-definitions), [Scene application](#scene-application) — scene names, what selecting a scene does
@@ -13,7 +14,7 @@ The sections to open instead of the whole file:
 - [Manual adjustment after scene application](#manual-adjustment-after-scene-application), [Where manual control can come from](#where-manual-control-can-come-from) — how overrides are recognized and kept
 - [Leaving the room](#leaving-the-room) — what happens on confirmed empty
 - [Fast path](#fast-path) and [Prelight](#prelight) — latency-critical code path and prelight
-- [Measurement](#measurement) — timing instrumentation
+- [Measurement](#measurement) — timing instrumentation, and [what each lamp's report time contains](#lamp-response-paths)
 - [Explicit RGB and return to white](#explicit-rgb-and-return-to-white) — `rgb` versus `colorTemperature`
 - [Outward-facing window light](#outward-facing-window-light) — `windowLighting`: dusk, quiet hours, Christmas season
 - [Govee app effects](#govee-app-effects) — handoff to the [Govee effects companion](GOVEE-EFFECTS.md)
@@ -144,7 +145,9 @@ brightness zero disable master power without erasing white or CCT settings.
 No Home Assistant credentials are sent to WLED.
 
 WLED state is read on HA light events and every 30 seconds while the adapter
-has subscribers. Observed brightness includes master, segment and white-channel
+has subscribers. A write reads the state first, unless the strip returned it
+(a write's answer or such a read) within the last 2 s; a write that does not
+answer clears it. The steps of a dial turn therefore cost one request each. Observed brightness includes master, segment and white-channel
 levels. A zero white/segment level while powered ON is treated as a channel
 fault (unavailable), preserving the desired scene for normal bounded recovery
 rather than installing a manual zero-brightness override. Deliberate master
@@ -211,10 +214,180 @@ Optional settings and defaults:
   `calib`, `front` and `back` parameters. The lamp keeps
   them in RAM only.
 - `music`: see below.
+- `dial`: the wireless dial, see below.
 
 State comes from the status reply (target values, so a fade reads as its end
 point). Values Lugn sent read back exactly; a clamped colour temperature reads
 back as the one requested. A change made by another client on the LAN shows up within one poll as an external change.
+
+From firmware 1.2.0 the status reply also carries operating information
+(PROTOCOL.md "0x84 status reply", bytes 30-35): the reset reason, the board
+ADC, the free heap and the dial's event counter, so Lugn needs no HTTP for
+them. Older replies (30 bytes) still work; the new values are then unknown.
+Lugn decodes them, and the RSSI (byte 24, also on older firmware); what the
+board ADC measures is not known (a steady raw ~115), so it is not read as a
+temperature. Lugn does not read `GET /ops`.
+
+#### The wireless dial: a whole-room control
+
+The bar's wireless dial (the "puck") reaches the lamp, and firmware 1.2.0
+sends each event as a 0x85 datagram to every client that asked for its status
+in the last 30 s; Lugn's status poll keeps it one. Lugn takes events only from
+the lamp it uses, drops the second copy of each (deduplicated on the event
+counter) and never replays a missed one: a jump in the counter, in an event or
+in a status reply (counted once it has stayed ahead for 1 s), is only counted.
+The lamp itself does nothing with the dial. Lugn turns it into whole-room
+actions through the capability layer, as a physical remote (`actor
+physical_remote`, id `lamp15-dial`, source `lugn.dial`), so every action is a
+human one with the same override and hold rules as a Hub tap. `layout` picks
+what the knob is. `music` (the default) makes it a volume knob:
+
+| Gesture                     | Action                                                                                        | Capability                           |
+| --------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Turn right / left           | The music player's volume, `volumeStep` (2) percentage points per detent, kept within 0-100 % | `music.setVolume`                    |
+| Press                       | Pauses what plays, else plays. It waits `doublePressMs` (300 ms) for a second press first     | `music.pause` / `music.play`         |
+| Double press                | Next track                                                                                    | `music.skipTrack` `{ step: "next" }` |
+| Long press                  | `longPressScene` (Dynamisk), as below                                                         | `lighting.activateScene`             |
+| Press and turn right / left | Every light that is on, brighter or dimmer: the `lights` layout's turn, below                 | `lighting.setMany` `{ brightness }`  |
+
+The player is `musicTarget`, else the first configured one. A turn starts from
+the volume the dial set within the last 2 s, else the reported one, and sends
+its first click at once and the clicks after it at most every 100 ms; a press
+decides between play and pause the same way, so a second press before the
+player has reported the first one still toggles. On the computer input the
+press and the next track go to the desktop player
+([COMPUTER § Previous, next and seek](COMPUTER.md#previous-next-and-seek)), and
+whether it plays is that player's playback, not the receiver's. Without a player, or with an
+unavailable one or one that reports no volume, the Hub says so and nothing is
+sent; a refused command (a source that cannot skip, say) shows as a note on the
+Hub. The music policy treats every dial command as a human one, like the Hub's
+volume buttons.
+
+The `lights` layout makes it a light knob:
+
+| Gesture                     | Action                                                                                                                                                                                                                                                      | Capability                          |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Turn right / left           | Every light that is on, `brightnessStep` (5) percentage points brighter or dimmer per detent, kept within 1-100 %                                                                                                                                           | `lighting.setMany` `{ brightness }` |
+| Press                       | Any light on: Helt släckt (`scene.all_off`); otherwise `pressScene` (Dynamisk). While browsing: selects the highlighted scene at once                                                                                                                       | `lighting.activateScene`            |
+| Long press                  | `longPressScene` (Dynamisk), also when it is already the scene: a new revision takes every light back from manual changes (a press reaches Dynamisk too)                                                                                                    | `lighting.activateScene`            |
+| Press and turn right / left | Browses the scenes in the Hub's order (Mysljus, Vardagsljus, Filmkväll, Fokus, Musik, Dynamisk, then other scenes by name), one per `sceneDetentsPerStep` (2) detents, wrapping, without selecting; Helt släckt and the sleep scene are left out. See below | `lighting.activateScene`            |
+
+A light counts as on when Lugn wants it on (or, without an intent, reports it
+on) and it is not unavailable; the outward-facing window light is never
+counted or dimmed, and neither is the bar's rear light while the screen
+ambilight or the music artwork stream runs on it (a brightness override on the
+rear would count as setting it by hand and stop the ambilight). A turn is the
+same request as a lamp slider on the Hub, for every lit light at once
+(`lighting.setMany`): it becomes a brightness override on each light (Dynamisk
+then leaves the light as it is until a scene, or Dynamisk again, is selected)
+and never switches a light on or off. `lighting.adjust` is not used because it
+starts from the reported brightness, which lags behind a fast turn: the dial
+starts from the value it set itself within the last 2 s. A turn event's
+`step` is its signed detent count: ±1 for a slow turn, ±2 or ±3 on a fast one
+(seen on the bar), counted up to 5; the gesture gives the direction. A press
+may carry a step (it reads −1) and is a press all the same.
+
+A turn's first click goes to the lights at once; while the knob keeps turning,
+the clicks since the last change go out at most every 80 ms (about 12 changes
+a second), and a quiet 80 ms ends the turn, so the next click is immediate
+again. The lights wait only for the Hubs: each view is handed to the Hub
+streams first (it waits for nothing else) and the light change follows once it
+is on its way, at most 20 ms later. A light change's engine work is
+synchronous and would otherwise hold the Hubs' bytes back (measured on a
+desktop: 0.2 ms from datagram to the Hub sockets instead of 1.8 ms, more on
+the Pi). A turn's changes (reason `Wireless dial turn`) carry their own short
+fade instead of each lamp's usual one, `turnFadeMs` (100 ms, about one change
+interval), so the steps blend into a smooth ramp while the light still keeps
+up with the knob: lamp15 and LB100 fade for that long, WLED gets it as `tt` in
+its 100 ms steps, and Home Assistant (Govee lights included) as `transition`,
+at least 0.1 s. A lamp without fade control switches at once. `turnFadeMs: 0`
+sends turns `immediate`, as the entry prelight is sent. Scenes the dial
+selects keep their usual fades.
+
+Lamps take a new value at that rate without a backlog: the lamp15 bar, the
+LB100, WLED strips and Govee lights through Lugn's Govee companion each send
+one command at a time per light and skip any that a newer one has replaced
+before its turn, so at most one stale value is in flight. Home Assistant
+lights have no queue in Lugn: each change is its own service call on the one
+WebSocket, in order, so the last one wins. What stays is each path's own
+round trip, which Lugn cannot shorten: Home Assistant's call to the device
+(and the device's transition), and for Govee the companion's cancel request
+before every write.
+
+`lighting.setMany` exists for the dial's speed. One `lighting.set` per light
+made the engine publish its state twice per light before the lamps were even
+asked (each publication validates and copies the state and runs every
+subscriber: dynamic lighting, the rear light, persistence, the Hub streams), so
+on the Pi one turn over seven lights held Lugn for about 0.9 s and the clicks
+piled up into 40 % jumps. `lighting.setMany` sets each light exactly as
+`lighting.set` does, with the same overrides and commands, but publishes once
+for the whole batch: 1 publication instead of 14 before the lamps are asked
+(measured in `tests/room-dial.test.ts`; the synchronous part went from about
+19 ms to 2-4 ms on a desktop). Each lamp's own answer is still one publication
+when it arrives, and that is now the dial's main cost: turning steadily at 12
+changes a second over seven lights makes about 170 publications a second,
+which kept a desktop's event loop about a quarter busy, almost all of it the
+engine handling lamp feedback (state validation about a third, scene
+reconciliation about two fifths). On the Pi a long, fast turn can fill the
+event loop; the dial then slows down by itself (late timers send more clicks
+at once) rather than queueing. During a prelight `lighting.setMany` falls back
+to one change after another.
+
+Press-and-turn browses like iDrive, starting from the current scene, or from
+either end when the current scene is not in the strip (the first event enters
+it there). Every `sceneDetentsPerStep` detents (a fast event's ±2 or ±3 count
+as that many) move the highlight one scene, but at most one scene per event
+and per 100 ms; detents beyond that are dropped rather than saved, so a fast
+spin never runs ahead of the strip, and a turn back starts the count again.
+With the default 2, the first detent shows the strip on the current scene.
+Nothing is selected while the knob moves; the highlighted scene is selected once the knob has been still for
+700 ms, or at once with a press. A browse that ends on the current scene
+selects nothing, and a plain turn drops the browse. A long press did not come
+through in the first field session, so nothing depends on it alone: a press in
+a dark room also selects Dynamisk. Scene selections run one at a time, in
+order, and are answered once committed, like the Hub's. Each action is logged
+as `lamp15 dial: <gesture> -> <action>`, and each event as how long it took
+from its datagram to the Hub streams, for example `lamp15 dial: right +1
+brightness on 2 Hub streams: decided 0.4 ms, written 0.9 ms after the
+datagram` (decided: handed to the display server; written: on its way to the
+sockets; `held` counts a slow Hub's stream that keeps it until it drains).
+Once a turn has sent nothing for 1 s, one line gives each light's time from
+the change being sent to the lamp's matching report, median/longest over the
+changes it answered and answered/sent, and the lights that answered none:
+`lamp15 dial: turn feedback desk 30/50 ms (9/12), govee_table 230/410 ms
+(4/12); no feedback: bed`. It uses the lamps' own reports; a lamp that skipped
+a replaced value answers fewer than it was sent. Lamps on Lugn's own firmware
+report with their reply to the command, so their time is Lugn's queue plus one
+UDP round trip, not the end of the fade.
+
+Every Hub that is open shows what the dial does
+([UI § The dial on the Hub](UI.md#the-dial-on-the-hub)): the volume the turn
+sets with what is playing, the brightness (the mean of the lit lights after
+the click, not their lagging reports) with the number of lights, the scene
+strip while browsing, and a short note for a press or long press.
+
+```json
+"lamp15": {
+  "dial": {
+    "enabled": true,
+    "layout": "music",
+    "volumeStep": 2,
+    "doublePressMs": 300,
+    "brightnessStep": 5,
+    "sceneDetentsPerStep": 2,
+    "turnFadeMs": 100,
+    "pressScene": "scene.dynamic",
+    "longPressScene": "scene.dynamic"
+  }
+}
+```
+
+All settings are optional and default as shown; `musicTarget` (a music
+target such as `music.room`) defaults to the first configured player.
+`volumeStep` is 1-10 and `brightnessStep` 1-25 percentage points per detent,
+`doublePressMs` 150-800 ms, `sceneDetentsPerStep` 1-4 (1 is the most
+sensitive), `turnFadeMs` 0-400 ms. `enabled: false` turns the actions off
+(Lugn still counts the events). A missing scene is logged and ignored.
 
 #### Rear light: music and accent gradients
 
@@ -304,6 +477,115 @@ The dashboard presents these presets as its primary controls. Other scenes
 from configuration can still be exposed, but only the listed room presets
 have these built-in room-wide definitions.
 
+### Cleverio LB100 strip on native firmware
+
+The Cleverio LB100 RGBCW strip (`lighting.cleverio_bar`) runs Lugn's own
+firmware (`agents/linux/ambilight/firmware-lb100/`, its `PROTOCOL.md` is the
+wire contract). Lugn drives it directly, as it drives the lamp15 front: white
+and colour over binary UDP control on port 21326 with the status reply as the
+ack, state from status polls, realtime frames on port 21324. There is no Home
+Assistant entity and no fallback: the target must **not** be mapped in
+`homeAssistant.entities`, and scenes, control modes, Dynamisk and the Hub name
+it like any other light.
+
+```json
+"lb100": {
+  "target": "lighting.cleverio_bar",
+  "host": "192.0.2.137"
+}
+```
+
+Optional settings and defaults:
+
+- `host` (optional IPv4), `discover` (true): as for lamp15. The configured
+  host is tried first; when it does not answer, Lugn broadcasts a status
+  request on the control port and follows the strip to its new DHCP address.
+- `mac` (optional, `aa:bb:cc:dd:ee:ff`): the strip's station MAC. Firmware
+  0.1.25+ appends it to every status reply (58 bytes) and broadcasts that
+  status frame as an announce every 30 s and right after joining Wi-Fi. With
+  `mac` set, Lugn moves to the sender of a matching announce at once, keeps
+  only matching strips from a search, and ignores a reply from another strip
+  at the old address. This works even while the strip has stopped receiving
+  broadcasts (a known firmware issue): the announce goes out from the strip.
+  Without `mac` an announce counts only from the current address.
+- `announcePort` (21327, or `false`): the UDP port Lugn listens on for the
+  announces; the socket is shared (`SO_REUSEADDR`), so a probe can listen too.
+- `controlPort` (21326), `streamPort` (21324), `httpPort` (80).
+- `pollMs` (5000): status poll. Two missed polls followed by a search that
+  finds nothing, or an unanswered command (300 ms, one retry, one search),
+  report the light `unavailable`; an unanswered command fails as
+  delivery-unknown. The next reply brings it back as a recovery.
+- `infoPollMs` (60000, at least 10000): `GET /info` for the device details
+  below, with a 2 s timeout; also right after first contact and every reboot.
+- `transitionMs` (500): the strip's own fade for ordinary commands;
+  `immediate` commands (entry prelight, Dynamisk's instant steps) use 0.
+- `curve` (absent): `linear`, `smooth` or `smoother` sent with every command;
+  absent leaves the firmware's default (`smoother`, the premium curve). A
+  command mid-fade continues from the current value and speed either way.
+- `brightness.minPermille` (1), `brightness.maxPermille` (1000),
+  `brightness.gamma` (2.2): Lugn's brightness is linear light, the firmware's
+  permille is perceptual, mapped as for the lamp15 front (12 % is 369 ‰).
+- `boot.calib`: calibration pushed with `POST /calib` when Lugn first reaches
+  the strip and after every reboot, by the firmware's key names (`period`,
+  `d0_*`, `cap_*`, `total_cap`, `floor`, `split_on`, `split_off`, `gamma`,
+  `wb_*`, `lum_cw`, `lum_ww`, `cold_k`, `warm_k`, `lum_norm`, `knee_lo`,
+  `knee_hi`, `blend`, `blend_k`, `blend_gain`, `dither*`, `stream_max`,
+  `stream_tau`). `warm_k`/`cold_k` (2700/6500 when absent) also bound the
+  colour temperature Lugn sends. `boot.preferStreamSource` (IPv4) is pushed as
+  `prefer`: that realtime sender takes over the strip at once.
+
+Mapping: a colour temperature is a WHITE command (permille + kelvin, clamped to
+the strip's white points); an RGB colour is a COLOR command with the gamma
+undone into a linear 16-bit direction; off is OFF, which also ends a stream
+Lugn itself sent in the last 3 s (another sender's stream is left alone). A
+brightness-only change keeps the current white or colour; with nothing known
+yet the strip keeps its own last values. State comes from the status reply's
+targets (a fade reads as its end point); values Lugn sent read back exactly,
+others are converted back (a raw drive from another client reads as on, mode
+unknown).
+
+**Reboots.** Settings and the light are RAM only on the strip. A `boot_id`
+in a status reply other than the last one, or in `/info` (which then asks for
+a status poll at once), means it restarted: Lugn reports the light
+`unavailable`, pushes `boot.calib`, reads `/info`, and the engine re-applies
+the scene as a recovery, never a manual change.
+
+**Realtime.** `Lb100Controller.sendFrame` streams linear light (three channels
+as DRGB16, five R, G, B, CW, WW as RGBCW16, or an LED strip's 3 × n frame as
+its mean) while the strip answers, is on, and no other sender streams; after
+the frame's timeout (1-10 s) the strip fades back to its own state. Nothing in
+Lugn streams to it yet: Dynamisk drives it with ordinary commands, and the
+desktop ambilight can stream to it directly (`lugn-ambilight --target wled`).
+
+**Device details.** The panel overview (`GET /ui/api/overview` and its event
+stream) carries `deviceInfo`, keyed by Lugn device id; the panel shows it under
+Belysning → "Om enheterna". For the LB100:
+
+| Field                  | Meaning                                                           |
+| ---------------------- | ----------------------------------------------------------------- |
+| `kind`                 | `"lb100"`                                                         |
+| `deviceId`, `host`     | Lugn device id; the address it answers at (null until found)      |
+| `mac`                  | station MAC from the status reply (0.1.25+), else the configured  |
+| `link`                 | `native`, `down` (missed polls) or `unknown` (before contact)     |
+| `lastStatusAt`         | epoch ms of the last status reply                                 |
+| `lastAnnounceAt`       | epoch ms of the last announce from this strip                     |
+| `streamLive`           | a realtime stream drives the strip                                |
+| `ownStream`            | that stream is Lugn's own (sent within 3 s)                       |
+| `reachable`            | answers status requests now                                       |
+| `lastSeenAt`, `infoAt` | epoch ms of the last status reply or `/info`; of the last `/info` |
+| `firmware`, `uptimeS`  | e.g. `"0.1.19"`; seconds since boot                               |
+| `bootId`               | random per boot                                                   |
+| `resetReason`          | 0 power-on, 1 reboot, 2 watchdog, 5-10 crash                      |
+| `rssiDbm`              | Wi-Fi signal                                                      |
+| `confirmed`            | the running image is confirmed (a reset keeps it)                 |
+| `temperatureC`         | chip temperature (the controller board, next to the drivers)      |
+| `temperatureMaxC`      | highest since boot                                                |
+| `thermalState`         | over-temperature guard: 0 normal, 1 derated (30 % cap), 2 off     |
+| `thermalScalePermille` | the guard's output scale                                          |
+
+Every field but `kind`, `deviceId`, `link`, `reachable` and `ownStream` may be null: before first
+contact, or on firmware without that reading (0.1.18 has no guard fields).
+
 ## Automatic entry policy
 
 Confirmed entry activates the current/default lighting scene at any hour,
@@ -341,7 +623,8 @@ never adjusted externally, set its semantic ID to `enforce` in `config.json`:
 }
 ```
 
-Every key must be mapped in `homeAssistant.entities`. Restart Lugn after
+Every key must be a configured light (`homeAssistant.entities` or the `lb100`
+target). Restart Lugn after
 changing configuration. Saved desired values remain intact; select a scene
 to replace any older overrides. This setting is opt-in and also works for other
 lights; it does not depend on the Cleverio entity name.
@@ -536,11 +819,24 @@ Prelight batches state-stream publication during its synchronous kickoff, so
 every selected scene light starts its adapter request before history validation
 and dashboard notification. Ledger updates, feedback attribution and policy
 checks remain synchronous. The batch is flushed before waiting for any adapter;
-later observations and user actions publish normally.
+later user actions publish normally, and lamp reports as described below.
 
 The engine validates its initial full state once. Each published update then
 validates its changed domains with the same domain schemas, without rechecking
-unrelated room history. Published data is still cloned to isolate stream history
+unrelated room history.
+
+Lamp reports publish at most about once per 100 ms
+(`reportPublicationIntervalMs` in the runtime): a report publishes at once when
+nothing was published for 100 ms, otherwise at the end of that interval,
+together with every report that arrived meanwhile. Any other publication that
+comes first carries them. The engine acts on each report when it arrives
+(confirmation, overrides, retries); only the state stream and its subscribers
+wait. A lighting publication clones and validates the lighting domain, the
+command ledger and diagnostics (about 190 kB of state live) and wakes every
+subscriber. On the Raspberry Pi 3 that cost more than a lamp's round trip: a
+dial turn sent eight changes every 80 ms and got eight reports back, each
+publishing on its own, and the event loop fell 100–500 ms behind, which
+delayed the next sends for every lamp as well as the reports. Published data is still cloned to isolate stream history
 and subscribers from later mutations.
 
 ## Prelight
@@ -570,6 +866,33 @@ paths still publish each command before its transport, which lets a newer
 intent veto it. `npm run bench:lighting` replays seeded workloads through the
 real engine and adapters against simulated MQTT and Home Assistant; see
 [the latency report](optimization/lighting-latency-report.md).
+
+### Lamp response paths
+
+Per lamp, the time from a change being sent to the lamp's matching report (measured live on the Raspberry Pi 3, December 2026):
+
+| Lamp                                      | Path                                                     | The report is                                                                          |
+| ----------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `yeelight_monitor_front`/`_back` (lamp15) | Lugn UDP to the native firmware                          | the lamp's reply to the command: about 11 ms of network and firmware, the rest is Lugn |
+| `cleverio_bar` (LB100)                    | Lugn UDP to the native firmware                          | the reply to the command, about 6 ms of network and firmware                           |
+| `wled_cct`                                | Lugn HTTP to WLED (`homeAssistant.wledCct`)              | WLED's answer to the write, 12–25 ms per request                                       |
+| `govee_table`, `govee_strip_2`            | HA `govee_light_local` (LAN UDP from HA)                 | HA's state after the lamp's own status reply; the lamp takes about 300 ms to show it   |
+| `govee_ceiling` (H60A6), `desk` (H600D)   | HA Matter; Govee companion for effects and vendor colour | HA's Matter report; HA answers the call after the Matter command, about 150–180 ms     |
+
+A report is not the moment the light changes. Lamp15, the LB100 and WLED
+apply a command when it arrives, so their report time is close to it. A
+Govee LAN lamp changes when HA's UDP command arrives, about 20 ms after Lugn
+sends it, well before its report.
+
+Every Govee target with companion capabilities goes through one queue per lamp
+(`GoveePresetLightingAdapter`): drain the companion (about 3 ms), the HA call,
+then any vendor write. A queued step that a newer one replaced is skipped. The
+ceiling and the H600D also took a cloud colour write after every command,
+which held the queue for hundreds of milliseconds; it is now sent only when
+the colour changes ([GOVEE-PRESETS](GOVEE-PRESETS.md#h600d-static-color-after-an-app-effect)).
+Going around HA to the Govee LAN API would save about 20 ms per command
+([earlier comparison](GOVEE-PERFORMANCE.md#comparable-static-command-benchmark))
+and is not used.
 
 After `npm run build`, `node scripts/benchmark-prelight.mjs` measures the first
 and last request starts for seven scene lights with populated runtime history.

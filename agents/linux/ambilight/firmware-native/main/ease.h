@@ -9,7 +9,7 @@
 // capped at 3 so the curve stays monotonic and never passes its target): a stream of
 // close commands (a slider, Lugn's stepped glides) glides on instead of stopping and
 // restarting at every step. A reversal starts at rest. The value never jumps.
-// FADE_LINEAR keeps the 1.0.x behaviour: a linear ramp restarted from the current value.
+// FADE_LINEAR keeps the 1.2.x behaviour: a linear ramp restarted from the current value.
 #pragma once
 
 #include <stdbool.h>

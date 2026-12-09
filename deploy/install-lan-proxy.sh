@@ -92,9 +92,9 @@ done
 [[ -f "$template" ]] || fail 'the Caddyfile template is missing.'
 install -d -m 700 "$config_root" "$data_root" "$unit_root"
 
+marker='# Managed by deploy/install-lan-proxy.sh'
 managed_file() {
   local path="$1"
-  local marker="$2"
   [[ ! -L "$path" ]] || fail "$path must not be a symbolic link."
   if [[ -e "$path" ]]; then
     [[ -f "$path" ]] || fail "$path must be a regular file."
@@ -103,9 +103,9 @@ managed_file() {
   fi
 }
 
-managed_file "$caddyfile" '# Managed by deploy/install-lan-proxy.sh'
-managed_file "$environment_file" '# Managed by deploy/install-lan-proxy.sh'
-managed_file "$unit_file" '# Managed by deploy/install-lan-proxy.sh'
+for path in "$caddyfile" "$environment_file" "$unit_file"; do
+  managed_file "$path"
+done
 
 temporary_caddyfile="$(mktemp "$config_root/.Caddyfile.XXXXXX")"
 temporary_environment="$(mktemp "$config_root/.proxy.env.XXXXXX")"
@@ -113,7 +113,7 @@ temporary_unit="$(mktemp "$unit_root/.lugn-lan-proxy.service.XXXXXX")"
 trap 'rm -f -- "$temporary_caddyfile" "$temporary_environment" "$temporary_unit"' EXIT
 
 {
-  printf '# Managed by deploy/install-lan-proxy.sh\n'
+  printf '%s\n' "$marker"
   cat -- "$template"
 } >"$temporary_caddyfile"
 cat >"$temporary_environment" <<EOF

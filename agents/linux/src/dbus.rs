@@ -41,164 +41,248 @@ type PropertyChange = (String, Properties, Vec<String>);
 pub async fn session(tx: Sender<Event>, collect_artwork: bool) {
     // Slow or broken media players must never delay screen-lock observations.
     tokio::join!(
-        lock_collector(tx.clone()),
-        media_collector(tx, collect_artwork)
+        supervise(Property::new(Watched::Lock, tx.clone())),
+        supervise(Players {
+            output: SessionOutput { tx, media: None },
+            collect_artwork,
+        })
     );
 }
 
-async fn media_collector(tx: Sender<Event>, collect_artwork: bool) {
-    let mut output = SessionOutput { tx, media: None };
-    let mut retry = Duration::from_secs(1);
-    loop {
-        if output.players(None).await.is_err() {
-            return;
-        }
-        let started = Instant::now();
-        if let Err(error) = session_connected(&mut output, collect_artwork).await {
-            if output.tx.is_closed() {
-                return;
-            }
-            eprintln!("Session D-Bus observation unavailable: {error:#}");
-        }
-        if output.players(None).await.is_err() {
-            return;
-        }
-        if started.elapsed() >= MAX_RETRY {
-            retry = Duration::from_secs(1);
-        }
-        if !retry_delay(&output.tx, retry).await {
-            return;
-        }
-        retry = (retry * 2).min(MAX_RETRY);
-    }
-}
-
-async fn lock_collector(tx: Sender<Event>) {
-    let mut last = None;
-    let mut retry = Duration::from_secs(1);
-    loop {
-        if emit_lock(&tx, &mut last, None).await.is_err() {
-            return;
-        }
-        let started = Instant::now();
-        if let Err(error) = lock_connected(&tx, &mut last).await {
-            if tx.is_closed() {
-                return;
-            }
-            eprintln!("Screen-lock observation unavailable: {error:#}");
-        }
-        if emit_lock(&tx, &mut last, None).await.is_err() {
-            return;
-        }
-        if started.elapsed() >= MAX_RETRY {
-            retry = Duration::from_secs(1);
-        }
-        if !retry_delay(&tx, retry).await {
-            return;
-        }
-        retry = (retry * 2).min(MAX_RETRY);
-    }
-}
-
-async fn emit_lock(
-    tx: &Sender<Event>,
-    last: &mut Option<Option<bool>>,
-    value: Option<bool>,
-) -> Result<()> {
-    if *last != Some(value) {
-        tx.send(Event::Lock(value))
-            .await
-            .context("observation receiver closed")?;
-        *last = Some(value);
-    }
-    Ok(())
-}
-
-async fn read_lock(
-    connection: &Connection,
-    service_owner: &mut Option<String>,
-) -> Result<Option<bool>> {
-    *service_owner = owner(connection, SCREEN).await?;
-    let Some(owner) = service_owner.as_deref() else {
-        return Ok(None);
-    };
-    let reply = connection
-        .call_method(Some(owner), SCREEN_PATH, Some(SCREEN), "GetActive", &())
-        .await?;
-    Ok(Some(reply.body().deserialize()?))
-}
-
-async fn lock_connected(tx: &Sender<Event>, last: &mut Option<Option<bool>>) -> Result<()> {
-    let connection = connect(false).await?;
-    let owners = owner_stream(&connection).await?;
-    let active = signal_stream(&connection, SCREEN, SCREEN_PATH, "ActiveChanged").await?;
-    let mut signals = select_all(vec![owners, active]);
-    let mut service_owner = None;
-    let result = read_lock(&connection, &mut service_owner).await;
-    let mut failed = result.is_err();
-    emit_lock(tx, last, result.ok().flatten()).await?;
-    let mut retry = Duration::from_secs(1);
-    let mut deadline = Instant::now() + retry;
-    loop {
-        tokio::select! {
-            _ = tx.closed() => return Ok(()),
-            _ = tokio::time::sleep_until(deadline), if failed => {
-                let result = read_lock(&connection, &mut service_owner).await;
-                failed = result.is_err();
-                emit_lock(tx, last, result.ok().flatten()).await?;
-                retry = (retry * 2).min(MAX_RETRY);
-                deadline = Instant::now() + retry;
-            }
-            message = signals.next() => {
-                let message = message.context("screen-lock D-Bus signal stream closed")??;
-                match message.header().member().map(|member| member.as_str()) {
-                    Some("NameOwnerChanged") => {
-                        let (name, _, _): (String, String, String) = message.body().deserialize()?;
-                        if name != SCREEN { continue; }
-                    }
-                    Some("ActiveChanged") if message_sender(&message).as_deref() == service_owner.as_deref() => {}
-                    _ => continue,
-                }
-                // Read current state so queued pre-snapshot events cannot
-                // overwrite a more recent snapshot with their older values.
-                let result = read_lock(&connection, &mut service_owner).await;
-                let was_failed = failed;
-                failed = result.is_err();
-                emit_lock(tx, last, result.ok().flatten()).await?;
-                if !failed { retry = Duration::from_secs(1); }
-                else if !was_failed { deadline = Instant::now() + retry; }
-            }
-        }
-    }
-}
-
 pub async fn network(tx: Sender<Event>) {
-    let mut last = None;
+    supervise(Property::new(Watched::Network, tx)).await;
+}
+
+/// One D-Bus observation. It is unknown before every connection attempt and
+/// after the attempt ends.
+trait Source {
+    /// Names the observation in the journal line of a failed attempt.
+    fn label(&self) -> &'static str;
+    fn tx(&self) -> &Sender<Event>;
+    async fn unknown(&mut self) -> Result<()>;
+    async fn connected(&mut self) -> Result<()>;
+}
+
+/// Keeps a source connected; failures retry with bounded exponential backoff.
+async fn supervise(mut source: impl Source) {
     let mut retry = Duration::from_secs(1);
     loop {
-        if emit_network(&tx, &mut last, None).await.is_err() {
+        if source.unknown().await.is_err() {
             return;
         }
         let started = Instant::now();
-        if let Err(error) = network_connected(&tx, &mut last).await {
-            if tx.is_closed() {
+        if let Err(error) = source.connected().await {
+            if source.tx().is_closed() {
                 return;
             }
-            eprintln!("NetworkManager observation unavailable: {error:#}");
+            eprintln!("{} unavailable: {error:#}", source.label());
         }
-        if emit_network(&tx, &mut last, None).await.is_err() {
+        if source.unknown().await.is_err() {
             return;
         }
         if started.elapsed() >= MAX_RETRY {
             retry = Duration::from_secs(1);
         }
-        if !retry_delay(&tx, retry).await {
+        if !retry_delay(source.tx(), retry).await {
             return;
         }
         retry = (retry * 2).min(MAX_RETRY);
     }
 }
 
+struct Players {
+    output: SessionOutput,
+    collect_artwork: bool,
+}
+
+impl Source for Players {
+    fn label(&self) -> &'static str {
+        "Session D-Bus observation"
+    }
+    fn tx(&self) -> &Sender<Event> {
+        &self.output.tx
+    }
+    async fn unknown(&mut self) -> Result<()> {
+        self.output.players(None).await
+    }
+    async fn connected(&mut self) -> Result<()> {
+        session_connected(&mut self.output, self.collect_artwork).await
+    }
+}
+
+/// A boolean property of one service: the KDE screen lock on the session bus
+/// or NetworkManager's Internet connectivity on the system bus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Watched {
+    Lock,
+    Network,
+}
+
+impl Watched {
+    fn service(self) -> &'static str {
+        match self {
+            Self::Lock => SCREEN,
+            Self::Network => NETWORK,
+        }
+    }
+
+    async fn signals(self, connection: &Connection) -> Result<MessageStream> {
+        match self {
+            Self::Lock => signal_stream(connection, SCREEN, SCREEN_PATH, "ActiveChanged").await,
+            Self::Network => {
+                signal_stream(connection, PROPERTIES, NETWORK_PATH, "PropertiesChanged").await
+            }
+        }
+    }
+
+    /// Whether a signal from the service's owner may have changed the value.
+    fn relevant(self, message: &Message) -> Result<bool> {
+        let member = message
+            .header()
+            .member()
+            .map(|member| member.as_str().to_owned());
+        Ok(match (self, member.as_deref()) {
+            (Self::Lock, Some("ActiveChanged")) => true,
+            (Self::Network, Some("PropertiesChanged")) => {
+                let (interface, changed, invalidated): PropertyChange =
+                    message.body().deserialize()?;
+                interface == NETWORK
+                    && (changed.contains_key("Connectivity")
+                        || invalidated.iter().any(|name| name == "Connectivity"))
+            }
+            _ => false,
+        })
+    }
+
+    /// Reads the value from the service's current owner; no owner is unknown.
+    async fn read(
+        self,
+        connection: &Connection,
+        service_owner: &mut Option<String>,
+    ) -> Result<Option<bool>> {
+        *service_owner = owner(connection, self.service()).await?;
+        let Some(owner) = service_owner.as_deref() else {
+            return Ok(None);
+        };
+        Ok(match self {
+            Self::Lock => {
+                let reply = connection
+                    .call_method(Some(owner), SCREEN_PATH, Some(SCREEN), "GetActive", &())
+                    .await?;
+                Some(reply.body().deserialize()?)
+            }
+            Self::Network => {
+                // Read the last known observation; CheckConnectivity would force a probe.
+                let reply = connection
+                    .call_method(
+                        Some(owner),
+                        NETWORK_PATH,
+                        Some(PROPERTIES),
+                        "Get",
+                        &(NETWORK, "Connectivity"),
+                    )
+                    .await?;
+                let value: OwnedValue = reply.body().deserialize()?;
+                connectivity(u32::try_from(value)?)
+            }
+        })
+    }
+}
+
+struct Property {
+    watched: Watched,
+    tx: Sender<Event>,
+    last: Option<Option<bool>>,
+}
+
+impl Property {
+    fn new(watched: Watched, tx: Sender<Event>) -> Self {
+        Self {
+            watched,
+            tx,
+            last: None,
+        }
+    }
+
+    async fn emit(&mut self, value: Option<bool>) -> Result<()> {
+        if self.last != Some(value) {
+            let event = match self.watched {
+                Watched::Lock => Event::Lock(value),
+                Watched::Network => Event::Network(value),
+            };
+            self.tx
+                .send(event)
+                .await
+                .context("observation receiver closed")?;
+            self.last = Some(value);
+        }
+        Ok(())
+    }
+}
+
+impl Source for Property {
+    fn label(&self) -> &'static str {
+        match self.watched {
+            Watched::Lock => "Screen-lock observation",
+            Watched::Network => "NetworkManager observation",
+        }
+    }
+    fn tx(&self) -> &Sender<Event> {
+        &self.tx
+    }
+    async fn unknown(&mut self) -> Result<()> {
+        self.emit(None).await
+    }
+    async fn connected(&mut self) -> Result<()> {
+        let watched = self.watched;
+        let connection = connect(watched == Watched::Network).await?;
+        let owners = owner_stream(&connection).await?;
+        let changes = watched.signals(&connection).await?;
+        let mut signals = select_all(vec![owners, changes]);
+        let mut service_owner = None;
+        let result = watched.read(&connection, &mut service_owner).await;
+        let mut failed = result.is_err();
+        self.emit(result.ok().flatten()).await?;
+        let mut retry = Duration::from_secs(1);
+        let mut deadline = Instant::now() + retry;
+        loop {
+            tokio::select! {
+                _ = self.tx.closed() => return Ok(()),
+                _ = tokio::time::sleep_until(deadline), if failed => {
+                    let result = watched.read(&connection, &mut service_owner).await;
+                    failed = result.is_err();
+                    self.emit(result.ok().flatten()).await?;
+                    retry = (retry * 2).min(MAX_RETRY);
+                    deadline = Instant::now() + retry;
+                }
+                message = signals.next() => {
+                    let closed = match watched {
+                        Watched::Lock => "screen-lock D-Bus signal stream closed",
+                        Watched::Network => "system D-Bus signal stream closed",
+                    };
+                    let message = message.context(closed)??;
+                    match message.header().member().map(|member| member.as_str()) {
+                        Some("NameOwnerChanged") => {
+                            let (name, _, _): (String, String, String) = message.body().deserialize()?;
+                            if name != watched.service() { continue; }
+                        }
+                        _ if message_sender(&message).as_deref() == service_owner.as_deref()
+                            && watched.relevant(&message)? => {}
+                        _ => continue,
+                    }
+                    // Read current state so queued pre-snapshot events cannot
+                    // overwrite a more recent snapshot with their older values.
+                    let result = watched.read(&connection, &mut service_owner).await;
+                    let was_failed = failed;
+                    failed = result.is_err();
+                    self.emit(result.ok().flatten()).await?;
+                    if !failed { retry = Duration::from_secs(1); }
+                    else if !was_failed { deadline = Instant::now() + retry; }
+                }
+            }
+        }
+    }
+}
 async fn retry_delay(tx: &Sender<Event>, delay: Duration) -> bool {
     tokio::select! {
         _ = tx.closed() => false,
@@ -463,21 +547,15 @@ async fn session_connected(output: &mut SessionOutput, collect_artwork: bool) ->
                             state.discover_players(&connection, Some(&name)).await?;
                         } else { continue; }
                     }
-                    Some("PropertiesChanged") => {
+                    Some(member @ ("PropertiesChanged" | "Seeked")) => {
                         let names: Vec<_> = state.players.iter()
                             .filter(|(_, player)| Some(player.owner.as_str()) == message_sender(&message).as_deref())
                             .map(|(name, _)| name.clone()).collect();
                         if names.is_empty() { continue; }
-                        let (interface, changed, invalidated): PropertyChange = message.body().deserialize()?;
-                        if !relevant_media_change(&interface, &changed, &invalidated) { continue; }
-                        output.players(None).await?;
-                        state.refresh_players(&connection, names).await;
-                    }
-                    Some("Seeked") => {
-                        let names: Vec<_> = state.players.iter()
-                            .filter(|(_, player)| Some(player.owner.as_str()) == message_sender(&message).as_deref())
-                            .map(|(name, _)| name.clone()).collect();
-                        if names.is_empty() { continue; }
+                        if member == "PropertiesChanged" {
+                            let (interface, changed, invalidated): PropertyChange = message.body().deserialize()?;
+                            if !relevant_media_change(&interface, &changed, &invalidated) { continue; }
+                        }
                         output.players(None).await?;
                         state.refresh_players(&connection, names).await;
                     }
@@ -635,93 +713,11 @@ fn limit_media(media: Vec<Media>) -> Vec<Media> {
     result
 }
 
-async fn emit_network(
-    tx: &Sender<Event>,
-    last: &mut Option<Option<bool>>,
-    value: Option<bool>,
-) -> Result<()> {
-    if *last != Some(value) {
-        tx.send(Event::Network(value))
-            .await
-            .context("observation receiver closed")?;
-        *last = Some(value);
-    }
-    Ok(())
-}
-
 fn connectivity(value: u32) -> Option<bool> {
     match value {
         4 => Some(true),
         1..=3 => Some(false),
         _ => None,
-    }
-}
-
-async fn read_connectivity(
-    connection: &Connection,
-    service_owner: &mut Option<String>,
-) -> Result<Option<bool>> {
-    *service_owner = owner(connection, NETWORK).await?;
-    let Some(owner) = service_owner.as_deref() else {
-        return Ok(None);
-    };
-    // Read the last known observation; CheckConnectivity would force a probe.
-    let reply = connection
-        .call_method(
-            Some(owner),
-            NETWORK_PATH,
-            Some(PROPERTIES),
-            "Get",
-            &(NETWORK, "Connectivity"),
-        )
-        .await?;
-    let value: OwnedValue = reply.body().deserialize()?;
-    Ok(connectivity(u32::try_from(value)?))
-}
-
-async fn network_connected(tx: &Sender<Event>, last: &mut Option<Option<bool>>) -> Result<()> {
-    let connection = connect(true).await?;
-    let owners = owner_stream(&connection).await?;
-    let properties =
-        signal_stream(&connection, PROPERTIES, NETWORK_PATH, "PropertiesChanged").await?;
-    let mut signals = select_all(vec![owners, properties]);
-    let mut service_owner = None;
-    let result = read_connectivity(&connection, &mut service_owner).await;
-    let mut failed = result.is_err();
-    emit_network(tx, last, result.ok().flatten()).await?;
-    let mut retry = Duration::from_secs(1);
-    let mut deadline = Instant::now() + retry;
-    loop {
-        tokio::select! {
-            _ = tx.closed() => return Ok(()),
-            _ = tokio::time::sleep_until(deadline), if failed => {
-                let result = read_connectivity(&connection, &mut service_owner).await;
-                failed = result.is_err();
-                emit_network(tx, last, result.ok().flatten()).await?;
-                retry = (retry * 2).min(MAX_RETRY);
-                deadline = Instant::now() + retry;
-            }
-            message = signals.next() => {
-                let message = message.context("system D-Bus signal stream closed")??;
-                match message.header().member().map(|member| member.as_str()) {
-                    Some("NameOwnerChanged") => {
-                        let (name, _, _): (String, String, String) = message.body().deserialize()?;
-                        if name != NETWORK { continue; }
-                    }
-                    Some("PropertiesChanged") if message_sender(&message).as_deref() == service_owner.as_deref() => {
-                        let (interface, changed, invalidated): PropertyChange = message.body().deserialize()?;
-                        if interface != NETWORK || (!changed.contains_key("Connectivity") && !invalidated.iter().any(|name| name == "Connectivity")) { continue; }
-                    }
-                    _ => continue,
-                }
-                let result = read_connectivity(&connection, &mut service_owner).await;
-                let was_failed = failed;
-                failed = result.is_err();
-                emit_network(tx, last, result.ok().flatten()).await?;
-                if !failed { retry = Duration::from_secs(1); }
-                else if !was_failed { deadline = Instant::now() + retry; }
-            }
-        }
     }
 }
 

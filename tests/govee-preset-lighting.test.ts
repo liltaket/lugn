@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   GoveePresetLightingAdapter,
@@ -13,6 +14,8 @@ import type {
   LightingCommand,
   LightingObservation,
 } from '../src/adapters/simulated-lighting.js';
+import { deferred } from './support/async.js';
+
 const target = 'lighting.govee_ceiling';
 const capabilities = {
   [target]: {
@@ -21,18 +24,20 @@ const capabilities = {
     colorTemperature: { min: 2700, max: 6500 },
   },
 };
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-function fixture() {
+/**
+ * The adapter over a recording ordinary adapter and companion client. By
+ * default nothing reports native power, so staging uses a short 20 ms fallback.
+ */
+function fixture(stagedPowerTimeoutMs = 20, stagedSettleMs?: number) {
   const events: string[] = [];
   const writes: LightingCommand[] = [];
+  const bodies: unknown[] = [];
+  let listener: ((observation: LightingObservation) => void) | undefined;
   const ordinary: LightingAdapter = {
-    subscribe: () => () => undefined,
+    subscribe: (next) => {
+      listener = next;
+      return () => undefined;
+    },
     dispatch: async (command) => {
       writes.push(command);
       events.push(`static:${JSON.stringify(command.values)}`);
@@ -43,7 +48,8 @@ function fixture() {
     cancel: async (_target, id) => {
       events.push(`cancel:${id ?? 'all'}`);
     },
-    apply: async () => {
+    apply: async (body) => {
+      bodies.push(body);
       events.push('apply');
     },
   };
@@ -51,10 +57,12 @@ function fixture() {
     ordinary,
     client,
     structuredClone(capabilities),
-    // This fake never reports native power; staging uses its short fallback.
-    20,
+    stagedPowerTimeoutMs,
+    stagedSettleMs,
   );
-  return { adapter, client, events, writes };
+  const observe = (power: boolean) =>
+    listener!({ target, values: { power }, observedAt: Date.now() });
+  return { adapter, client, events, writes, bodies, observe };
 }
 const effect: LightingCommand = {
   id: 'c1',
@@ -69,22 +77,16 @@ const effect: LightingCommand = {
 afterEach(() => vi.useRealTimers());
 it('drains before baseline and applies effect/mask afterward without inventing static color', async () => {
   const f = fixture();
-  const apply = vi.spyOn(f.client, 'apply');
   await f.adapter.dispatch(effect);
   expect(f.events).toEqual([
     'cancel:all',
     'static:{"power":true,"brightness":25}',
     'apply',
   ]);
-  expect(apply).toHaveBeenCalledWith({
-    requestId: 'c1',
-    target,
-    ...effect.govee,
-  });
+  expect(f.bodies).toEqual([{ requestId: 'c1', target, ...effect.govee }]);
 });
 it('drains a guarded rotation step without rewriting ordinary power or brightness', async () => {
   const f = fixture();
-  const apply = vi.spyOn(f.client, 'apply');
   await f.adapter.dispatch({
     ...effect,
     values: {},
@@ -93,12 +95,9 @@ it('drains a guarded rotation step without rewriting ordinary power or brightnes
   });
   expect(f.events).toEqual(['cancel:all', 'apply']);
   expect(f.writes).toHaveLength(0);
-  expect(apply).toHaveBeenCalledWith({
-    requestId: effect.id,
-    target,
-    ...effect.govee,
-    modeOnly: true,
-  });
+  expect(f.bodies).toEqual([
+    { requestId: effect.id, target, ...effect.govee, modeOnly: true },
+  ]);
 });
 it('rejects rotation-only steps without an effect, live guard or empty baseline', async () => {
   const f = fixture();
@@ -116,18 +115,21 @@ it('rejects rotation-only steps without an effect, live guard or empty baseline'
     await expect(f.adapter.dispatch(command)).rejects.toThrow('rotation step');
   expect(f.events).toEqual([]);
 });
-it('rejects an unflattened rotation before physical writes instead of silently applying only zones', async () => {
+it.each<[string, NonNullable<LightingCommand['govee']>]>([
+  [
+    'an unflattened rotation instead of silently applying only zones',
+    {
+      controlId: 'bad',
+      rotation: { effects: ['Aurora', 'Forest'], intervalSeconds: 30 },
+      zones: { main: false, ring: true },
+    },
+  ],
+  ['an unknown effect', { controlId: 'g', effect: 'invented' }],
+])('rejects %s before any physical write', async (_name, govee) => {
   const f = fixture();
-  await expect(
-    f.adapter.dispatch({
-      ...effect,
-      govee: {
-        controlId: 'bad',
-        rotation: { effects: ['Aurora', 'Forest'], intervalSeconds: 30 },
-        zones: { main: false, ring: true },
-      },
-    }),
-  ).rejects.toThrow('Unsupported');
+  await expect(f.adapter.dispatch({ ...effect, govee })).rejects.toThrow(
+    'Unsupported',
+  );
   expect(f.events).toEqual([]);
 });
 it('cancels an obsolete in-flight effect and keeps newer static white behind its drain', async () => {
@@ -215,16 +217,6 @@ it('clamps static Kelvin to authoritative model bounds', async () => {
     values: { power: true, colorTemperature: 15 },
   });
   expect(f.writes[0]?.values.colorTemperature).toBe(2700);
-});
-it('rejects unknown effects before any physical write', async () => {
-  const f = fixture();
-  await expect(
-    f.adapter.dispatch({
-      ...effect,
-      govee: { controlId: 'g', effect: 'invented' },
-    }),
-  ).rejects.toThrow('Unsupported');
-  expect(f.events).toEqual([]);
 });
 const servers: Server[] = [];
 const directories: string[] = [];
@@ -357,12 +349,7 @@ const ringOnly: LightingCommand = {
 function staticFixture() {
   const f = fixture();
   f.adapter.goveeCapabilities[target]!.staticColor = true;
-  const bodies: unknown[] = [];
-  vi.spyOn(f.client, 'apply').mockImplementation(async (body) => {
-    bodies.push(body);
-    f.events.push('apply');
-  });
-  return { ...f, bodies };
+  return f;
 }
 const dim = 'static:{"power":true,"brightness":1,"colorTemperature":2700}';
 const scene = 'static:{"power":true,"brightness":20,"colorTemperature":2700}';
@@ -441,104 +428,57 @@ it('rejects static white on effects or incapable targets and staging of a whole 
   ).rejects.toThrow('Invalid Govee static reset');
   expect(f.events).toEqual([]);
 });
-function poweredFixture(timeoutMs = 4_000, settleMs = 400) {
-  const events: string[] = [];
-  const bodies: unknown[] = [];
-  let listener: ((observation: LightingObservation) => void) | undefined;
-  const ordinary: LightingAdapter = {
-    subscribe: (next) => {
-      listener = next;
-      return () => undefined;
-    },
-    dispatch: async (command) => {
-      events.push(`static:${JSON.stringify(command.values)}`);
-    },
-  };
-  const client: GoveeControlClient = {
-    capabilities: async () => capabilities,
-    cancel: async (_target, id) => {
-      events.push(`cancel:${id ?? 'all'}`);
-    },
-    apply: async (body) => {
-      bodies.push(body);
-      events.push('apply');
-    },
-  };
-  const adapter = new GoveePresetLightingAdapter(
-    ordinary,
-    client,
-    structuredClone(capabilities),
-    timeoutMs,
-    settleMs,
-  );
-  const observe = (power: boolean) =>
-    listener!({ target, values: { power }, observedAt: Date.now() });
-  return { adapter, client, events, bodies, observe };
-}
-it('masks a dimly lit fixture once natively ON and settles before the scene', async () => {
-  const f = poweredFixture();
-  const done = f.adapter.dispatch({
-    ...ringOnly,
-    govee: {
-      ...ringOnly.govee!,
-      stageZones: true as const,
-      knownZones: { main: true, ring: true },
-    },
-  });
-  await vi.waitFor(() => expect(f.events).toEqual(['cancel:all', dim]));
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  // HA acceptance alone must not release the mask: the H60A6 ignores it while dark.
-  expect(f.events).toEqual(['cancel:all', dim]);
-  f.observe(false);
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  expect(f.events).toHaveLength(2);
-  f.observe(true);
-  await vi.waitFor(() => expect(f.events).toHaveLength(3));
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  expect(f.events).toHaveLength(3);
-  await done;
-  expect(f.events).toEqual(['cancel:all', dim, 'apply', scene]);
+it.each([
+  // Power-on lights both zones; a ring ON while lit would relight main.
+  ['is unknown', undefined],
+  // A cloud ring ON from dark also brought the main light back on the H60A6.
+  ['already matches', { main: false, ring: true }],
   // The stored mask already has the ring: only the main OFF is sent. A ring
   // ON while lit would relight the main light, so no later toggle follows.
-  expect(f.bodies).toEqual([
-    {
-      requestId: 'c-ring',
-      target,
-      controlId: 'g-ring',
-      zones: { main: false, ring: true },
-      zoneOrder: 'disable-only',
-    },
-  ]);
-});
-it('sends only the OFF once lit when the stored mask is unknown', async () => {
-  const f = poweredFixture();
-  const done = f.adapter.dispatch({
-    ...ringOnly,
-    govee: { ...ringOnly.govee!, stageZones: true },
-  });
-  await vi.waitFor(() => expect(f.events).toEqual(['cancel:all', dim]));
-  f.observe(true);
-  await done;
-  expect(f.events).toEqual(['cancel:all', dim, 'apply', scene]);
-  expect(f.bodies).toEqual([
-    {
-      requestId: 'c-ring',
-      target,
-      controlId: 'g-ring',
-      zones: { main: false, ring: true },
-      // Power-on lights both zones; a ring ON while lit would relight main.
-      zoneOrder: 'disable-only',
-    },
-  ]);
-});
+  ['lights both zones', { main: true, ring: true }],
+])(
+  'lights dimly, masks once natively ON and settles before the scene when the stored mask %s',
+  async (_name, knownZones) => {
+    const f = fixture(4_000, 400);
+    const done = f.adapter.dispatch({
+      ...ringOnly,
+      govee: {
+        ...ringOnly.govee!,
+        stageZones: true,
+        ...(knownZones ? { knownZones } : {}),
+      },
+    });
+    await vi.waitFor(() => expect(f.events).toEqual(['cancel:all', dim]));
+    await sleep(60);
+    // HA acceptance alone must not release the mask: the H60A6 ignores it while dark.
+    expect(f.events).toEqual(['cancel:all', dim]);
+    f.observe(false);
+    await sleep(30);
+    expect(f.events).toHaveLength(2);
+    f.observe(true);
+    await vi.waitFor(() => expect(f.events).toHaveLength(3));
+    await sleep(40);
+    expect(f.events).toHaveLength(3);
+    await done;
+    expect(f.events).toEqual(['cancel:all', dim, 'apply', scene]);
+    expect(f.bodies).toEqual([
+      {
+        requestId: 'c-ring',
+        target,
+        controlId: 'g-ring',
+        zones: { main: false, ring: true },
+        zoneOrder: 'disable-only',
+      },
+    ]);
+  },
+);
 it('continues to the scene and the final mask when the lit mask fails', async () => {
-  const f = poweredFixture();
-  let calls = 0;
-  vi.spyOn(f.client, 'apply').mockImplementation(async (body) => {
-    f.bodies.push(body);
-    f.events.push('apply');
-    if (++calls === 1) throw new Error('cloud unavailable');
-  });
+  const f = fixture(4_000, 400);
+  const apply = f.client.apply;
+  f.client.apply = async (body) => {
+    await apply(body);
+    if (f.bodies.length === 1) throw new Error('cloud unavailable');
+  };
   const done = f.adapter.dispatch({
     ...ringOnly,
     govee: { ...ringOnly.govee!, stageZones: true },
@@ -561,33 +501,8 @@ it('continues to the scene and the final mask when the lit mask fails', async ()
     zones: { main: false, ring: true },
   });
 });
-it('lights dimly even when the stored mask already matches', async () => {
-  const f = poweredFixture();
-  const done = f.adapter.dispatch({
-    ...ringOnly,
-    govee: {
-      ...ringOnly.govee!,
-      stageZones: true,
-      knownZones: { main: false, ring: true },
-    },
-  });
-  // A cloud ring ON from dark also brought the main light back on the H60A6.
-  await vi.waitFor(() => expect(f.events).toEqual(['cancel:all', dim]));
-  f.observe(true);
-  await done;
-  expect(f.events).toEqual(['cancel:all', dim, 'apply', scene]);
-  expect(f.bodies).toEqual([
-    {
-      requestId: 'c-ring',
-      target,
-      controlId: 'g-ring',
-      zones: { main: false, ring: true },
-      zoneOrder: 'disable-only',
-    },
-  ]);
-});
 it('falls back to the scene when dim power is never reported', async () => {
-  const f = poweredFixture(40);
+  const f = fixture(40, 400);
   await f.adapter.dispatch({
     ...ringOnly,
     govee: { ...ringOnly.govee!, stageZones: true },
@@ -597,11 +512,11 @@ it('falls back to the scene when dim power is never reported', async () => {
 it('restores both zones alongside the baseline, then sends the white', async () => {
   const f = staticFixture();
   const gate = deferred();
-  vi.spyOn(f.client, 'apply').mockImplementation(async (body) => {
-    f.bodies.push(body);
-    f.events.push('apply');
+  const apply = f.client.apply;
+  f.client.apply = async (body) => {
+    await apply(body);
     if (f.bodies.length === 1) await gate.promise;
-  });
+  };
   const done = f.adapter.dispatch({
     id: 'c-white',
     target,

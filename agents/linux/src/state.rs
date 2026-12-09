@@ -158,23 +158,17 @@ fn playing(s: &Observations) -> bool {
 fn media_class(s: &Observations) -> Option<(&'static str, &'static str)> {
     // Only explicit MPRIS content type, never titles or browser identity guesses.
     let players = s.media.as_ref()?;
-    if players.iter().any(|p| {
-        p.playback_status.as_deref() == Some("Playing")
-            && p.content_type
-                .as_deref()
-                .is_some_and(|t| t.starts_with("video/"))
-    }) {
-        return Some(("video", "mpris_content_type"));
-    }
-    if players.iter().any(|p| {
-        p.playback_status.as_deref() == Some("Playing")
-            && p.content_type
-                .as_deref()
-                .is_some_and(|t| t.starts_with("audio/"))
-    }) {
-        return Some(("music", "mpris_content_type"));
-    }
-    None
+    [("video/", "video"), ("audio/", "music")]
+        .into_iter()
+        .find(|(prefix, _)| {
+            players.iter().any(|p| {
+                p.playback_status.as_deref() == Some("Playing")
+                    && p.content_type
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with(prefix))
+            })
+        })
+        .map(|(_, activity)| (activity, "mpris_content_type"))
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Snapshot {

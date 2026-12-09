@@ -323,6 +323,11 @@ function ui() {
     },
   };
 }
+/** Types into a control the way a browser reports it: value, then input. */
+async function enter(control: Element, value: string | number) {
+  control.value = value;
+  await control.fire('input');
+}
 function button(root: Element, label: string) {
   const found = root
     .descendants()
@@ -383,8 +388,7 @@ it.each([
       ],
     });
     s.run(`openRoutine(${JSON.stringify(definition)})`);
-    s.get('routine-name').value = 'Bara nytt namn';
-    await s.get('routine-name').fire('input');
+    await enter(s.get('routine-name'), 'Bara nytt namn');
     const controls = s.get('routine-steps');
     for (const control of controls
       .descendants()
@@ -418,20 +422,15 @@ it('accepts fractional routine input while retaining integer brightness and boun
   const brightness = input(rows[1]!, 'Ljusstyrka (%)');
   brightness.value = '37.5';
   expect(brightness.validity.stepMismatch).toBe(true);
-  brightness.value = '37';
-  await brightness.fire('input');
+  await enter(brightness, '37');
   const percent = input(rows[2]!, 'Volym (%)');
-  percent.value = '33.33333333333333';
-  await percent.fire('input');
+  await enter(percent, '33.33333333333333');
   const seconds = input(rows[2]!, 'Förändringstid (sekunder)');
-  seconds.value = '1.5006';
-  await seconds.fire('input');
+  await enter(seconds, '1.5006');
   const light = input(rows[1]!, 'Förändringstid (minuter)');
-  light.value = String(1001 / 60000);
-  await light.fire('input');
+  await enter(light, String(1001 / 60000));
   const delay = input(rows[3]!, 'Vänta (minuter)');
-  delay.value = String(1 / 60000);
-  await delay.fire('input');
+  await enter(delay, String(1 / 60000));
   expect(s.get('routine-steps').checkValidity()).toBe(true);
   const definition = RoutineDefinitionSchema.parse(s.run('validateRoutine()'));
   expect(definition.steps).toMatchObject([
@@ -448,22 +447,19 @@ it('accepts fractional routine input while retaining integer brightness and boun
     [delay, '60.001'],
   ] as const) {
     const previous = control.value;
-    control.value = value;
-    await control.fire('input');
+    await enter(control, value);
     expect(
       RoutineDefinitionSchema.safeParse(s.run('routineDraft')).success,
     ).toBe(false);
     expect(() => s.run('validateRoutine()')).toThrow();
-    control.value = previous;
-    await control.fire('input');
+    await enter(control, previous);
   }
 });
 
 it('navigates all six sections and preserves a routine draft across navigation and live refresh', async () => {
   const s = ui();
   await s.get('routine-new').fire('click');
-  s.get('routine-name').value = 'Mitt mys';
-  await s.get('routine-name').fire('input');
+  await enter(s.get('routine-name'), 'Mitt mys');
   s.location.hash = '#musik';
   s.events.get('hashchange')!();
   expect(s.get('page-title').textContent).toBe('Musik');
@@ -494,16 +490,13 @@ it('navigates all six sections and preserves a routine draft across navigation a
 it('authors Mysljus → dim over ten minutes → off, previews purely and saves the exact contract disabled', async () => {
   const s = ui();
   await s.get('routine-night').fire('click');
-  s.get('routine-name').value = 'Mys till natt';
-  await s.get('routine-name').fire('input');
+  await enter(s.get('routine-name'), 'Mys till natt');
   const dim = s.get('routine-steps').children[1]!;
-  input(dim, 'Ljusstyrka (%)').value = '10';
-  await input(dim, 'Ljusstyrka (%)').fire('input');
+  await enter(input(dim, 'Ljusstyrka (%)'), '10');
   s.get('routine-add-type').value = 'light';
   await s.get('routine-add').fire('click');
   const off = s.get('routine-steps').children[2]!;
-  input(off, 'Förändringstid (minuter)').value = '0';
-  await input(off, 'Förändringstid (minuter)').fire('input');
+  await enter(input(off, 'Förändringstid (minuter)'), '0');
   await s.get('routine-preview').fire('click');
   expect(s.fetch.mock.calls[0]?.[0]).toBe('/ui/api/routines/preview');
   expect(s.get('routine-timeline').textContent).toContain('Släck');
@@ -543,16 +536,14 @@ it('authors Mysljus → dim over ten minutes → off, previews purely and saves 
 it('edits ISO weekdays and all ordered step types using inputs, supports reorder and remove', async () => {
   const s = ui();
   await s.get('routine-new').fire('click');
-  s.get('routine-name').value = 'Allt';
-  await s.get('routine-name').fire('input');
+  await enter(s.get('routine-name'), 'Allt');
   s.get('routine-scheduled').checked = true;
   await s.get('routine-scheduled').fire('change');
   const monday = s.get('routine-weekdays').children[1]!.children[0]!;
   monday.checked = false;
   await monday.fire('change');
   expect(s.run('routineDraft.schedule.weekdays')).toEqual([2, 3, 4, 5, 6, 7]);
-  s.get('routine-time').value = '07:10';
-  await s.get('routine-time').fire('input');
+  await enter(s.get('routine-time'), '07:10');
   for (const type of [
     'volume',
     'delay',
@@ -565,8 +556,7 @@ it('edits ISO weekdays and all ordered step types using inputs, supports reorder
     await s.get('routine-add').fire('click');
   }
   const volume = s.get('routine-steps').children[0]!;
-  input(volume, 'Volym (%)').value = '45';
-  await input(volume, 'Volym (%)').fire('input');
+  await enter(input(volume, 'Volym (%)'), '45');
   expect(s.run('routineDraft.steps[0].volume')).toBe(0.45);
   await button(s.get('routine-steps').children[1]!, 'Flytta upp').fire('click');
   expect(s.run('routineDraft.steps[0].type')).toBe('delay');
@@ -617,8 +607,7 @@ it('ignores a late timeline for an edited draft and prevents duplicate saves whi
       }),
   );
   const preview = s.get('routine-preview').fire('click');
-  s.get('routine-name').value = 'Nytt';
-  await s.get('routine-name').fire('input');
+  await enter(s.get('routine-name'), 'Nytt');
   resolve(
     new Response(JSON.stringify({ timeline: [], durationMs: 0, warnings: [] })),
   );
@@ -696,8 +685,7 @@ it('validates explicit optical context and unique scene mappings, retains intell
   await s.get('intelligence-form').fire('input');
   await s.get('intelligence-add-mapping').fire('click');
   const mapping = s.get('intelligence-mappings').children[1]!;
-  input(mapping, 'Rapporterad aktivitet').value = 'gaming';
-  await input(mapping, 'Rapporterad aktivitet').fire('input');
+  await enter(input(mapping, 'Rapporterad aktivitet'), 'gaming');
   await s.get('intelligence-form').fire('submit');
   expect(s.fetch).not.toHaveBeenCalled();
   expect(s.get('intelligence-status').textContent).toContain('unik');
@@ -805,8 +793,7 @@ it('keeps invalid duplicate mapping rows across live generations and explicitly 
   await s.get('intelligence-add-mapping').fire('click');
   const row = s.get('intelligence-mappings').children[1]!;
   const activity = input(row, 'Rapporterad aktivitet');
-  activity.value = 'gaming';
-  await activity.fire('input');
+  await enter(activity, 'gaming');
   const scene = input(row, 'Ljusscen');
   scene.value = 'scene.work';
   await scene.fire('change');
@@ -839,25 +826,21 @@ it('enforces backend duration and step limits and explains blocked volume owners
   expect(volume.textContent).toContain('Manuellt ägd volym kan blockera');
   const seconds = input(volume, 'Förändringstid (sekunder)');
   expect(Reflect.get(seconds, 'max')).toBe(120);
-  seconds.value = '0.5';
-  await seconds.fire('input');
+  await enter(seconds, '0.5');
   await s.get('routine-preview').fire('click');
   expect(s.get('routine-status').textContent).toContain('1–120 sekunder');
   expect(s.fetch).not.toHaveBeenCalled();
-  seconds.value = '121';
-  await seconds.fire('input');
+  await enter(seconds, '121');
   await s.get('routine-form').fire('submit');
   expect(s.get('routine-status').textContent).toContain('1–120 sekunder');
-  seconds.value = '0';
-  await seconds.fire('input');
+  await enter(seconds, '0');
   expect(s.run('validateRoutine().steps[2].durationMs')).toBe(0);
   const light = input(
     s.get('routine-steps').children[1]!,
     'Förändringstid (minuter)',
   );
   expect(Reflect.get(light, 'max')).toBe(60);
-  light.value = '61';
-  await light.fire('input');
+  await enter(light, '61');
   await s.get('routine-preview').fire('click');
   expect(s.get('routine-status').textContent).toContain('högst 60 minuter');
   s.run(

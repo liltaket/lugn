@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     let mut analyzer = Analyzer::open_with(&args.config)?;
     for file in files {
-        let picture = decode::decode_file(file)?.rgb;
+        let picture = decode::decode_file(file)?;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
         for (i, face) in analyzer.detect(&picture)?.iter().enumerate() {
             let crop = aligned_crop(&picture, &face.landmarks)?;

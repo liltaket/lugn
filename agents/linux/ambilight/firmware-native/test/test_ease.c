@@ -47,7 +47,7 @@ int main(void)
     fade_to(&f, 200, 1000, T, FADE_SMOOTH);
     CHECK(near(fade_value(&f, T + T / 4), 1000 - 800 * smoothstep(0.25f), 0.05f), "down");
 
-    // 3. Linear is the 1.0.x ramp, unchanged.
+    // 3. Linear is the 1.2.x ramp, unchanged.
     f = (fade_t){0, 0, 0, 0, 0, FADE_SMOOTH};
     fade_to(&f, 1000, 1000, 0, FADE_LINEAR);
     for (int k = 0; k <= 10; ++k) {

@@ -473,6 +473,45 @@ describe('runtime configuration cross references', () => {
         fps: 25,
         excludeScenes: [],
       },
+      dial: {
+        enabled: true,
+        layout: 'music',
+        volumeStep: 2,
+        doublePressMs: 300,
+        brightnessStep: 5,
+        sceneDetentsPerStep: 2,
+        turnFadeMs: 100,
+        pressScene: 'scene.dynamic',
+        longPressScene: 'scene.dynamic',
+      },
+    });
+    expect(
+      loadConfig(
+        lampConfig({
+          ...lamp15,
+          dial: {
+            enabled: false,
+            layout: 'lights',
+            volumeStep: 5,
+            doublePressMs: 400,
+            musicTarget: 'music.room',
+            brightnessStep: 10,
+            sceneDetentsPerStep: 1,
+            turnFadeMs: 0,
+          },
+        }),
+      ).lamp15?.dial,
+    ).toEqual({
+      enabled: false,
+      layout: 'lights',
+      volumeStep: 5,
+      doublePressMs: 400,
+      musicTarget: 'music.room',
+      brightnessStep: 10,
+      sceneDetentsPerStep: 1,
+      turnFadeMs: 0,
+      pressScene: 'scene.dynamic',
+      longPressScene: 'scene.dynamic',
     });
     expect(
       loadConfig(
@@ -499,6 +538,14 @@ describe('runtime configuration cross references', () => {
       },
       { ...lamp15, boot: { calib: { unknown_gain: 1 } } },
       { ...lamp15, music: { fps: 120 } },
+      { ...lamp15, dial: { brightnessStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 0 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 5 } },
+      { ...lamp15, dial: { sceneDetentsPerStep: 1.5 } },
+      { ...lamp15, dial: { turnFadeMs: -1 } },
+      { ...lamp15, dial: { turnFadeMs: 401 } },
+      { ...lamp15, dial: { pressScene: 'dynamic' } },
+      { ...lamp15, dial: { volume: true } },
       { ...lamp15, unknown: true },
     ])
       expect(() => loadConfig(lampConfig(invalid))).toThrow(
@@ -519,6 +566,71 @@ describe('runtime configuration cross references', () => {
         ),
       ).message,
     ).toContain('white only');
+  });
+  it('accepts the LB100 strip as a native light outside homeAssistant.entities', () => {
+    const stripConfig = (
+      lb100: unknown,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      ...minimal,
+      lb100,
+      ...extra,
+    });
+    const lb100 = { target: 'lighting.cleverio_bar', host: '192.0.2.137' };
+    expect(loadConfig(stripConfig(lb100)).lb100).toEqual({
+      ...lb100,
+      discover: true,
+      announcePort: 21327,
+      controlPort: 21326,
+      streamPort: 21324,
+      httpPort: 80,
+      pollMs: 5_000,
+      infoPollMs: 60_000,
+      transitionMs: 500,
+      brightness: { minPermille: 1, maxPermille: 1000, gamma: 2.2 },
+      boot: {},
+    });
+    // Scenes, control modes and Dynamisk may name it like any other light.
+    const config = loadConfig(
+      stripConfig(lb100, {
+        scenes: [
+          {
+            id: 'scene.red',
+            name: 'Red',
+            lighting: {
+              'lighting.cleverio_bar': { power: true, rgb: [255, 0, 0] },
+            },
+          },
+        ],
+        lightingControlModes: { 'lighting.cleverio_bar': 'enforce' },
+      }),
+    );
+    expect(config.scenes?.[0]?.lighting).toHaveProperty(
+      'lighting.cleverio_bar',
+    );
+    expect(
+      loadConfig(
+        stripConfig({ ...lb100, boot: { calib: { warm_k: 2600, floor: 9 } } }),
+      ).lb100?.boot,
+    ).toEqual({ calib: { warm_k: 2600, floor: 9 } });
+    for (const invalid of [
+      { ...lb100, host: 'lb100.local' },
+      { target: lb100.target, discover: false },
+      { ...lb100, infoPollMs: 1_000 },
+      { ...lb100, controlPort: 0 },
+      { ...lb100, boot: { calib: { unknown_gain: 1 } } },
+      { ...lb100, curve: 'bouncy' },
+      { ...lb100, unknown: true },
+    ])
+      expect(() => loadConfig(stripConfig(invalid))).toThrow(
+        'Invalid configuration',
+      );
+    const mapped = Object.keys(minimal.homeAssistant.entities)[0]!;
+    expect(
+      captureConfigError(() =>
+        loadConfig(stripConfig({ ...lb100, target: mapped })),
+      ).message,
+    ).toContain('remove it from homeAssistant.entities');
   });
   it('resolves the screen ambilight token and needs the display server', () => {
     const environment = {

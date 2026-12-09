@@ -4,8 +4,7 @@
 
 use crate::analyse::Measurement;
 use crate::color::{
-    C3, FW_GAMMA8, clip_hue, lin_to_oklab, luminance, max3, mix, oklab_to_lin, oklab_to_lin_gamut,
-    smoothstep,
+    C3, FW_GAMMA8, clip_hue, lin_to_oklab, luminance, max3, mix, oklab_to_lin_gamut, smoothstep,
 };
 use crate::config::{Params, Profile, Proto, Quality};
 use crate::geometry::{Sampler, layout_for};
@@ -283,11 +282,6 @@ impl Renderer {
     pub fn mean_srgb(&self) -> C3 {
         let m = mean_of(&self.out);
         m.map(|v| crate::color::linear_to_srgb(v) * 255.0)
-    }
-
-    /// The filtered samples as linear colours (for the stock-firmware zones path).
-    pub fn zone_linear(&self) -> Vec<C3> {
-        self.temporal.y2.iter().map(|c| oklab_to_lin(*c)).collect()
     }
 }
 
