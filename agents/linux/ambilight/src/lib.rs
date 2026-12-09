@@ -12,6 +12,7 @@
 
 pub mod analyse;
 pub mod audio;
+pub mod beat;
 pub mod color;
 pub mod config;
 pub mod deep;

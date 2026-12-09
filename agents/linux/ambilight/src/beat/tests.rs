@@ -1,0 +1,436 @@
+//! Synthetic music with known times: kicks, snares, hats, a bass line that
+//! must not count as kicks, pads, tempo changes.
+
+use super::*;
+
+struct Rng(u32);
+impl Rng {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 9) as f32 / 8_388_608.0 * 2.0 - 1.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Kick,
+    Snare,
+    Hat,
+    Bass(f32),
+    Chord(usize),
+}
+
+fn render(hits: &[(f64, Hit)], secs: f64, pad: bool) -> Vec<f32> {
+    let n = (secs * RATE as f64) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut rng = Rng(7);
+    let chords = [[0, 4, 7], [5, 9, 12], [7, 11, 14], [-3, 0, 4]];
+    for &(t, hit) in hits {
+        let start = (t * RATE as f64) as usize;
+        match hit {
+            Hit::Kick => {
+                let mut ph = 0.0f32;
+                for i in 0..(0.25 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    let f = 50.0 + 90.0 * (-tt / 0.03).exp();
+                    ph += 2.0 * std::f32::consts::PI * f / RATE;
+                    let click = if tt < 0.004 {
+                        rng.next() * 0.3 * (1.0 - tt / 0.004)
+                    } else {
+                        0.0
+                    };
+                    let v = 0.8 * ph.sin() * (-tt / 0.12).exp() + click;
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += v;
+                    }
+                }
+            }
+            Hit::Snare => {
+                for i in 0..(0.2 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    let tone = (2.0 * std::f32::consts::PI * 190.0 * tt).sin() * (-tt / 0.04).exp();
+                    let noise = rng.next() * (-tt / 0.07).exp();
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += 0.35 * tone + 0.35 * noise;
+                    }
+                }
+            }
+            Hit::Hat => {
+                let mut prev = 0.0;
+                for i in 0..(0.05 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    let x = rng.next();
+                    let hp = x - prev;
+                    prev = x;
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += 0.12 * hp * (-tt / 0.015).exp();
+                    }
+                }
+            }
+            Hit::Bass(f) => {
+                // A soft saw note, 200 ms, no click: a bass line, not a kick.
+                let mut ph = 0.0f32;
+                for i in 0..(0.2 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    ph = (ph + f / RATE) % 1.0;
+                    let env = (tt / 0.015).min(1.0) * (1.0 - tt / 0.2);
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += 0.3 * (2.0 * ph - 1.0) * env;
+                    }
+                }
+            }
+            Hit::Chord(c) => {
+                // Held for most of a bar, like a pad or a guitar chord.
+                for i in 0..(1.9 * RATE) as usize {
+                    let tt = i as f32 / RATE;
+                    let env = (tt / 0.005).min(1.0) * (-tt / 1.5).exp() * (1.0 - tt / 1.9);
+                    let mut v = 0.0;
+                    for semi in chords[c % 4] {
+                        let f = 261.6 * 2f32.powf(semi as f32 / 12.0);
+                        v += (2.0 * std::f32::consts::PI * f * tt).sin();
+                    }
+                    if let Some(o) = out.get_mut(start + i) {
+                        *o += 0.08 * v * env;
+                    }
+                }
+            }
+        }
+    }
+    if pad {
+        for (i, o) in out.iter_mut().enumerate() {
+            let t = i as f32 / RATE;
+            let lfo = 0.5 + 0.5 * (0.3 * t).sin();
+            *o += 0.05
+                * lfo
+                * ((2.0 * std::f32::consts::PI * 220.0 * t).sin()
+                    + (2.0 * std::f32::consts::PI * 277.2 * t).sin());
+        }
+    }
+    out
+}
+
+/// Four-on-the-floor-ish pop pattern: kick 1 and 3, snare 2 and 4, hats on
+/// eighths, an off-beat bass line, a chord per bar.
+type Song = (Vec<(f64, Hit)>, Vec<(f64, u32)>);
+
+fn song(bpm: f64, secs: f64, bass: bool) -> Song {
+    let beat = 60.0 / bpm;
+    let mut hits = Vec::new();
+    let mut beats = Vec::new();
+    let mut i = 0u32;
+    let mut t = 0.5;
+    while t < secs - 0.3 {
+        let pos = i % 4;
+        beats.push((t, pos));
+        if pos == 0 || pos == 2 {
+            hits.push((t, Hit::Kick));
+        } else {
+            hits.push((t, Hit::Snare));
+        }
+        hits.push((t, Hit::Hat));
+        hits.push((t + beat / 2.0, Hit::Hat));
+        if bass {
+            hits.push((
+                t + beat / 2.0,
+                Hit::Bass(55.0 * if pos.is_multiple_of(2) { 1.0 } else { 1.5 }),
+            ));
+        }
+        if pos == 0 {
+            hits.push((t, Hit::Chord((i / 4) as usize)));
+        }
+        i += 1;
+        t += beat;
+    }
+    (hits, beats)
+}
+
+struct Run {
+    events: Vec<Event>,
+    beats: Vec<(f64, EventType, f64)>,
+    states: Vec<State>,
+}
+
+fn analyse(samples: &[f32]) -> Run {
+    let mut a = Analyser::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut run = Run {
+        events: Vec::new(),
+        beats: Vec::new(),
+        states: Vec::new(),
+    };
+    let mut frame = 0u64;
+    a.feed(samples, |a| {
+        frame += 1;
+        for e in a.events() {
+            if seen.insert(e.id) {
+                run.events.push(*e);
+                if matches!(e.kind, EventType::Beat | EventType::Downbeat) {
+                    run.beats.push((e.t_ms, e.kind, a.now_ms()));
+                }
+            }
+        }
+        if frame.is_multiple_of(20) {
+            run.states.push(a.state());
+        }
+    });
+    run
+}
+
+/// F-measure of detections against truth within `tol` ms.
+fn f_measure(det: &[f64], truth: &[f64], tol: f64) -> f64 {
+    let mut used = vec![false; det.len()];
+    let mut hits = 0;
+    for t in truth {
+        if let Some((i, _)) = det
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| !used[*i] && (*d - t).abs() <= tol)
+            .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
+        {
+            used[i] = true;
+            hits += 1;
+        }
+    }
+    let p = hits as f64 / det.len().max(1) as f64;
+    let r = hits as f64 / truth.len().max(1) as f64;
+    if p + r == 0.0 {
+        0.0
+    } else {
+        2.0 * p * r / (p + r)
+    }
+}
+
+fn times(events: &[Event], kind: EventType, from_ms: f64) -> Vec<f64> {
+    events
+        .iter()
+        .filter(|e| e.kind == kind && e.t_ms >= from_ms)
+        .map(|e| e.t_ms)
+        .collect()
+}
+
+fn truth(hits: &[(f64, Hit)], kind: Hit, from_ms: f64) -> Vec<f64> {
+    hits.iter()
+        .filter(|(t, h)| *h == kind && t * 1_000.0 >= from_ms)
+        .map(|(t, _)| t * 1_000.0)
+        .collect()
+}
+
+#[test]
+fn detection_time_matches_the_sound() {
+    let hits: Vec<(f64, Hit)> = (0..20).map(|i| (0.5 + i as f64 * 0.5, Hit::Kick)).collect();
+    let run = analyse(&render(&hits, 11.0, false));
+    let det = times(&run.events, EventType::Kick, 0.0);
+    assert_eq!(det.len(), 20, "{det:?}");
+    let mean: f64 = det
+        .iter()
+        .zip(&hits)
+        .map(|(d, (t, _))| d - t * 1_000.0)
+        .sum::<f64>()
+        / 20.0;
+    assert!(
+        mean.abs() < 4.0,
+        "detections are {mean:.1} ms off on average"
+    );
+}
+
+#[test]
+fn drums_are_told_apart_and_the_bass_line_is_not_a_kick() {
+    let (hits, _) = song(120.0, 20.0, true);
+    let run = analyse(&render(&hits, 20.0, false));
+    let from = 2_000.0;
+    let fk = f_measure(
+        &times(&run.events, EventType::Kick, from),
+        &truth(&hits, Hit::Kick, from),
+        30.0,
+    );
+    let fs = f_measure(
+        &times(&run.events, EventType::Snare, from),
+        &truth(&hits, Hit::Snare, from),
+        30.0,
+    );
+    let fh = f_measure(
+        &times(&run.events, EventType::Hat, from),
+        &truth(&hits, Hit::Hat, from),
+        30.0,
+    );
+    assert!(fk > 0.9, "kick F {fk:.2}");
+    assert!(fs > 0.85, "snare F {fs:.2}");
+    assert!(fh > 0.8, "hat F {fh:.2}");
+}
+
+#[test]
+fn the_beat_is_found_and_announced_ahead() {
+    for bpm in [96.0, 120.0, 128.0, 174.0] {
+        let (hits, beats) = song(bpm, 24.0, true);
+        let run = analyse(&render(&hits, 24.0, true));
+        let from = 6_000.0;
+        let truth: Vec<f64> = beats
+            .iter()
+            .map(|b| b.0 * 1_000.0)
+            .filter(|t| *t >= from)
+            .collect();
+        let det: Vec<f64> = run
+            .beats
+            .iter()
+            .map(|b| b.0)
+            .filter(|t| *t >= from)
+            .collect();
+        // Metrical level may be half or double.
+        let half: Vec<f64> = truth.iter().step_by(2).copied().collect();
+        let half2: Vec<f64> = truth.iter().skip(1).step_by(2).copied().collect();
+        let mut double = truth.clone();
+        let p = 60_000.0 / bpm;
+        double.extend(truth.iter().map(|t| t + p / 2.0));
+        double.sort_by(f64::total_cmp);
+        let f = [&truth, &half, &half2, &double]
+            .iter()
+            .map(|t| f_measure(&det, t, 70.0))
+            .fold(0.0, f64::max);
+        let late = run.states.last().unwrap();
+        assert!(f > 0.9, "{bpm} BPM: beat F {f:.2}, tempo {}", late.bpm);
+        assert!(
+            late.beat_confidence > 0.4,
+            "{bpm} BPM: confidence {}",
+            late.beat_confidence
+        );
+    }
+}
+
+#[test]
+fn the_next_beat_is_known_well_before_it_sounds() {
+    let (hits, beats) = song(120.0, 20.0, true);
+    let samples = render(&hits, 20.0, false);
+    let mut a = Analyser::new();
+    let mut leads = Vec::new();
+    let truth: Vec<f64> = beats.iter().map(|b| b.0 * 1_000.0).collect();
+    a.feed(&samples, |a| {
+        let s = a.state();
+        if s.now_ms < 8_000.0 || s.beat_confidence < 0.3 {
+            return;
+        }
+        // How far ahead the coming beat was announced, when it was right.
+        if let Some(t) = truth.iter().find(|t| (*t - s.next_beat_ms).abs() < 25.0) {
+            leads.push(t - s.now_ms);
+        }
+    });
+    let max_lead = leads.iter().cloned().fold(0.0, f64::max);
+    assert!(max_lead > 200.0, "lead {max_lead:.0} ms");
+}
+
+#[test]
+fn the_downbeat_follows_chords_and_drums() {
+    let (hits, beats) = song(120.0, 30.0, false);
+    let run = analyse(&render(&hits, 30.0, false));
+    let downs: Vec<f64> = run
+        .beats
+        .iter()
+        .filter(|b| b.1 == EventType::Downbeat && b.0 > 15_000.0)
+        .map(|b| b.0)
+        .collect();
+    let truth: Vec<f64> = beats
+        .iter()
+        .filter(|b| b.1 == 0 && b.0 > 15.0)
+        .map(|b| b.0 * 1_000.0)
+        .collect();
+    let f = f_measure(&downs, &truth, 70.0);
+    assert!(f > 0.8, "downbeat F {f:.2} ({} found)", downs.len());
+}
+
+#[test]
+fn a_pad_alone_has_no_trusted_beat() {
+    let run = analyse(&render(&[], 15.0, true));
+    let late = run.states.last().unwrap();
+    assert!(late.beat_confidence < 0.2, "{}", late.beat_confidence);
+    assert!(
+        run.events
+            .iter()
+            .filter(|e| matches!(e.kind, EventType::Kick | EventType::Snare))
+            .count()
+            <= 2
+    );
+}
+
+#[test]
+fn silence_from_the_start() {
+    let mut a = Analyser::new();
+    a.feed(&vec![0.0; 9_600], |_| {});
+    assert!(a.silent());
+    let p = a.packet(3);
+    assert_eq!(&p[0..4], b"LGAU");
+    assert_eq!(p[4], 2);
+    assert_eq!(p[5] & 1, 1);
+    assert_eq!(u16::from_le_bytes([p[6], p[7]]), 3);
+}
+
+#[test]
+fn packet_layout() {
+    let (hits, _) = song(120.0, 10.0, false);
+    let samples = render(&hits, 10.0, false);
+    let mut a = Analyser::new();
+    a.feed(&samples, |_| {});
+    let p = a.packet(9);
+    assert_eq!(p.len(), PACKET_LEN);
+    let now = u32::from_le_bytes([p[8], p[9], p[10], p[11]]);
+    assert!((now as f64 - a.now_ms()).abs() <= 1.0);
+    let bpm = u16::from_le_bytes([p[12], p[13]]) as f32 / 100.0;
+    assert!(
+        (bpm - 120.0).abs() < 2.0 || (bpm - 60.0).abs() < 1.0 || (bpm - 240.0).abs() < 2.0,
+        "{bpm}"
+    );
+    let ahead = u16::from_le_bytes([p[16], p[17]]);
+    assert!(ahead <= 1_100, "{ahead}");
+    // Newest event first, ages non-decreasing.
+    let ages: Vec<u16> = (0..4)
+        .map(|i| u16::from_le_bytes([p[24 + i * 6 + 2], p[24 + i * 6 + 3]]))
+        .collect();
+    assert!(ages.windows(2).all(|w| w[0] <= w[1]), "{ages:?}");
+    assert!(p[64..].iter().all(|b| *b == 0));
+}
+
+/// Writes the synthetic songs as WAV files for `beatbench` (with a reference
+/// JSON next to each): `SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
+#[test]
+#[ignore]
+fn write_synthetic() {
+    let Some(dir) = std::env::var_os("SYNTH_OUT") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for bpm in [96.0, 120.0, 128.0, 174.0] {
+        let (hits, beats) = song(bpm, 60.0, true);
+        let x = render(&hits, 60.0, true);
+        let mut b = Vec::new();
+        let data = (x.len() * 2) as u32;
+        b.extend(b"RIFF");
+        b.extend((36 + data).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(48_000u32.to_le_bytes());
+        b.extend(96_000u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend(data.to_le_bytes());
+        for v in &x {
+            b.extend(((v.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+        }
+        let name = format!("s{}", bpm as u32);
+        std::fs::write(dir.join(format!("{name}.wav")), b).unwrap();
+        let rb: Vec<String> = beats
+            .iter()
+            .map(|(t, p)| format!("[{t:.4},{}]", p + 1))
+            .collect();
+        let on: Vec<String> = hits.iter().map(|(t, _)| format!("{t:.4}")).collect();
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            format!(
+                "{{\"duration\":60,\"beats\":[{}],\"onsets\":[{}]}}",
+                rb.join(","),
+                on.join(",")
+            ),
+        )
+        .unwrap();
+    }
+}
