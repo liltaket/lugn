@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import { GoveeStaticColorSchema } from '../core/schemas.js';
+import { isMissingFile } from './private-file.js';
 
 const Target = z.string().regex(/^lighting\.[a-z0-9_]{1,80}$/);
 const Token = z.string().regex(/^[A-Za-z0-9:_.\/-]{1,128}$/);
@@ -287,8 +288,7 @@ function reply(response: ServerResponse, status: number, value: unknown): void {
 
 function lstatIfPresent(path: string) {
   return lstat(path).catch((error: unknown) => {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-      return undefined;
+    if (isMissingFile(error)) return undefined;
     throw error;
   });
 }

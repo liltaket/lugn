@@ -21,6 +21,7 @@ import {
   type HomeAssistantLightChoice,
 } from './ha-discover.js';
 import { validateRuntimeFileConfig } from './config.js';
+import { isMissingFile } from './private-file.js';
 
 const HOME_ASSISTANT_TOKEN_ENV = 'HOME_ASSISTANT_TOKEN_B64';
 const MQTT_USERNAME_ENV = 'MQTT_USERNAME_B64';
@@ -672,20 +673,11 @@ function inspectOutputTargets(...paths: string[]): string[] {
         throw new Error('unsafe target');
       existing.push(path);
     } catch (error) {
-      if (isNotFound(error)) continue;
+      if (isMissingFile(error)) continue;
       throw error;
     }
   }
   return existing;
-}
-
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 'ENOENT'
-  );
 }
 
 function writeTemporaryFile(path: string, content: string): void {

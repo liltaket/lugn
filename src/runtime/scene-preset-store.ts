@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { LugnEngine } from '../application/lugn-engine.js';
@@ -14,6 +12,12 @@ import {
   SemanticLightingIdSchema,
   type LightingScene,
 } from '../core/schemas.js';
+import {
+  readPrivateFile,
+  SerialQueue,
+  syncDirectory,
+  writePrivateFile,
+} from './private-file.js';
 
 const MAX_STORE_BYTES = 1024 * 1024;
 const MAX_SCENES = 100;
@@ -55,7 +59,7 @@ export class ScenePresetError extends Error {
 /** Atomic, serialized edits layered over configured scenes and generated room presets. */
 export class ScenePresetStore {
   private data: PresetData = { version: 1, scenes: [], deletedSceneIds: [] };
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = new SerialQueue();
   private writable = true;
 
   constructor(
@@ -80,62 +84,43 @@ export class ScenePresetStore {
   }
 
   async load(baseScenes: readonly LightingScene[]): Promise<LightingScene[]> {
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      const info = await lstat(this.options.filePath);
-      if (
-        !info.isFile() ||
-        info.isSymbolicLink() ||
-        info.size > MAX_STORE_BYTES
-      )
-        throw new Error('Invalid store');
-      handle = await open(
+      const text = await readPrivateFile(
         this.options.filePath,
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+        MAX_STORE_BYTES,
       );
-      const openedInfo = await handle.stat();
-      if (!openedInfo.isFile() || openedInfo.size > MAX_STORE_BYTES)
-        throw new Error('Invalid store');
-      const parsed = StoreSchema.parse(
-        JSON.parse(await handle.readFile('utf8')),
-      );
-      const ids = new Set(parsed.scenes.map((scene) => scene.id));
-      if (
-        ids.size !== parsed.scenes.length ||
-        new Set(parsed.deletedSceneIds).size !==
-          parsed.deletedSceneIds.length ||
-        parsed.deletedSceneIds.some(
-          (id) => ids.has(id) || this.protectedDeletion(id),
+      if (text !== undefined) {
+        const parsed = StoreSchema.parse(JSON.parse(text));
+        const ids = new Set(parsed.scenes.map((scene) => scene.id));
+        if (
+          ids.size !== parsed.scenes.length ||
+          new Set(parsed.deletedSceneIds).size !==
+            parsed.deletedSceneIds.length ||
+          parsed.deletedSceneIds.some(
+            (id) => ids.has(id) || this.protectedDeletion(id),
+          )
         )
-      )
-        throw new Error('Invalid scene IDs');
-      for (const scene of parsed.scenes) {
-        if (scene.id === 'scene.all_off') throw new Error('Protected preset');
-        // A light removed from the configuration is only left out when the
-        // preset is loaded; every entry, that one included, must be valid, so
-        // the file still loads once the light is configured again.
-        this.validateTargets(scene, { allowUnconfigured: true });
+          throw new Error('Invalid scene IDs');
+        for (const scene of parsed.scenes) {
+          if (scene.id === 'scene.all_off') throw new Error('Protected preset');
+          // A light removed from the configuration is only left out when the
+          // preset is loaded; every entry, that one included, must be valid, so
+          // the file still loads once the light is configured again.
+          this.validateTargets(scene, { allowUnconfigured: true });
+        }
+        this.data = {
+          ...parsed,
+          scenes: retirePartyScene(parsed.scenes).map((scene) =>
+            synchronizeSceneColorTemperature(scene, 2700),
+          ),
+        };
       }
-      this.data = {
-        ...parsed,
-        scenes: retirePartyScene(parsed.scenes).map((scene) =>
-          synchronizeSceneColorTemperature(scene, 2700),
-        ),
-      };
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 'ENOENT'
-      )) {
-        // Do not replace unreadable user preferences with the fallback presets.
-        this.writable = false;
-        this.options.onWarning?.(
-          'Lugn saved scene presets could not be read; using configured presets.',
-        );
-      }
-    } finally {
-      await handle?.close().catch(() => undefined);
+    } catch {
+      // Do not replace unreadable user preferences with the fallback presets.
+      this.writable = false;
+      this.options.onWarning?.(
+        'Lugn saved scene presets could not be read; using configured presets.',
+      );
     }
     const scenes = new Map(
       baseScenes
@@ -161,7 +146,7 @@ export class ScenePresetStore {
     engine: LugnEngine,
     input: z.infer<typeof ScenePresetInputSchema>,
   ): Promise<LightingScene> {
-    return this.serialize(async () => {
+    return this.queue.run(async () => {
       const requested = {
         ...ScenePresetInputSchema.parse(input),
         id: `scene.custom_${randomUUID()}`,
@@ -184,7 +169,7 @@ export class ScenePresetStore {
     id: string,
     input: z.infer<typeof ScenePresetUpdateSchema>,
   ): Promise<LightingScene> {
-    return this.serialize(async () => {
+    return this.queue.run(async () => {
       const parsed = ScenePresetUpdateSchema.parse(input);
       this.checkExpected(engine, id, parsed.expectedScene);
       if (id === 'scene.all_off')
@@ -221,7 +206,7 @@ export class ScenePresetStore {
     id: string,
     expected: LightingScene,
   ): Promise<void> {
-    return this.serialize(async () => {
+    return this.queue.run(async () => {
       this.checkExpected(engine, id, expected);
       if (engine.sceneProtection(id) || this.protectedDeletion(id))
         throw new ScenePresetError(409, 'scene_protected');
@@ -325,12 +310,6 @@ export class ScenePresetStore {
     }
   }
 
-  private serialize<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.pending.then(operation);
-    this.pending = next.catch(() => undefined);
-    return next;
-  }
-
   private async save(data: PresetData): Promise<void> {
     if (!this.writable) throw new ScenePresetError(503, 'scene_save_failed');
     if (data.scenes.length > MAX_SCENES || data.deletedSceneIds.length > 1000)
@@ -339,55 +318,23 @@ export class ScenePresetStore {
     if (Buffer.byteLength(text) > MAX_STORE_BYTES)
       throw new ScenePresetError(409, 'scene_limit_reached');
     const directory = dirname(this.options.filePath);
-    const temporaryPath = join(
-      directory,
-      `.${basename(this.options.filePath)}.${randomUUID()}.tmp`,
-    );
-    let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const info = await lstat(directory);
-      if (!info.isDirectory() || info.isSymbolicLink())
-        throw new Error('Invalid directory');
-      handle = await open(temporaryPath, 'wx', 0o600);
-      await handle.writeFile(text, 'utf8');
-      await handle.sync();
-      await handle.close();
-      handle = undefined;
-      const currentInfo = await lstat(directory);
-      if (
-        currentInfo.isSymbolicLink() ||
-        !currentInfo.isDirectory() ||
-        currentInfo.dev !== info.dev ||
-        currentInfo.ino !== info.ino
-      )
-        throw new Error('Directory changed');
-      await rename(temporaryPath, this.options.filePath);
-      this.data = data;
+      await writePrivateFile(this.options.filePath, text, {
+        temporaryPath: join(
+          directory,
+          `.${basename(this.options.filePath)}.${randomUUID()}.tmp`,
+        ),
+        afterRename: () => {
+          this.data = data;
+        },
+      });
       // POSIX needs the directory entry flushed for power-loss durability.
-      if (process.platform !== 'win32') {
-        let directoryHandle: Awaited<ReturnType<typeof open>> | undefined;
-        try {
-          directoryHandle = await open(
-            directory,
-            constants.O_RDONLY |
-              (constants.O_DIRECTORY ?? 0) |
-              (constants.O_NOFOLLOW ?? 0),
-          );
-          await directoryHandle.sync();
-        } catch {
-          this.options.onWarning?.(
-            'Lugn scene presets were saved, but directory sync failed.',
-          );
-        } finally {
-          await directoryHandle?.close().catch(() => undefined);
-        }
-      }
+      if (!(await syncDirectory(directory)))
+        this.options.onWarning?.(
+          'Lugn scene presets were saved, but directory sync failed.',
+        );
     } catch {
       throw new ScenePresetError(503, 'scene_save_failed');
-    } finally {
-      await handle?.close().catch(() => undefined);
-      await unlink(temporaryPath).catch(() => undefined);
     }
   }
 }
