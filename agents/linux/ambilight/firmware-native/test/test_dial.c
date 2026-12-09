@@ -94,6 +94,22 @@ int main(void)
                 30000000, ev, 16);
     CHECK(k == 1 && ev[0].id == 0x25, "long press after 30 s silence: one event, got %d", k);
 
+    // Expecting-repeat hint identifies repeat frames as soon as byte 1 (id) arrives,
+    // without suppressing new ids or ids past DIAL_FORGET_US.
+    dial_parser_init(&p);
+    k = feed_at(&p, "5a31020401000092", 1000, ev, 16);
+    CHECK(k == 1 && !dial_parser_expecting_repeat(&p, 20000), "idle parser not expecting repeat");
+    dial_event_t tmp;
+    CHECK(!dial_parser_byte(&p, 0x5a, 20000, &tmp), "sync only");
+    CHECK(!dial_parser_expecting_repeat(&p, 20000), "no id yet");
+    CHECK(!dial_parser_byte(&p, 0x31, 22083, &tmp), "repeat id");
+    CHECK(dial_parser_expecting_repeat(&p, 22083), "same id within forget window");
+    CHECK(!dial_parser_expecting_repeat(&p, 22083 + DIAL_FORGET_US + 1),
+          "same id after forget window is new");
+    // Finish the repeat frame and start a new id: must not be flagged as repeat.
+    k = feed_at(&p, "0204010000925a32", 24166, ev, 16);
+    CHECK(k == 0 && !dial_parser_expecting_repeat(&p, 40000), "new id not a repeat");
+
     if (fails) {
         printf("test_dial: %d failure(s)\n", fails);
         return 1;

@@ -50,6 +50,15 @@ typedef struct {
 
 static inline void dial_parser_init(dial_parser_t *p) { memset(p, 0, sizeof(*p)); }
 
+// True once a frame's id byte (byte 1) matches the event already emitted within
+// DIAL_FORGET_US, so finishing its trailing checksum byte does not justify a
+// busy-wait: the byte is still decoded and checked normally on the next edge/tick.
+static inline bool dial_parser_expecting_repeat(const dial_parser_t *p, int64_t now_us)
+{
+    return p->n >= 2 && p->have_last_id && p->buf[1] == p->last_id &&
+           now_us - p->last_us <= DIAL_FORGET_US;
+}
+
 // Feed one byte received at `now_us`. Returns true and fills `ev` when a new event is
 // complete. A frame with the previous frame's id is a repeat unless that id has not been
 // seen for DIAL_FORGET_US.

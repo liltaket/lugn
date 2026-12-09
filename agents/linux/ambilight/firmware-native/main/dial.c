@@ -23,7 +23,7 @@ static const char *TAG = "dial";
 
 #define DIAL_GPIO           2
 #define DIAL_BAUD           4800
-#define DIAL_TASK_PRIO      4         // below the lamp task (7), above the supervisor (3)
+#define DIAL_TASK_PRIO      6         // below the lamp task (7) and tcpip (8), above httpd (5) and supervisor (3)
 #define DIAL_TASK_STACK     2048
 #define RING_SIZE           256       // edge records (power of two); a frame has <= 10 edges
 #define FLOOD_EDGES_S       3000      // more than this per second: not the receiver, pause
@@ -177,21 +177,33 @@ static void dial_task(void *arg)
                 break;   // one event per pass; the rest waits in the ring
             }
         }
-        // The frame's last byte (the checksum) has no edge after it: rather than finish it
-        // on idle at the next tick, wait out its remaining bits (at most ~2 ms) and take
-        // it on an immediate next pass, which first feeds any edges that came meanwhile.
-        if (!have && s_dec.in_frame && s_parser.n == DIAL_FRAME_LEN - 1) {
-            int32_t left = (int32_t)(s_dec.start_us + 10u * s_dec.bit_us - (uint32_t)mono_us());
+        // The frame's last byte (the checksum) has no edge after it: for a new event
+        // (not a repeat of the id already emitted), wait out its remaining bits (at most
+        // ~2 ms) rather than sleeping a 10 ms tick, then take it on an immediate pass
+        // that first drains any edges that arrived meanwhile.
+        if (!have && s_dec.in_frame && s_parser.n == DIAL_FRAME_LEN - 1 &&
+            !dial_parser_expecting_repeat(&s_parser, now)) {
+            now = mono_us();
+            int32_t left = (int32_t)(s_dec.start_us + 10u * s_dec.bit_us - (uint32_t)now);
             if (left > 0 && left <= (int32_t)(10u * s_dec.bit_us)) {
                 cyc_delay_us((uint32_t)left + 20u);
                 wait = 0;
                 continue;
             }
         }
-        if (!have) byte_start = s_dec.start_us;
-        if (!have && uart_dec_idle(&s_dec, (uint32_t)now, &out) == 1 &&
-            dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
-            have = true;
+        // If preemption let new edges land in the ring after the drain loop above,
+        // process them before checking idle so a stop-bit edge is never missed.
+        if (!have && s_tail != s_head) {
+            wait = 0;
+            continue;
+        }
+        if (!have) {
+            now = mono_us();
+            byte_start = s_dec.start_us;
+            if (uart_dec_idle(&s_dec, (uint32_t)now, &out) == 1 &&
+                dial_parser_byte(&s_parser, (uint8_t)out, now, &ev)) {
+                have = true;
+            }
         }
 
         if (have) {
@@ -225,7 +237,11 @@ static void dial_task(void *arg)
         s_st.framing_errors = s_dec.framing_errors;
         s_st.drops = s_drops;
 
-        if (s_adc_ok && now >= next_adc) {
+        // Defer periodic ADC reads while a dial frame or turn burst is active so
+        // adc_read() never stalls decoding or Wi-Fi transmission.
+        bool dial_busy = s_dec.in_frame || s_parser.n != 0 ||
+                         (s_st.last_us != 0 && now - s_st.last_us < 500000);
+        if (s_adc_ok && !dial_busy && now >= next_adc) {
             next_adc = now + ADC_EVERY_US;
             uint16_t v = 0;
             if (adc_read(&v) == ESP_OK && v <= 1023) {

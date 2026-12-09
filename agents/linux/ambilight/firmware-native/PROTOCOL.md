@@ -513,7 +513,11 @@ drops repeats (the same id within 5 s; 1.2.0 counted the first event after a lon
 silence twice, fixed in 1.2.1) and sends each new event as 0x85 to the status clients.
 Since 1.2.2 the interrupt wakes the task at once instead of at its next 10 ms tick, and
 the frame's last byte is taken as soon as its stop bit has passed (a wait of at most
-~2 ms), not on the next tick. The lamp does
+~2 ms), not on the next tick. The dial task runs at priority 6 (above `httpd` at 5, below
+`lamp_task` at 7), refreshes `mono_us()` and drains any newly arrived edges before the
+idle check so preemption cannot push a completed byte to the next 10 ms tick, skips the
+2 ms wait on repeat frames whose id already matches the last event, and defers the
+2-second board ADC read while a frame or turn burst is active. The lamp does
 nothing with the dial itself: the client (Lugn) decides what it controls. A line that
 toggles more than 3000 times a second is not the receiver: the firmware stops listening
 for 10 s.
