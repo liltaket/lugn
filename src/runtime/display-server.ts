@@ -136,6 +136,16 @@ const PROBE_REPORTS_PER_MINUTE = 30;
 /** A stream that takes nothing for this long is closed; the page gives up on a
  * silent stream after the same time. */
 const STREAM_STALL_LIMIT_MS = 15_000;
+/**
+ * How long after a dial event the state stream paces snapshots instead of
+ * pushing every intermediate lamp report, and the longest a snapshot waits
+ * during a continuous spin. Keeps the Hub's weak CPU free to paint the dial
+ * overlay while the knob is moving.
+ */
+const DIAL_SNAPSHOT_QUIET_MS = 250;
+const DIAL_SNAPSHOT_MAX_DEFER_MS = 500;
+/** Keepalive comment cadence on the dedicated dial SSE stream. */
+const DIAL_STREAM_KEEPALIVE_MS = 25_000;
 const DisplaySceneRequestSchema = z
   .object({ sceneId: z.string().min(1).max(128) })
   .strict();
@@ -330,10 +340,20 @@ export class LugnDisplayServer {
   private readonly lastHubPollAt = new Map<string, number>();
   private readonly observedDisplayRequests = new Set<string>();
   private readonly eventStreams = new Map<ServerResponse, string>();
+  private readonly dialStreams = new Map<ServerResponse, string>();
   /** Writes a `dial` event on one open Hub stream. */
-  private readonly dialWriters = new Set<
-    (json: string, done?: () => void) => 'written' | 'held' | 'closed'
+  private readonly dedicatedDialWriters = new Map<
+    string,
+    Set<(json: string, done?: () => void) => 'written' | 'held' | 'closed'>
   >();
+  /** Fallback `dial` writers on `/display-api/events` for Hubs without `/dial-events`. */
+  private readonly fallbackDialWriters = new Map<
+    string,
+    Set<(json: string, done?: () => void) => 'written' | 'held' | 'closed'>
+  >();
+  private nextDialSeq = 0;
+  /** Wall time until which state snapshots coalesce rather than racing dial frames. */
+  private dialActiveUntil = 0;
   private nextDeliveryRevision = 0;
   private readonly instanceId = randomUUID();
   /** Agent WebSocket origin per Hub, added to that Hub's CSP connect-src. */
@@ -390,7 +410,14 @@ export class LugnDisplayServer {
     view: object,
     written?: (outcome: { streams: number; held: number }) => void,
   ): void {
-    const json = JSON.stringify({ ...view, at: Date.now() });
+    const now = Date.now();
+    this.dialActiveUntil = now + DIAL_SNAPSHOT_QUIET_MS;
+    const json = JSON.stringify({
+      ...view,
+      at: now,
+      seq: ++this.nextDialSeq,
+      sid: this.instanceId.slice(0, 8),
+    });
     let streams = 0;
     let held = 0;
     // One for this loop, so nothing reports before every stream is asked.
@@ -399,13 +426,25 @@ export class LugnDisplayServer {
       pending -= 1;
       if (pending === 0) written?.({ streams, held });
     };
-    for (const write of this.dialWriters) {
-      pending += 1;
-      const outcome = write(json, settle);
-      if (outcome === 'written') streams += 1;
-      else {
-        if (outcome === 'held') held += 1;
-        settle();
+    const hubs = new Set<string>([
+      ...this.dedicatedDialWriters.keys(),
+      ...this.fallbackDialWriters.keys(),
+    ]);
+    for (const hubId of hubs) {
+      const dedicated = this.dedicatedDialWriters.get(hubId);
+      const targets =
+        dedicated && dedicated.size > 0
+          ? dedicated
+          : this.fallbackDialWriters.get(hubId);
+      if (!targets) continue;
+      for (const write of targets) {
+        pending += 1;
+        const outcome = write(json, settle);
+        if (outcome === 'written') streams += 1;
+        else {
+          if (outcome === 'held') held += 1;
+          settle();
+        }
       }
     }
     settle();
@@ -455,6 +494,7 @@ export class LugnDisplayServer {
     const server = this.server;
     this.server = undefined;
     for (const response of this.eventStreams.keys()) response.destroy();
+    for (const response of this.dialStreams.keys()) response.destroy();
     if (!server?.listening) return;
     const closed = new Promise<void>((resolvePromise, rejectPromise) => {
       server.close((error) =>
@@ -763,6 +803,17 @@ export class LugnDisplayServer {
           return;
         }
         this.startEventStream(request, response, hubRequest.hub);
+        return;
+      }
+      if (
+        request.method === 'GET' &&
+        hubRequest.route === '/display-api/dial-events'
+      ) {
+        if (request.headers.origin && !this.validatedOrigin(request, host)) {
+          sendJson(response, 403, { error: 'invalid_origin' });
+          return;
+        }
+        this.startDialEventStream(request, response, hubRequest.hub);
         return;
       }
       if (
@@ -1492,10 +1543,12 @@ export class LugnDisplayServer {
       return;
     }
     // Consecutive snapshots are nearly identical, so one deflate context for
-    // the whole stream shrinks them to a few hundred bytes each. Every message
-    // is flushed on its own so the page can decode it at once.
+    // the whole stream shrinks them to a few hundred bytes each. Level 1 keeps
+    // compression fast on a Pi while preserving dictionary reuse across
+    // snapshots; every message is flushed on its own so the page decodes it at
+    // once.
     const packer = acceptsGzip(request)
-      ? createGzip({ flush: zlibConstants.Z_SYNC_FLUSH })
+      ? createGzip({ flush: zlibConstants.Z_SYNC_FLUSH, level: 1 })
       : undefined;
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -1620,12 +1673,47 @@ export class LugnDisplayServer {
       }
     };
     let pendingUpdate: NodeJS.Immediate | undefined;
+    let deferredUpdate: NodeJS.Timeout | undefined;
+    let deferredSince = 0;
+    const flushScheduled = (): void => {
+      pendingUpdate = undefined;
+      if (deferredUpdate) {
+        clearTimeout(deferredUpdate);
+        deferredUpdate = undefined;
+      }
+      const now = Date.now();
+      const quietIn = this.dialActiveUntil - now;
+      if (quietIn > 0) {
+        if (deferredSince === 0) deferredSince = now;
+        const maxWait = DIAL_SNAPSHOT_MAX_DEFER_MS - (now - deferredSince);
+        if (maxWait > 0) {
+          deferredUpdate = setTimeout(
+            flushScheduled,
+            Math.min(quietIn, maxWait),
+          );
+          return;
+        }
+      }
+      deferredSince = 0;
+      send();
+    };
     const scheduleSend = (): void => {
-      if (pendingUpdate) return;
-      pendingUpdate = setImmediate(() => {
-        pendingUpdate = undefined;
-        send();
-      });
+      if (pendingUpdate || deferredUpdate) return;
+      const now = Date.now();
+      const quietIn = this.dialActiveUntil - now;
+      if (quietIn > 0) {
+        if (deferredSince === 0) deferredSince = now;
+        const maxWait = DIAL_SNAPSHOT_MAX_DEFER_MS - (now - deferredSince);
+        if (maxWait > 0) {
+          deferredUpdate = setTimeout(
+            flushScheduled,
+            Math.min(quietIn, maxWait),
+          );
+          return;
+        }
+      }
+      deferredSince = 0;
+      pendingUpdate = setImmediate(flushScheduled);
     };
     const unsubscribe = stream.subscribe(scheduleSend);
     const unsubscribeArtwork =
@@ -1638,9 +1726,15 @@ export class LugnDisplayServer {
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
     const unsubscribePrinter = this.options.printer?.subscribe(scheduleSend);
     const heartbeat = setInterval(() => send(true), 5_000);
-    this.dialWriters.add(sendDial);
+    let hubFallbacks = this.fallbackDialWriters.get(hub.id);
+    if (!hubFallbacks) {
+      hubFallbacks = new Set();
+      this.fallbackDialWriters.set(hub.id, hubFallbacks);
+    }
+    hubFallbacks.add(sendDial);
     response.once('close', () => {
-      this.dialWriters.delete(sendDial);
+      hubFallbacks.delete(sendDial);
+      if (hubFallbacks.size === 0) this.fallbackDialWriters.delete(hub.id);
       unsubscribe();
       unsubscribeArtwork?.();
       unsubscribeCovers?.();
@@ -1652,6 +1746,7 @@ export class LugnDisplayServer {
       clearTimeout(stall);
       packer?.destroy();
       if (pendingUpdate) clearImmediate(pendingUpdate);
+      if (deferredUpdate) clearTimeout(deferredUpdate);
       this.eventStreams.delete(response);
       // A server stop closes every stream; only the others are worth a line.
       if (this.server)
@@ -1661,6 +1756,93 @@ export class LugnDisplayServer {
     });
     // Reconnect always sends current truth, including after a revision history gap.
     send();
+  }
+
+  /**
+   * Dedicated, uncompressed SSE stream for wireless dial events. Writes
+   * directly to the TCP socket with TCP_NODELAY (no gzip, no libuv threadpool,
+   * no queueing behind state snapshots).
+   */
+  private startDialEventStream(
+    request: IncomingMessage,
+    response: ServerResponse,
+    hub: LugnDisplayHub,
+  ): void {
+    if (
+      [...this.dialStreams.values()].filter((id) => id === hub.id).length >= 2
+    ) {
+      sendJson(response, 503, { error: 'stream_unavailable' });
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    request.socket.setNoDelay(true);
+    this.dialStreams.set(response, hub.id);
+    let stall: NodeJS.Timeout | undefined;
+    let draining = false;
+    let heldDial: string | undefined;
+    const caughtUp = (): void => {
+      draining = false;
+      if (response.writableNeedDrain) {
+        awaitDrain();
+        return;
+      }
+      clearTimeout(stall);
+      stall = undefined;
+      const dial = heldDial;
+      heldDial = undefined;
+      if (dial !== undefined) sendDial(dial);
+    };
+    const awaitDrain = (): void => {
+      stall ??= setTimeout(() => {
+        response.destroy();
+      }, STREAM_STALL_LIMIT_MS);
+      if (draining) return;
+      draining = true;
+      response.once('drain', caughtUp);
+    };
+    const sendDial = (
+      json: string,
+      done?: () => void,
+    ): 'written' | 'held' | 'closed' => {
+      if (response.destroyed) return 'closed';
+      if (response.writableNeedDrain) {
+        heldDial = json;
+        awaitDrain();
+        return 'held';
+      }
+      if (
+        !response.write(
+          `event: dial\ndata: ${json}\n\n`,
+          done && (() => done()),
+        )
+      )
+        awaitDrain();
+      return 'written';
+    };
+    // Flush headers at once so EventSource opens immediately.
+    if (!response.write(': ready\n\n')) awaitDrain();
+    const keepalive = setInterval(() => {
+      if (response.destroyed || response.writableNeedDrain) return;
+      if (!response.write(': keepalive\n\n')) awaitDrain();
+    }, DIAL_STREAM_KEEPALIVE_MS);
+    let hubWriters = this.dedicatedDialWriters.get(hub.id);
+    if (!hubWriters) {
+      hubWriters = new Set();
+      this.dedicatedDialWriters.set(hub.id, hubWriters);
+    }
+    hubWriters.add(sendDial);
+    response.once('close', () => {
+      hubWriters.delete(sendDial);
+      if (hubWriters.size === 0) this.dedicatedDialWriters.delete(hub.id);
+      clearInterval(keepalive);
+      clearTimeout(stall);
+      this.dialStreams.delete(response);
+    });
   }
 
   private logFirstDisplayRequest(

@@ -16,6 +16,7 @@ const actions = [];
 const probeReports = [];
 let offline = false;
 const clients = new Set();
+const dialClients = new Set();
 let dialRepeat;
 const port = Number(process.argv[2] ?? 4178);
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
@@ -400,14 +401,17 @@ const server = createServer(async (request, response) => {
       const view = JSON.parse(raw || '{}');
       clearInterval(dialRepeat);
       const push = () => {
-        for (const client of clients)
+        const targets = dialClients.size > 0 ? dialClients : clients;
+        for (const client of targets)
           client.write(
             `event: dial\ndata: ${JSON.stringify({ ...view, at: Date.now() })}\n\n`,
           );
       };
       push();
       if (view.repeat) dialRepeat = setInterval(push, 400);
-      return sendJson(response, 200, { pushed: clients.size });
+      return sendJson(response, 200, {
+        pushed: dialClients.size > 0 ? dialClients.size : clients.size,
+      });
     }
     if (path === '/__fixture/actions') return sendJson(response, 200, actions);
     if (path === '/__fixture/probe')
@@ -540,6 +544,16 @@ const server = createServer(async (request, response) => {
           clearInterval(timer);
           clients.delete(response);
         });
+        return;
+      }
+      if (route === 'display-api/dial-events') {
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+        });
+        response.write(': ready\n\n');
+        dialClients.add(response);
+        response.on('close', () => dialClients.delete(response));
         return;
       }
       if (route === 'display-api/state')

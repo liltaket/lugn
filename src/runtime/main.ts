@@ -1666,13 +1666,14 @@ export async function startRuntime(
             : (systemClock.monotonicNow() - arrivedAt).toFixed(1);
         const decided = ms();
         displayServer.showDial(view, ({ streams, held }) => {
+          const written = ms();
           shown?.();
           if (!cause || arrivedAt === undefined) return;
           const step = cause.step
             ? ` ${cause.step > 0 ? '+' : ''}${cause.step}`
             : '';
           console.info(
-            `[lugn] lamp15 dial: ${cause.gesture}${step} ${view.kind} on ${streams} Hub stream${streams === 1 ? '' : 's'}${held ? ` (${held} held)` : ''}: decided ${decided} ms, written ${ms()} ms after the datagram`,
+            `[lugn] lamp15 dial: ${cause.gesture}${step} ${view.kind} on ${streams} Hub stream${streams === 1 ? '' : 's'}${held ? ` (${held} held)` : ''}: decided ${decided} ms, written ${written} ms after the datagram`,
           );
         });
       };

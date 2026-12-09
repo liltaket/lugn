@@ -51,12 +51,12 @@ compression. This replaces `no-store` on purpose: the files may now sit in the
 Hub's disk cache, but they are revalidated on every load, so an update on disk
 is picked up on the next reload as before.
 
-To a client that accepts gzip the stream and the state reply are sent
-compressed too; others get them as plain text. The stream keeps one deflate
-context for the whole connection and flushes after every message and
-heartbeat, so each one decodes as it arrives and a snapshot that differs
-little from the one before costs a few hundred bytes instead of the whole
-snapshot.
+To a client that accepts gzip the state stream and the state reply are sent
+compressed too; others get them as plain text. The state stream keeps one
+fast (`level: 1`) deflate context for the whole connection and flushes after
+every message and heartbeat, so each one decodes as it arrives and a snapshot
+that differs little from the one before costs a few hundred bytes instead of
+the whole snapshot.
 
 The display rejects older state/delivery revisions within a server instance.
 An instance ID allows recovery after runtime restart while delayed reads from
@@ -76,14 +76,19 @@ used. Shorter interruptions keep the last picture. Once the stream is back the
 Hub reports the interruption (cause, length, whether the notice showed) as a
 `link` report, which Lugn writes to its log.
 
-The stream also carries `dial` events: what the bar's wireless dial does,
-written to every open stream as a named SSE event (`event: dial`) the moment
-the dial service decides it, ahead of and apart from the coalesced snapshots,
-so the Hub answers the knob without waiting for the lights (the dial's light
-change waits until the view is on its way). It is compressed and flushed like
-every message, and the stream's socket sends small writes at once (no Nagle
-delay). A blocked stream keeps only the newest one and sends it before the
-held snapshot once drained. Hubs that poll do not get them. See
+Wireless dial events (`event: dial`) are carried on a dedicated, uncompressed
+SSE stream (`/k/<token>/display-api/dial-events`, same auth, Host/Origin checks
+and two-per-Hub limit, with `TCP_NODELAY` and a 25 s keepalive comment) so each
+small view writes straight to the socket without waiting on zlib, the libuv
+threadpool or compressed snapshots. While the dial is turning, the main state
+stream coalesces intermediate lamp-feedback snapshots until the knob has been
+still for 250 ms (or at most 500 ms during a continuous spin), leaving the Hub's
+CPU free to paint the overlay. A Hub that only holds `/display-api/events` open
+(before reload or while `/dial-events` reconnects) still receives `event: dial`
+on the main stream as a fallback; each view carries a server instance tag (`sid`)
+and monotonic sequence (`seq`) so the overlay drops duplicates and out-of-order
+views without blocking after a restart. A blocked stream keeps only the newest
+view and sends it once drained. Hubs that poll do not get them. See
 [The dial on the Hub](#the-dial-on-the-hub).
 
 Selected scenes show sending, waiting for lamps, and confirmed states separately.
@@ -623,11 +628,12 @@ It is made to be read across the room: large type on solid surfaces.
 
 It lies above the pages and under the night dimming, in the band between the
 navbar's top row and its scene dock that [Hub rules](HUB-RULES.md) keep for
-the page, takes no taps and changes only opacity and transform. Each view is
-drawn in the next animation frame (only the newest when several arrive within
-one frame), and no motion takes longer than 120 ms, so the number never trails
-the knob. A view that reaches the Hub more than 2.5 s late (by the server's
-clock) is not drawn.
+the page, takes no taps, isolates layout/paint (`contain: layout style paint`),
+promotes its animated layers (`will-change`), skips unchanged attribute writes
+and changes only opacity and transform. Each view is drawn in the next animation
+frame (only the newest when several arrive within one frame), and no motion
+takes longer than 120 ms, so the number never trails the knob. A view that
+reaches the Hub more than 2.5 s late (by the server's clock) is not drawn.
 
 The Hub times each view from the stream message's arrival to the task after
 its frame (about when it is painted) and reports it at most once a minute as
