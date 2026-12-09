@@ -32,6 +32,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          # 24.22 and older never settle a recursive mkdir under /proc, which
+          # the photo frame's unusable-cache test relies on.
+          check-latest: true
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run check
@@ -44,6 +47,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          # 24.22 and older never settle a recursive mkdir under /proc, which
+          # the photo frame's unusable-cache test relies on.
+          check-latest: true
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run test:coverage
