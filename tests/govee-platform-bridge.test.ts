@@ -69,6 +69,12 @@ const toggle = (instance: string) => ({
     ],
   },
 });
+/** The control the bridge sends for one zone toggle. */
+const toggleControl = (instance: string, value: 0 | 1) => ({
+  type: toggle(instance).type,
+  instance,
+  value,
+});
 const segment = (instance: string, field: string, max: number) => ({
   type: 'devices.capabilities.segment_color_setting',
   instance,
@@ -91,6 +97,11 @@ const segment = (instance: string, field: string, max: number) => ({
       },
     ],
   },
+});
+const colorSetting = (instance: string, min: number, max: number) => ({
+  type: 'devices.capabilities.color_setting',
+  instance,
+  parameters: { dataType: 'INTEGER', range: { min, max, precision: 1 } },
 });
 const scene = {
   type: 'devices.capabilities.dynamic_scene',
@@ -116,8 +127,8 @@ const metadata: PlatformDevice = {
   ],
 };
 const catalogs = platformScenes([scene]);
-const state = (): PlatformState => ({
-  sku: fixture.sku,
+const state = (sku = fixture.sku): PlatformState => ({
+  sku,
   device: fixture.device,
   capabilities: [
     {
@@ -183,24 +194,33 @@ class FakeClient extends EventEmitter {
     return this.published.filter((item) => item.topic === topic).at(-1)?.value;
   }
 }
-async function running(
-  options: {
-    startupFails?: boolean;
-    orphan?: boolean;
-    supersede?: boolean;
-    pollIntervalMs?: number;
-    exposeEffects?: boolean;
-    unknownZoneState?: boolean;
-  } = {},
-) {
+interface BridgeOptions {
+  startupFails?: boolean;
+  orphan?: boolean;
+  supersede?: boolean;
+  pollIntervalMs?: number;
+  exposeEffects?: boolean;
+  unknownZoneState?: boolean;
+  /** Replaces fields of the configured fixture (its SKU also reaches the API). */
+  device?: Partial<typeof fixture>;
+  /** Capabilities the API advertises in addition to `metadata`'s. */
+  capabilities?: PlatformDevice['capabilities'];
+}
+async function running(options: BridgeOptions = {}) {
   const client = new FakeClient();
   let owner = options.orphan ? 'orphan' : undefined;
   const localCalls: Array<{ path: string; input: unknown }> = [];
+  const sku = options.device?.sku ?? fixture.sku;
+  const info: PlatformDevice = {
+    ...metadata,
+    sku,
+    capabilities: [...metadata.capabilities, ...(options.capabilities ?? [])],
+  };
   const platform = {
-    devices: vi.fn(async () => [metadata]),
+    devices: vi.fn(async () => [info]),
     scenes: vi.fn(async () => [scene]),
     state: vi.fn(async () => {
-      const feedback = state();
+      const feedback = state(sku);
       if (options.unknownZoneState) {
         for (const capability of feedback.capabilities) {
           if (capability.type === 'devices.capabilities.toggle')
@@ -250,6 +270,7 @@ async function running(
       devices: config.devices.map((device) => ({
         ...device,
         exposeEffects: options.exposeEffects ?? true,
+        ...options.device,
       })),
     }),
     {
@@ -272,298 +293,190 @@ async function running(
   );
   return { client, localCalls, platform, stop, mqttConnect, preset };
 }
+type Bridge = Awaited<ReturnType<typeof running>>;
+/** Runs `body` against a started bridge and always stops it. */
+async function withBridge(
+  options: BridgeOptions & { quietErrors?: boolean },
+  body: (f: Bridge) => Promise<void>,
+) {
+  const f = await running(options);
+  const log = options.quietErrors
+    ? vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    : undefined;
+  try {
+    await body(f);
+  } finally {
+    await f.stop();
+    log?.mockRestore();
+  }
+}
+const base = { requestId: 'r', target: fixture.target, controlId: 'g' };
+const allowed = async () => undefined;
 
 describe('cloud zone controls and discovery', () => {
   it('resets H600D using validated CCT/RGB only, without a scene or power write', async () => {
-    const client = new FakeClient();
-    let preset!: GoveePresetControls;
-    const device = { ...fixture, sku: 'H600D', zones: undefined };
-    const info = {
-      ...metadata,
-      sku: 'H600D',
-      capabilities: [
-        ...metadata.capabilities,
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorTemperatureK',
-          parameters: {
-            dataType: 'INTEGER',
-            range: { min: 2700, max: 6500, precision: 1 },
-          },
-        },
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorRgb',
-          parameters: {
-            dataType: 'INTEGER',
-            range: { min: 0, max: 16777215, precision: 1 },
-          },
-        },
-      ],
-    };
-    const platform = {
-      devices: vi.fn(async () => [info]),
-      scenes: vi.fn(async () => [scene]),
-      state: vi.fn(async () => ({ ...state(), sku: 'H600D' })),
-      control: vi.fn(
-        async (_identity: unknown, _command: unknown, guard: () => void) => {
-          guard();
-        },
-      ),
-    };
-    const stop = await startGoveePlatformBridge(
-      runtime,
-      { ...config, devices: [device] },
+    await withBridge(
       {
-        connect: (() => client) as unknown as typeof connect,
-        platform,
-        environment: {
-          GOVEE_KEY_B64: Buffer.from('test-secret').toString('base64url'),
-        },
-        fetch: async () =>
-          new Response(
-            JSON.stringify({ lighting: { devices: { [fixture.target]: {} } } }),
+        device: { sku: 'H600D', zones: undefined },
+        capabilities: [
+          colorSetting('colorTemperatureK', 2700, 6500),
+          colorSetting('colorRgb', 0, 16777215),
+        ],
+      },
+      async ({ preset, platform }) => {
+        await vi.waitFor(() =>
+          expect(preset.capabilities()[fixture.target]?.staticColor).toBe(true),
+        );
+        await preset.apply(
+          { ...base, staticColor: { colorTemperature: 4000 } },
+          allowed,
+        );
+        await preset.apply(
+          { ...base, staticColor: { rgb: [1, 2, 3] } },
+          allowed,
+        );
+        expect(platform.control.mock.calls.map((c) => c[1])).toEqual([
+          {
+            type: 'devices.capabilities.color_setting',
+            instance: 'colorTemperatureK',
+            value: 4000,
+          },
+          {
+            type: 'devices.capabilities.color_setting',
+            instance: 'colorRgb',
+            value: 66051,
+          },
+        ]);
+        await expect(
+          preset.apply(
+            { ...base, staticColor: { colorTemperature: 1000 } },
+            allowed,
           ),
-        ready: (c) => {
-          preset = c;
-        },
-        pollIntervalMs: 60000,
-        followupDelayMs: 60000,
+        ).rejects.toThrow();
+        await expect(
+          preset.apply(
+            { ...base, staticColor: { colorTemperature: 4000 } },
+            async () => {
+              throw new Error('revoked');
+            },
+          ),
+        ).rejects.toThrow('revoked');
+        expect(platform.control).toHaveBeenCalledTimes(2);
       },
     );
-    client.emit('connect');
-    try {
-      await vi.waitFor(() =>
-        expect(preset.capabilities()[fixture.target]?.staticColor).toBe(true),
-      );
-      const base = { requestId: 'r', target: fixture.target, controlId: 'g' };
-      await preset.apply(
-        { ...base, staticColor: { colorTemperature: 4000 } },
-        async () => undefined,
-      );
-      await preset.apply(
-        { ...base, staticColor: { rgb: [1, 2, 3] } },
-        async () => undefined,
-      );
-      expect(platform.control.mock.calls.map((c) => c[1])).toEqual([
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorTemperatureK',
-          value: 4000,
-        },
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorRgb',
-          value: 66051,
-        },
-      ]);
-      await expect(
-        preset.apply(
-          { ...base, staticColor: { colorTemperature: 1000 } },
-          async () => undefined,
-        ),
-      ).rejects.toThrow();
-      await expect(
-        preset.apply(
-          { ...base, staticColor: { colorTemperature: 4000 } },
-          async () => {
-            throw new Error('revoked');
-          },
-        ),
-      ).rejects.toThrow('revoked');
-      expect(platform.control).toHaveBeenCalledTimes(2);
-    } finally {
-      await stop();
-    }
   });
   it('sends opted-in ceiling white after its mask toggles, and never with an effect', async () => {
-    const client = new FakeClient();
-    let preset!: GoveePresetControls;
-    const info = {
-      ...metadata,
-      capabilities: [
-        ...metadata.capabilities,
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorTemperatureK',
-          parameters: {
-            dataType: 'INTEGER',
-            range: { min: 2700, max: 6500, precision: 1 },
-          },
-        },
-      ],
-    };
-    const platform = {
-      devices: vi.fn(async () => [info]),
-      scenes: vi.fn(async () => [scene]),
-      state: vi.fn(async () => state()),
-      control: vi.fn(
-        async (_identity: unknown, _command: unknown, guard: () => void) => {
-          guard();
-        },
-      ),
-    };
-    const stop = await startGoveePlatformBridge(
-      runtime,
-      GoveePlatformConfigSchema.parse({
-        ...config,
-        devices: [{ ...fixture, staticColor: true }],
-      }),
+    await withBridge(
       {
-        connect: (() => client) as unknown as typeof connect,
-        platform,
-        environment: {
-          GOVEE_KEY_B64: Buffer.from('test-secret').toString('base64url'),
-        },
-        fetch: async () =>
-          new Response(
-            JSON.stringify({ lighting: { devices: { [fixture.target]: {} } } }),
-          ),
-        ready: (c) => {
-          preset = c;
-        },
-        pollIntervalMs: 60000,
-        followupDelayMs: 60000,
+        device: { staticColor: true },
+        capabilities: [colorSetting('colorTemperatureK', 2700, 6500)],
       },
-    );
-    client.emit('connect');
-    try {
-      await vi.waitFor(() =>
-        expect(preset.capabilities()[fixture.target]).toMatchObject({
-          zones: true,
-          staticColor: true,
-        }),
-      );
-      const base = { requestId: 'r', target: fixture.target, controlId: 'g' };
-      await preset.apply(
-        {
-          ...base,
-          staticColor: { colorTemperature: 3000 },
-          zones: { main: false, ring: true },
-          zoneOrder: 'disable-first',
-        },
-        async () => undefined,
-      );
-      expect(platform.control.mock.calls.map((c) => c[1])).toEqual([
-        {
-          type: toggle('mainLightToggle').type,
-          instance: 'mainLightToggle',
-          value: 0,
-        },
-        {
-          type: toggle('backgroundLightToggle').type,
-          instance: 'backgroundLightToggle',
-          value: 1,
-        },
-        {
-          type: 'devices.capabilities.color_setting',
-          instance: 'colorTemperatureK',
-          value: 3000,
-        },
-      ]);
-      await expect(
-        preset.apply(
+      async ({ preset, platform }) => {
+        await vi.waitFor(() =>
+          expect(preset.capabilities()[fixture.target]).toMatchObject({
+            zones: true,
+            staticColor: true,
+          }),
+        );
+        await preset.apply(
           {
             ...base,
-            effect: 'Forest',
             staticColor: { colorTemperature: 3000 },
+            zones: { main: false, ring: true },
+            zoneOrder: 'disable-first',
           },
-          async () => undefined,
-        ),
-      ).rejects.toThrow('static color');
-      expect(platform.control).toHaveBeenCalledTimes(3);
-    } finally {
-      await stop();
-    }
+          allowed,
+        );
+        expect(platform.control.mock.calls.map((c) => c[1])).toEqual([
+          toggleControl('mainLightToggle', 0),
+          toggleControl('backgroundLightToggle', 1),
+          {
+            type: 'devices.capabilities.color_setting',
+            instance: 'colorTemperatureK',
+            value: 3000,
+          },
+        ]);
+        await expect(
+          preset.apply(
+            {
+              ...base,
+              effect: 'Forest',
+              staticColor: { colorTemperature: 3000 },
+            },
+            allowed,
+          ),
+        ).rejects.toThrow('static color');
+        expect(platform.control).toHaveBeenCalledTimes(3);
+      },
+    );
+  });
+  it('offers no capabilities until the cloud metadata has loaded', async () => {
+    await withBridge({ startupFails: true }, async ({ preset }) => {
+      expect(preset.capabilities()).toEqual({});
+    });
   });
   it('omits static white for a zoned fixture that did not opt in', async () => {
-    const f = await running();
-    try {
+    await withBridge({}, async ({ preset }) => {
       expect(
-        f.preset.capabilities()[fixture.target]?.staticColor,
+        preset.capabilities()[fixture.target]?.staticColor,
       ).toBeUndefined();
-    } finally {
-      await f.stop();
-    }
+    });
   });
   it('sends only the scene for a mode-only step after fresh confirmed ON', async () => {
-    const f = await running();
-    try {
-      await f.preset.apply(
-        {
-          requestId: 'r',
-          target: fixture.target,
-          controlId: 'g',
-          effect: 'Forest',
-          modeOnly: true,
-        },
-        async () => undefined,
+    await withBridge({}, async ({ preset, platform, localCalls }) => {
+      await preset.apply(
+        { ...base, effect: 'Forest', modeOnly: true },
+        allowed,
       );
-      expect(f.platform.control.mock.calls.map((call) => call[1])).toEqual([
+      expect(platform.control.mock.calls.map((call) => call[1])).toEqual([
         catalogs.get('Forest')!.control,
       ]);
       expect(
-        f.localCalls.some((call) => call.path.endsWith('beginExternalControl')),
+        localCalls.some((call) => call.path.endsWith('beginExternalControl')),
       ).toBe(false);
-    } finally {
-      await f.stop();
-    }
+    });
   });
   it.each([0, '', undefined])(
     'never activates a cloud rotation when fresh power is %s',
     async (value) => {
-      const f = await running();
-      try {
+      await withBridge({}, async ({ preset, platform }) => {
         const fresh = state();
         fresh.capabilities.find(
           (c) => c.instance === 'powerSwitch',
         )!.state.value = value;
-        f.platform.state.mockResolvedValueOnce(fresh);
+        platform.state.mockResolvedValueOnce(fresh);
         await expect(
-          f.preset.apply(
+          preset.apply(
             {
-              requestId: 'r',
-              target: fixture.target,
-              controlId: 'g',
+              ...base,
               effect: 'Forest',
               modeOnly: true,
               zones: { main: false, ring: true },
             },
-            async () => undefined,
+            allowed,
           ),
         ).rejects.toThrow('confirmed power ON');
-        expect(f.platform.control).not.toHaveBeenCalled();
-      } finally {
-        await f.stop();
-      }
+        expect(platform.control).not.toHaveBeenCalled();
+      });
     },
   );
   it('rechecks ownership after the asynchronous fresh cloud power query', async () => {
-    const f = await running();
-    let current = true;
-    try {
-      f.platform.state.mockImplementationOnce(async () => {
+    await withBridge({}, async ({ preset, platform }) => {
+      let current = true;
+      platform.state.mockImplementationOnce(async () => {
         current = false;
         return state();
       });
       await expect(
-        f.preset.apply(
-          {
-            requestId: 'r',
-            target: fixture.target,
-            controlId: 'g',
-            effect: 'Forest',
-            modeOnly: true,
-          },
+        preset.apply(
+          { ...base, effect: 'Forest', modeOnly: true },
           async () => {
             if (!current) throw new Error('revoked');
           },
         ),
       ).rejects.toThrow('revoked');
-      expect(f.platform.control).not.toHaveBeenCalled();
-    } finally {
-      await f.stop();
-    }
+      expect(platform.control).not.toHaveBeenCalled();
+    });
   });
   it('keeps whole power ON at every step between nonempty zone masks', () => {
     const masks = [
@@ -623,61 +536,52 @@ describe('cloud zone controls and discovery', () => {
       ).toEqual(after);
     }
   });
-  it('sends only OFF toggles in disable-only order', () => {
-    expect(
-      platformZoneMaskControls(
-        metadata,
-        [main, ring],
-        { main: false, ring: true },
-        'disable-only',
-      ),
-    ).toEqual([
-      {
-        type: toggle('mainLightToggle').type,
-        instance: 'mainLightToggle',
-        value: 0,
-      },
-    ]);
-    expect(
-      platformZoneMaskControls(
-        metadata,
-        [main, ring],
-        { main: true, ring: true },
-        'disable-only',
-      ),
-    ).toEqual([]);
-  });
-  it('sends only ON toggles in enable-only order', () => {
-    expect(
-      platformZoneMaskControls(
-        metadata,
-        [main, ring],
-        { main: false, ring: true },
-        'enable-only',
-      ),
-    ).toEqual([
-      {
-        type: toggle('backgroundLightToggle').type,
-        instance: 'backgroundLightToggle',
-        value: 1,
-      },
-    ]);
-  });
-  it('sends only the configured toggle for zone ON/OFF', () => {
-    expect(platformZoneControls(metadata, main, { state: 'ON' })).toEqual([
-      {
-        type: toggle('mainLightToggle').type,
-        instance: 'mainLightToggle',
-        value: 1,
-      },
-    ]);
-    expect(platformZoneControls(metadata, ring, { state: 'OFF' })).toEqual([
-      {
-        type: toggle('backgroundLightToggle').type,
-        instance: 'backgroundLightToggle',
-        value: 0,
-      },
-    ]);
+  it.each([
+    {
+      name: 'disable-only sends only OFF toggles',
+      controls: () =>
+        platformZoneMaskControls(
+          metadata,
+          [main, ring],
+          { main: false, ring: true },
+          'disable-only',
+        ),
+      expected: [toggleControl('mainLightToggle', 0)],
+    },
+    {
+      name: 'disable-only sends nothing when nothing is to switch off',
+      controls: () =>
+        platformZoneMaskControls(
+          metadata,
+          [main, ring],
+          { main: true, ring: true },
+          'disable-only',
+        ),
+      expected: [],
+    },
+    {
+      name: 'enable-only sends only ON toggles',
+      controls: () =>
+        platformZoneMaskControls(
+          metadata,
+          [main, ring],
+          { main: false, ring: true },
+          'enable-only',
+        ),
+      expected: [toggleControl('backgroundLightToggle', 1)],
+    },
+    {
+      name: 'zone ON sends only its configured toggle',
+      controls: () => platformZoneControls(metadata, main, { state: 'ON' }),
+      expected: [toggleControl('mainLightToggle', 1)],
+    },
+    {
+      name: 'zone OFF sends only its configured toggle',
+      controls: () => platformZoneControls(metadata, ring, { state: 'OFF' }),
+      expected: [toggleControl('backgroundLightToggle', 0)],
+    },
+  ])('$name', ({ controls, expected }) => {
+    expect(controls()).toEqual(expected);
   });
   it('uses exactly configured segment indices for RGB and brightness', () => {
     const controls = platformZoneControls(metadata, ring, {
@@ -745,26 +649,17 @@ describe('cloud zone controls and discovery', () => {
     expect(platformZoneState(metadata, ring, missing)).toBeUndefined();
   });
   it('distinguishes actual scene feedback, Lugn, orphan ownership and unknown feedback', () => {
-    expect(
-      platformEffectSelection(
-        metadata,
-        state(),
-        catalogs,
-        undefined,
-        undefined,
-      ),
-    ).toBe(PLATFORM_RESUME_LUGN);
-    expect(
-      platformEffectSelection(metadata, state(), catalogs, 'mine', 'mine'),
-    ).toBe('Forest');
-    expect(
-      platformEffectSelection(metadata, state(), catalogs, 'orphan', undefined),
-    ).toBe(PLATFORM_EXTERNAL_UNKNOWN);
+    const selection = (
+      feedback: PlatformState,
+      owner?: string,
+      mine?: string,
+    ) => platformEffectSelection(metadata, feedback, catalogs, owner, mine);
+    expect(selection(state())).toBe(PLATFORM_RESUME_LUGN);
+    expect(selection(state(), 'mine', 'mine')).toBe('Forest');
+    expect(selection(state(), 'orphan')).toBe(PLATFORM_EXTERNAL_UNKNOWN);
     const missing = state();
     missing.capabilities.pop();
-    expect(
-      platformEffectSelection(metadata, missing, catalogs, 'mine', 'mine'),
-    ).toBe(PLATFORM_EXTERNAL_UNKNOWN);
+    expect(selection(missing, 'mine', 'mine')).toBe(PLATFORM_EXTERNAL_UNKNOWN);
     expect(platformSelectDiscovery(fixture, catalogs).device.name).toBe(
       'Taklampa',
     );
@@ -830,118 +725,100 @@ describe('cloud ownership and MQTT session guards', () => {
     expect(control.end).not.toHaveBeenCalled();
   });
   it('routes zone ON without global power and acquires a non-activating lease', async () => {
-    const f = await running();
-    try {
-      f.client.command(
-        'lugn/govee/platform/ceiling/main/set',
-        '{"state":"ON"}',
+    await withBridge({}, async ({ client, platform, localCalls }) => {
+      client.command('lugn/govee/platform/ceiling/main/set', '{"state":"ON"}');
+      await vi.waitFor(() => expect(platform.control).toHaveBeenCalledOnce());
+      expect(platform.control.mock.calls[0]?.[1]).toEqual(
+        toggleControl('mainLightToggle', 1),
       );
-      await vi.waitFor(() => expect(f.platform.control).toHaveBeenCalledOnce());
-      expect(f.platform.control.mock.calls[0]?.[1]).toEqual({
-        type: toggle('mainLightToggle').type,
-        instance: 'mainLightToggle',
-        value: 1,
-      });
       expect(
-        f.localCalls.find((call) => call.path.endsWith('beginExternalControl'))
+        localCalls.find((call) => call.path.endsWith('beginExternalControl'))
           ?.input,
       ).toEqual({ target: fixture.target, activate: false });
-      expect(f.localCalls.at(-1)?.path).toContain('/state');
-    } finally {
-      await f.stop();
-    }
+      expect(localCalls.at(-1)?.path).toContain('/state');
+    });
   });
   it('never publishes the requested scene as confirmed feedback', async () => {
-    const f = await running();
-    try {
-      f.client.command('lugn/govee/platform/ceiling/set', 'Ocean');
-      await vi.waitFor(() =>
-        expect(f.platform.control).toHaveBeenCalledTimes(2),
-      );
+    await withBridge({}, async ({ client, platform }) => {
+      client.command('lugn/govee/platform/ceiling/set', 'Ocean');
+      await vi.waitFor(() => expect(platform.control).toHaveBeenCalledTimes(2));
       expect(
-        f.platform.control.mock.calls.map((call) => call[1].instance),
+        platform.control.mock.calls.map((call) => call[1].instance),
       ).toEqual(['powerSwitch', 'lightScene']);
       await vi.waitFor(() =>
-        expect(f.client.last('lugn/govee/platform/ceiling/state')).toBe(
-          'Forest',
-        ),
+        expect(client.last('lugn/govee/platform/ceiling/state')).toBe('Forest'),
       );
       expect(
-        f.client.published.some(
+        client.published.some(
           (item) =>
             item.topic.endsWith('/ceiling/state') && item.value === 'Ocean',
         ),
       ).toBe(false);
       expect(
-        JSON.parse(f.client.last('lugn/govee/platform/ceiling/result')!),
+        JSON.parse(client.last('lugn/govee/platform/ceiling/result')!),
       ).toHaveProperty('last_result', 'cloud_accepted');
-    } finally {
-      await f.stop();
-    }
+    });
   });
   it('ignores retained/invalid commands and stops superseded leases before cloud writes', async () => {
-    const f = await running({ supersede: true });
-    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      f.client.command('lugn/govee/platform/ceiling/set', 'Ocean', true);
-      f.client.command(
-        'lugn/govee/platform/ceiling/main/set',
-        '{"color_temp":3000}',
-      );
-      expect(f.platform.control).not.toHaveBeenCalled();
-      f.client.command('lugn/govee/platform/ceiling/set', 'Forest');
-      await vi.waitFor(() =>
+    await withBridge(
+      { supersede: true, quietErrors: true },
+      async ({ client, platform, localCalls }) => {
+        client.command('lugn/govee/platform/ceiling/set', 'Ocean', true);
+        client.command(
+          'lugn/govee/platform/ceiling/main/set',
+          '{"color_temp":3000}',
+        );
+        expect(platform.control).not.toHaveBeenCalled();
+        client.command('lugn/govee/platform/ceiling/set', 'Forest');
+        await vi.waitFor(() =>
+          expect(
+            localCalls.some((call) => call.path.endsWith('endExternalControl')),
+          ).toBe(true),
+        );
+        expect(platform.control).not.toHaveBeenCalled();
         expect(
-          f.localCalls.some((call) => call.path.endsWith('endExternalControl')),
-        ).toBe(true),
-      );
-      expect(f.platform.control).not.toHaveBeenCalled();
-      expect(
-        f.localCalls.find((call) => call.path.endsWith('endExternalControl'))
-          ?.input,
-      ).toEqual({ target: fixture.target, expectedControlId: 'mine' });
-    } finally {
-      await f.stop();
-      log.mockRestore();
-    }
+          localCalls.find((call) => call.path.endsWith('endExternalControl'))
+            ?.input,
+        ).toEqual({ target: fixture.target, expectedControlId: 'mine' });
+      },
+    );
   });
   it('starts through a transient cloud outage and retries without restarting local controls', async () => {
-    const f = await running({ startupFails: true, pollIntervalMs: 30 });
-    try {
-      expect(
-        f.client.published.some(
-          (item) =>
-            item.topic === 'lugn/govee/platform/ceiling/availability' &&
-            item.value === 'offline',
-        ),
-      ).toBe(true);
-      await vi.waitFor(() =>
-        expect(f.client.last('lugn/govee/platform/ceiling/availability')).toBe(
-          'online',
-        ),
-      );
-      expect(f.platform.devices).toHaveBeenCalledTimes(2);
-      expect(f.mqttConnect).toHaveBeenCalledWith(
-        runtime.mqtt!.url,
-        expect.objectContaining({
-          clientId: 'lugn-govee-platform',
-          clean: true,
-          queueQoSZero: false,
-          resubscribe: false,
-        }),
-      );
-    } finally {
-      await f.stop();
-    }
+    await withBridge(
+      { startupFails: true, pollIntervalMs: 30 },
+      async ({ client, platform, mqttConnect }) => {
+        expect(
+          client.published.some(
+            (item) =>
+              item.topic === 'lugn/govee/platform/ceiling/availability' &&
+              item.value === 'offline',
+          ),
+        ).toBe(true);
+        await vi.waitFor(() =>
+          expect(client.last('lugn/govee/platform/ceiling/availability')).toBe(
+            'online',
+          ),
+        );
+        expect(platform.devices).toHaveBeenCalledTimes(2);
+        expect(mqttConnect).toHaveBeenCalledWith(
+          runtime.mqtt!.url,
+          expect.objectContaining({
+            clientId: 'lugn-govee-platform',
+            clean: true,
+            queueQoSZero: false,
+            resubscribe: false,
+          }),
+        );
+      },
+    );
   });
   it('can complement LAN effects with zones only and group by physical device identity', async () => {
-    const f = await running({ exposeEffects: false });
-    try {
-      expect(f.platform.scenes).not.toHaveBeenCalled();
+    await withBridge({ exposeEffects: false }, async ({ client, platform }) => {
+      expect(platform.scenes).not.toHaveBeenCalled();
       expect(
-        f.client.published.some((item) => item.topic.includes('/select/')),
+        client.published.some((item) => item.topic.includes('/select/')),
       ).toBe(false);
-      expect(f.client.subscribeAsync).toHaveBeenCalledWith(
+      expect(client.subscribeAsync).toHaveBeenCalledWith(
         [
           'lugn/govee/platform/ceiling/main/set',
           'lugn/govee/platform/ceiling/main/power/set',
@@ -950,116 +827,95 @@ describe('cloud ownership and MQTT session guards', () => {
         ],
         expect.anything(),
       );
-      f.client.command('lugn/govee/platform/ceiling/set', 'Ocean');
-      expect(f.platform.control).not.toHaveBeenCalled();
-      f.client.command(
-        'lugn/govee/platform/ceiling/ring/set',
-        '{"state":"OFF"}',
-      );
-      await vi.waitFor(() => expect(f.platform.control).toHaveBeenCalledOnce());
+      client.command('lugn/govee/platform/ceiling/set', 'Ocean');
+      expect(platform.control).not.toHaveBeenCalled();
+      client.command('lugn/govee/platform/ceiling/ring/set', '{"state":"OFF"}');
+      await vi.waitFor(() => expect(platform.control).toHaveBeenCalledOnce());
       const discovery = JSON.parse(
-        f.client.last(
+        client.last(
           'homeassistant/light/lugn_govee_platform_ceiling_ring/config',
         )!,
       );
       expect(discovery.device.identifiers).toEqual([
         'lugn_govee_aabbccddeeff0011',
       ]);
-    } finally {
-      await f.stop();
-    }
+    });
   });
   it('drops queued commands across disconnect/reconnect without replay', async () => {
-    const f = await running();
-    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      f.client.command(
-        'lugn/govee/platform/ceiling/main/set',
-        '{"state":"ON"}',
-      );
-      f.client.command('lugn/govee/platform/ceiling/set', 'Ocean');
-      f.client.connected = false;
-      f.client.emit('close');
-      f.client.connected = true;
-      f.client.emit('connect');
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(f.platform.control).not.toHaveBeenCalled();
-      expect(
-        f.localCalls.some((call) => call.path.endsWith('beginExternalControl')),
-      ).toBe(false);
-    } finally {
-      await f.stop();
-      log.mockRestore();
-    }
+    await withBridge(
+      { quietErrors: true },
+      async ({ client, platform, localCalls }) => {
+        client.command(
+          'lugn/govee/platform/ceiling/main/set',
+          '{"state":"ON"}',
+        );
+        client.command('lugn/govee/platform/ceiling/set', 'Ocean');
+        client.connected = false;
+        client.emit('close');
+        client.connected = true;
+        client.emit('connect');
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(platform.control).not.toHaveBeenCalled();
+        expect(
+          localCalls.some((call) => call.path.endsWith('beginExternalControl')),
+        ).toBe(false);
+      },
+    );
   });
   it('keeps zone buttons usable when the official API returns empty zone power values', async () => {
-    const f = await running({ exposeEffects: false, unknownZoneState: true });
-    try {
-      expect(
-        f.client.last('lugn/govee/platform/ceiling/main/availability'),
-      ).toBe('offline');
-      expect(
-        f.client.last('lugn/govee/platform/ceiling/main/command_availability'),
-      ).toBe('online');
-      const button = JSON.parse(
-        f.client.last(
-          'homeassistant/button/lugn_govee_platform_ceiling_main_on/config',
-        )!,
-      );
-      expect(button.default_entity_id).toBe(
-        'button.lugn_govee_ceiling_main_on',
-      );
-      expect(button.name).toBe('Huvudljus · Slå på');
-      expect(button.payload_press).toBe('ON');
-      f.client.command(button.command_topic, button.payload_press);
-      await vi.waitFor(() => expect(f.platform.control).toHaveBeenCalledOnce());
-      f.client.command('lugn/govee/platform/ceiling/ring/power/set', 'OFF');
-      await vi.waitFor(() =>
-        expect(f.platform.control).toHaveBeenCalledTimes(2),
-      );
-      expect(f.platform.control.mock.calls.map((call) => call[1])).toEqual([
-        {
-          type: 'devices.capabilities.toggle',
-          instance: 'mainLightToggle',
-          value: 1,
-        },
-        {
-          type: 'devices.capabilities.toggle',
-          instance: 'backgroundLightToggle',
-          value: 0,
-        },
-      ]);
-      expect(
-        f.client.published.some(
-          (item) =>
-            item.topic === 'lugn/govee/platform/ceiling/main/state' &&
-            item.value.includes('ON'),
-        ),
-      ).toBe(false);
-    } finally {
-      await f.stop();
-    }
+    await withBridge(
+      { exposeEffects: false, unknownZoneState: true },
+      async ({ client, platform }) => {
+        expect(
+          client.last('lugn/govee/platform/ceiling/main/availability'),
+        ).toBe('offline');
+        expect(
+          client.last('lugn/govee/platform/ceiling/main/command_availability'),
+        ).toBe('online');
+        const button = JSON.parse(
+          client.last(
+            'homeassistant/button/lugn_govee_platform_ceiling_main_on/config',
+          )!,
+        );
+        expect(button.default_entity_id).toBe(
+          'button.lugn_govee_ceiling_main_on',
+        );
+        expect(button.name).toBe('Huvudljus · Slå på');
+        expect(button.payload_press).toBe('ON');
+        client.command(button.command_topic, button.payload_press);
+        await vi.waitFor(() => expect(platform.control).toHaveBeenCalledOnce());
+        client.command('lugn/govee/platform/ceiling/ring/power/set', 'OFF');
+        await vi.waitFor(() =>
+          expect(platform.control).toHaveBeenCalledTimes(2),
+        );
+        expect(platform.control.mock.calls.map((call) => call[1])).toEqual([
+          toggleControl('mainLightToggle', 1),
+          toggleControl('backgroundLightToggle', 0),
+        ]);
+        expect(
+          client.published.some(
+            (item) =>
+              item.topic === 'lugn/govee/platform/ceiling/main/state' &&
+              item.value.includes('ON'),
+          ),
+        ).toBe(false);
+      },
+    );
   });
   it('ignores invalid or retained button payloads without acquiring a lease', async () => {
-    const f = await running({ exposeEffects: false, unknownZoneState: true });
-    try {
-      f.client.command(
-        'lugn/govee/platform/ceiling/main/power/set',
-        'ON',
-        true,
-      );
-      f.client.command(
-        'lugn/govee/platform/ceiling/main/power/set',
-        '{"state":"ON"}',
-      );
-      f.client.command('lugn/govee/platform/ceiling/main/power/set', 'toggle');
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(f.platform.control).not.toHaveBeenCalled();
-      expect(
-        f.localCalls.some((call) => call.path.endsWith('beginExternalControl')),
-      ).toBe(false);
-    } finally {
-      await f.stop();
-    }
+    await withBridge(
+      { exposeEffects: false, unknownZoneState: true },
+      async ({ client, platform, localCalls }) => {
+        const topic = 'lugn/govee/platform/ceiling/main/power/set';
+        client.command(topic, 'ON', true);
+        client.command(topic, '{"state":"ON"}');
+        client.command(topic, 'toggle');
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(platform.control).not.toHaveBeenCalled();
+        expect(
+          localCalls.some((call) => call.path.endsWith('beginExternalControl')),
+        ).toBe(false);
+      },
+    );
   });
 });

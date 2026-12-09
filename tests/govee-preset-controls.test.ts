@@ -5,6 +5,8 @@ import {
 } from '../src/runtime/govee-preset-controls.js';
 describe('complementary Govee scene transports', () => {
   const target = 'lighting.ceiling';
+  const base = { target, requestId: 'r', controlId: 'g' };
+  const allowed = async () => undefined;
   function fixture() {
     const local: GoveePresetControls = {
       capabilities: () => ({ [target]: { effects: ['Forest'], zones: false } }),
@@ -47,12 +49,10 @@ describe('complementary Govee scene transports', () => {
     });
     expect(f.controls.capabilities()[target]?.staticColor).toBe(true);
     const command = {
-      target,
-      requestId: 'r',
-      controlId: 'g',
+      ...base,
       staticColor: { rgb: [1, 2, 3] as [number, number, number] },
     };
-    await f.controls.apply(command, async () => undefined);
+    await f.controls.apply(command, allowed);
     expect(f.platform.apply).toHaveBeenCalledWith(
       command,
       expect.any(Function),
@@ -75,13 +75,11 @@ describe('complementary Govee scene transports', () => {
     });
     const result = await f.controls.apply(
       {
-        target,
-        requestId: 'r',
-        controlId: 'g',
+        ...base,
         effect: 'Forest',
         zones: { main: false, ring: true },
       },
-      async () => undefined,
+      allowed,
     );
     expect(order).toEqual(['effect', 'zones']);
     expect(result).toEqual({
@@ -100,9 +98,7 @@ describe('complementary Govee scene transports', () => {
     await expect(
       f.controls.apply(
         {
-          target,
-          requestId: 'r',
-          controlId: 'g',
+          ...base,
           effect: 'Forest',
           zones: { main: false, ring: true },
         },
@@ -117,14 +113,12 @@ describe('complementary Govee scene transports', () => {
     const f = fixture();
     await f.controls.apply(
       {
-        target,
-        requestId: 'r',
-        controlId: 'g',
+        ...base,
         effect: 'Forest',
         zones: { main: false, ring: true },
         modeOnly: true,
       },
-      async () => undefined,
+      allowed,
     );
     expect(f.local.apply).toHaveBeenCalledWith(
       expect.objectContaining({ effect: 'Forest', modeOnly: true }),
