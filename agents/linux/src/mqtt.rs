@@ -221,7 +221,6 @@ async fn publish_display(
     sequence: &mut u64,
 ) -> Result<()> {
     let sequence = next_sequence(sequence, "display")?;
-    let current = status.borrow_and_update().clone();
     let state = display::State {
         schema_version: 1,
         device_id: context.device_id.clone(),
@@ -231,13 +230,7 @@ async fn publish_display(
         timestamp_ms: control::now_ms(),
         heartbeat_interval_ms: c.heartbeat_secs * 1000,
         backend,
-        power: current.power,
-        outputs: current.outputs,
-        power_changed_at_ms: current.power_changed_at_ms,
-        input_idle: current.input_idle,
-        input_idle_since_ms: current.input_idle_since_ms,
-        idle_blockers: current.idle_blockers,
-        last_command: current.last_command,
+        status: status.borrow_and_update().clone(),
     };
     b.publish(c.topic("display/state"), serde_json::to_vec(&state)?, true)
         .await
