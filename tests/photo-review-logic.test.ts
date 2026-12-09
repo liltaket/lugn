@@ -73,44 +73,49 @@ const world = (...list: Photo[]) => ({
   photos: new Map(list.map((p) => [p.id, p])),
   order: list.map((p) => p.id),
 });
+/** Where the review stands, by face id (`a.1` is the second face of `a`). */
+const at = (faceId: string): At => ({
+  photoId: faceId.split('.')[0]!,
+  faceId,
+});
 
 describe('the keys of the review', () => {
-  it('picks a person with the numbers and decides with letters', () => {
-    expect(logic.keyAction(key('1'))).toEqual({ type: 'person', index: 0 });
-    expect(logic.keyAction(key('9'))).toEqual({ type: 'person', index: 8 });
-    expect(logic.keyAction(key('0'))).toBeNull();
-    expect(logic.keyAction(key('n'))).toEqual({ type: 'new' });
-    expect(logic.keyAction(key('N', {}))).toEqual({ type: 'new' });
-    expect(logic.keyAction(key('x'))).toEqual({ type: 'ignore' });
-    expect(logic.keyAction(key('Delete'))).toEqual({ type: 'ignore' });
-    expect(logic.keyAction(key('a'))).toEqual({ type: 'ignorePhoto' });
-    expect(logic.keyAction(key('r'))).toEqual({ type: 'resetBox' });
+  const ctrl = { ctrlKey: true };
+  const meta = { metaKey: true };
+  it.each([
+    // A person with the numbers, decisions with letters.
+    ['1', {}, { type: 'person', index: 0 }],
+    ['9', {}, { type: 'person', index: 8 }],
+    ['0', {}, null],
+    ['n', {}, { type: 'new' }],
+    ['N', {}, { type: 'new' }],
+    ['x', {}, { type: 'ignore' }],
+    ['Delete', {}, { type: 'ignore' }],
+    ['a', {}, { type: 'ignorePhoto' }],
+    ['r', {}, { type: 'resetBox' }],
+    // Moving with space and the arrows, finding with / and taking back with z.
+    [' ', {}, { type: 'skip' }],
+    ['s', {}, { type: 'skip' }],
+    ['ArrowRight', {}, { type: 'next' }],
+    ['ArrowLeft', {}, { type: 'previous' }],
+    ['ArrowDown', {}, { type: 'nextPhoto' }],
+    ['ArrowUp', {}, { type: 'previousPhoto' }],
+    ['/', {}, { type: 'find' }],
+    ['Enter', {}, { type: 'find' }],
+    ['z', {}, { type: 'undo' }],
+    ['Backspace', {}, { type: 'undo' }],
+    ['z', ctrl, { type: 'undo' }],
+    ['z', meta, { type: 'undo' }],
+    // The browser keeps its own shortcuts.
+    ['r', ctrl, null],
+    ['a', meta, null],
+    ['ArrowLeft', { altKey: true }, null],
+    ['q', {}, null],
+  ] as const)('maps %j %j', (k, extra, action) => {
+    expect(logic.keyAction(key(k, extra))).toEqual(action);
   });
 
-  it('moves with space and the arrows, finds with / and takes back with z', () => {
-    expect(logic.keyAction(key(' '))).toEqual({ type: 'skip' });
-    expect(logic.keyAction(key('s'))).toEqual({ type: 'skip' });
-    expect(logic.keyAction(key('ArrowRight'))).toEqual({ type: 'next' });
-    expect(logic.keyAction(key('ArrowLeft'))).toEqual({ type: 'previous' });
-    expect(logic.keyAction(key('ArrowDown'))).toEqual({ type: 'nextPhoto' });
-    expect(logic.keyAction(key('ArrowUp'))).toEqual({ type: 'previousPhoto' });
-    expect(logic.keyAction(key('/'))).toEqual({ type: 'find' });
-    expect(logic.keyAction(key('Enter'))).toEqual({ type: 'find' });
-    expect(logic.keyAction(key('z'))).toEqual({ type: 'undo' });
-    expect(logic.keyAction(key('Backspace'))).toEqual({ type: 'undo' });
-    expect(logic.keyAction(key('z', { ctrlKey: true }))).toEqual({
-      type: 'undo',
-    });
-    expect(logic.keyAction(key('z', { metaKey: true }))).toEqual({
-      type: 'undo',
-    });
-  });
-
-  it('leaves the browser its own shortcuts and the finder its typing', () => {
-    expect(logic.keyAction(key('r', { ctrlKey: true }))).toBeNull();
-    expect(logic.keyAction(key('a', { metaKey: true }))).toBeNull();
-    expect(logic.keyAction(key('ArrowLeft', { altKey: true }))).toBeNull();
-    expect(logic.keyAction(key('q'))).toBeNull();
+  it('leaves the finder its typing', () => {
     expect(logic.keyAction(key('n'), { finderOpen: true })).toBeNull();
     expect(logic.keyAction(key('1'), { finderOpen: true })).toBeNull();
   });
@@ -173,70 +178,40 @@ describe('where the review goes next', () => {
     photo('b', 'person', 'ignored'),
     photo('c', 'open', 'person'),
   );
+  const next = (from: string, wrap?: boolean) =>
+    logic.nextOpen(photos, order, at(from), wrap ? { wrap } : undefined);
+  const face = (from: string, direction: 1 | -1) =>
+    logic.stepFace(photos, order, at(from), direction);
+  const picture = (from: string, direction: 1 | -1) =>
+    logic.stepPhoto(photos, order, at(from), direction);
 
   it('goes to the next face nobody has placed, across pictures', () => {
-    expect(
-      logic.nextOpen(photos, order, { photoId: 'a', faceId: 'a.1' }),
-    ).toEqual({ photoId: 'a', faceId: 'a.2' });
-    expect(
-      logic.nextOpen(photos, order, { photoId: 'a', faceId: 'a.2' }),
-    ).toEqual({ photoId: 'c', faceId: 'c.0' });
-    expect(
-      logic.nextOpen(photos, order, { photoId: 'c', faceId: 'c.0' }),
-    ).toBeNull();
+    expect(next('a.1')).toEqual(at('a.2'));
+    expect(next('a.2')).toEqual(at('c.0'));
+    expect(next('c.0')).toBeNull();
   });
 
   it('can come back round to what was skipped, but never to the face it stands on', () => {
-    expect(
-      logic.nextOpen(
-        photos,
-        order,
-        { photoId: 'c', faceId: 'c.0' },
-        { wrap: true },
-      ),
-    ).toEqual({ photoId: 'a', faceId: 'a.1' });
+    expect(next('c.0', true)).toEqual(at('a.1'));
     const alone = world(photo('a', 'open'));
     expect(
-      logic.nextOpen(
-        alone.photos,
-        alone.order,
-        { photoId: 'a', faceId: 'a.0' },
-        { wrap: true },
-      ),
+      logic.nextOpen(alone.photos, alone.order, at('a.0'), { wrap: true }),
     ).toBeNull();
   });
 
   it('steps a face at a time and crosses into the next picture at the edge', () => {
-    expect(
-      logic.stepFace(photos, order, { photoId: 'a', faceId: 'a.0' }, 1),
-    ).toEqual({ photoId: 'a', faceId: 'a.1' });
-    expect(
-      logic.stepFace(photos, order, { photoId: 'a', faceId: 'a.2' }, 1),
-    ).toEqual({ photoId: 'b', faceId: 'b.0' });
-    expect(
-      logic.stepFace(photos, order, { photoId: 'b', faceId: 'b.0' }, -1),
-    ).toEqual({ photoId: 'a', faceId: 'a.2' });
-    expect(
-      logic.stepFace(photos, order, { photoId: 'a', faceId: 'a.0' }, -1),
-    ).toBeNull();
-    expect(
-      logic.stepFace(photos, order, { photoId: 'c', faceId: 'c.1' }, 1),
-    ).toBeNull();
+    expect(face('a.0', 1)).toEqual(at('a.1'));
+    expect(face('a.2', 1)).toEqual(at('b.0'));
+    expect(face('b.0', -1)).toEqual(at('a.2'));
+    expect(face('a.0', -1)).toBeNull();
+    expect(face('c.1', 1)).toBeNull();
   });
 
   it('steps a picture at a time, onto the first face nobody has placed', () => {
-    expect(
-      logic.stepPhoto(photos, order, { photoId: 'a', faceId: 'a.2' }, 1),
-    ).toEqual({ photoId: 'b', faceId: 'b.0' });
-    expect(
-      logic.stepPhoto(photos, order, { photoId: 'b', faceId: 'b.0' }, 1),
-    ).toEqual({ photoId: 'c', faceId: 'c.0' });
-    expect(
-      logic.stepPhoto(photos, order, { photoId: 'c', faceId: 'c.0' }, -1),
-    ).toEqual({ photoId: 'b', faceId: 'b.0' });
-    expect(
-      logic.stepPhoto(photos, order, { photoId: 'c', faceId: 'c.0' }, 1),
-    ).toBeNull();
+    expect(picture('a.2', 1)).toEqual(at('b.0'));
+    expect(picture('b.0', 1)).toEqual(at('c.0'));
+    expect(picture('c.0', -1)).toEqual(at('b.0'));
+    expect(picture('c.0', 1)).toBeNull();
   });
 });
 

@@ -8,6 +8,33 @@ import { FakeClock } from '../src/core/clock.js';
 const earlier = '2026-09-30T10:00:00.000Z';
 const later = '2026-09-30T10:01:00.000Z';
 
+function stateChanged(entityId: string, state: string, lastUpdated: string) {
+  return {
+    event_type: 'state_changed',
+    data: {
+      entity_id: entityId,
+      new_state: { entity_id: entityId, state, last_updated: lastUpdated },
+    },
+  };
+}
+
+function musicAdapter() {
+  const adapter = new HomeAssistantMusicAdapter(
+    {
+      baseUrl: 'http://ha.local',
+      token: 'token',
+      entities: {
+        'music.room': { entityId: 'media_player.room', sources: [] },
+      },
+    },
+    fetch,
+    new FakeClock(),
+  );
+  const listener = vi.fn();
+  adapter.subscribe(listener);
+  return { adapter, listener };
+}
+
 describe('Home Assistant adapter state ordering', () => {
   it('does not publish a stale switch REST snapshot after a newer event', () => {
     const adapter = new HomeAssistantSwitchAdapter(
@@ -23,17 +50,9 @@ describe('Home Assistant adapter state ordering', () => {
     adapter.subscribe(listener);
 
     expect(
-      adapter.acceptStateChangedEvent({
-        event_type: 'state_changed',
-        data: {
-          entity_id: 'switch.desk_power',
-          new_state: {
-            entity_id: 'switch.desk_power',
-            state: 'on',
-            last_updated: later,
-          },
-        },
-      }),
+      adapter.acceptStateChangedEvent(
+        stateChanged('switch.desk_power', 'on', later),
+      ),
     ).toBe(true);
     expect(
       adapter.acceptState({
@@ -50,20 +69,7 @@ describe('Home Assistant adapter state ordering', () => {
   });
 
   it('does not publish a stale music event after a newer REST snapshot', () => {
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.local',
-        token: 'token',
-        entities: {
-          'music.room': { entityId: 'media_player.room', sources: [] },
-        },
-      },
-      fetch,
-      new FakeClock(),
-    );
-    const listener = vi.fn();
-    adapter.subscribe(listener);
-
+    const { adapter, listener } = musicAdapter();
     expect(
       adapter.acceptState({
         entity_id: 'media_player.room',
@@ -72,17 +78,9 @@ describe('Home Assistant adapter state ordering', () => {
       }),
     ).toBe(true);
     expect(
-      adapter.acceptStateChangedEvent({
-        event_type: 'state_changed',
-        data: {
-          entity_id: 'media_player.room',
-          new_state: {
-            entity_id: 'media_player.room',
-            state: 'paused',
-            last_updated: earlier,
-          },
-        },
-      }),
+      adapter.acceptStateChangedEvent(
+        stateChanged('media_player.room', 'paused', earlier),
+      ),
     ).toBe(true);
 
     expect(listener).toHaveBeenCalledTimes(1);
@@ -97,19 +95,7 @@ describe('Home Assistant adapter state ordering', () => {
     const changedAt = '2026-09-30T10:00:00.000Z';
     const resumedAt = '2026-09-30T10:01:00.000Z';
     const updatedAt = '2026-09-30T10:02:00.000Z';
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.local',
-        token: 'token',
-        entities: {
-          'music.room': { entityId: 'media_player.room', sources: [] },
-        },
-      },
-      fetch,
-      new FakeClock(),
-    );
-    const listener = vi.fn();
-    adapter.subscribe(listener);
+    const { adapter, listener } = musicAdapter();
 
     expect(
       adapter.acceptState({
@@ -138,20 +124,7 @@ describe('Home Assistant adapter state ordering', () => {
   });
 
   it('ignores malformed music timestamps independently', () => {
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.local',
-        token: 'token',
-        entities: {
-          'music.room': { entityId: 'media_player.room', sources: [] },
-        },
-      },
-      fetch,
-      new FakeClock(),
-    );
-    const listener = vi.fn();
-
-    adapter.subscribe(listener);
+    const { adapter, listener } = musicAdapter();
     expect(
       adapter.acceptState({
         entity_id: 'media_player.room',
@@ -168,9 +141,10 @@ describe('Home Assistant adapter state ordering', () => {
   });
 
   it('keeps the newest environmental sensor value when an older snapshot arrives', () => {
+    const temperature = 'sensor.alpstuga_air_quality_monitor_temperatur';
     const adapter = new HomeAssistantEnvironmentAdapter(
       {
-        temperature: 'sensor.alpstuga_air_quality_monitor_temperatur',
+        temperature,
         humidity: 'sensor.alpstuga_air_quality_monitor_luftfuktighet',
         co2: 'sensor.alpstuga_air_quality_monitor_koldioxid',
         pm25: 'sensor.alpstuga_air_quality_monitor_pm25',
@@ -179,21 +153,11 @@ describe('Home Assistant adapter state ordering', () => {
     );
 
     expect(
-      adapter.acceptStateChangedEvent({
-        event_type: 'state_changed',
-        data: {
-          entity_id: 'sensor.alpstuga_air_quality_monitor_temperatur',
-          new_state: {
-            entity_id: 'sensor.alpstuga_air_quality_monitor_temperatur',
-            state: '22',
-            last_updated: later,
-          },
-        },
-      }),
+      adapter.acceptStateChangedEvent(stateChanged(temperature, '22', later)),
     ).toBe(true);
     expect(
       adapter.acceptState({
-        entity_id: 'sensor.alpstuga_air_quality_monitor_temperatur',
+        entity_id: temperature,
         state: '18',
         last_updated: earlier,
       }),
@@ -204,31 +168,24 @@ describe('Home Assistant adapter state ordering', () => {
 
   it('does not let an older presence event overwrite a newer REST snapshot', () => {
     const onChange = vi.fn();
+    const tracker = 'device_tracker.lustigkurre';
     const adapter = new HomeAssistantHomePresenceAdapter(
-      { entity: 'device_tracker.lustigkurre' },
+      { entity: tracker },
       new FakeClock(),
       onChange,
     );
 
     expect(
       adapter.acceptState({
-        entity_id: 'device_tracker.lustigkurre',
+        entity_id: tracker,
         state: 'home',
         last_updated: later,
       }),
     ).toBe(true);
     expect(
-      adapter.acceptStateChangedEvent({
-        event_type: 'state_changed',
-        data: {
-          entity_id: 'device_tracker.lustigkurre',
-          new_state: {
-            entity_id: 'device_tracker.lustigkurre',
-            state: 'not_home',
-            last_updated: earlier,
-          },
-        },
-      }),
+      adapter.acceptStateChangedEvent(
+        stateChanged(tracker, 'not_home', earlier),
+      ),
     ).toBe(true);
 
     expect(onChange).toHaveBeenCalledTimes(1);

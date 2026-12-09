@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,65 +7,27 @@ import type {
   HomeAssistantSocket,
   HomeAssistantSocketMessageEvent,
 } from '../src/adapters/home-assistant-websocket.js';
-import type {
-  Stl27lMqttMessageMetadata,
-  Stl27lPresenceMqttSubscriber,
-} from '../src/adapters/stl27l-mqtt-presence.js';
 import { ComputerDisplayCommandSchema } from '../src/adapters/computer-display-mqtt.js';
 import { DashCastAdapter } from '../src/adapters/dashcast.js';
 import { startRuntime } from '../src/runtime/main.js';
-import type { MqttSubscriberStatus } from '../src/runtime/mqttjs-subscriber.js';
+import { flush } from './support/async.js';
+import { FakePublishingMqttSubscriber } from './support/mqtt.js';
+import { freePort } from './support/net.js';
 
-type Handler = (
-  topic: string,
-  payload: unknown,
-  metadata: Stl27lMqttMessageMetadata,
-) => void;
-
-class FakeMqtt implements Stl27lPresenceMqttSubscriber {
-  private readonly handlers = new Map<string, Set<Handler>>();
-  private readonly listeners = new Set<
-    (status: MqttSubscriberStatus) => void
-  >();
-  status: MqttSubscriberStatus = 'stopped';
-  readonly publications: Array<{ topic: string; payload: string }> = [];
-  onPublish: ((topic: string, payload: string) => void) | undefined;
-
-  async publish(
+/**
+ * Accepts only non-retained publications, so the optical settings Lugn
+ * publishes retained are refused and every recorded publication is a
+ * display command.
+ */
+class DisplayMqtt extends FakePublishingMqttSubscriber {
+  override async publish(
     topic: string,
     payload: string,
-    options: { qos: 1; retain: false },
+    options: { qos: 1; retain: boolean },
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this.status !== 'connected' || signal?.aborted)
-      throw new Error('Fake MQTT publication unavailable');
-    expect(options).toEqual({ qos: 1, retain: false });
-    this.publications.push({ topic, payload });
-    await Promise.resolve();
-    this.onPublish?.(topic, payload);
-  }
-  subscribe(topic: string, _options: { qos: 0 | 1 }, handler: Handler) {
-    const set = this.handlers.get(topic) ?? new Set();
-    set.add(handler);
-    this.handlers.set(topic, set);
-    return () => set.delete(handler);
-  }
-  onStatus(listener: (status: MqttSubscriberStatus) => void) {
-    this.listeners.add(listener);
-    listener(this.status);
-    return () => this.listeners.delete(listener);
-  }
-  start(): void {
-    this.status = 'connected';
-    for (const listener of this.listeners) listener(this.status);
-  }
-  async stop(): Promise<void> {
-    this.status = 'stopped';
-    this.handlers.clear();
-  }
-  emit(topic: string, payload: unknown): void {
-    for (const handler of this.handlers.get(topic) ?? [])
-      handler(topic, payload, { retain: false });
+    if (options.retain) throw new Error('Retained publication refused');
+    await super.publish(topic, payload, options, signal);
   }
 }
 
@@ -122,7 +83,7 @@ describe('display power in the composed runtime', () => {
     vi.stubEnv('LUGN_TEST_HA_TOKEN', 'test-ha-token');
     vi.stubEnv('LUGN_TEST_MQTT_USERNAME', 'test-mqtt-user');
     vi.stubEnv('LUGN_TEST_MQTT_PASSWORD', 'test-mqtt-password');
-    const displayPort = await findEphemeralLoopbackPort();
+    const displayPort = await freePort();
     const hubTokens = { bed: 'b'.repeat(32), desk: 'd'.repeat(32) };
     vi.stubEnv('LUGN_TEST_BED_HUB_TOKEN', hubTokens.bed);
     vi.stubEnv('LUGN_TEST_DESK_HUB_TOKEN', hubTokens.desk);
@@ -132,7 +93,7 @@ describe('display power in the composed runtime', () => {
       state: 'other_app_active',
       applications: [],
     });
-    const mqtt = new FakeMqtt();
+    const mqtt = new DisplayMqtt();
     const socket = new InertSocket();
     let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
     let displaySequence = 0;
@@ -213,7 +174,7 @@ describe('display power in the composed runtime', () => {
       await writeFile(
         configPath,
         JSON.stringify({
-          http: { host: '127.0.0.1', port: await findEphemeralLoopbackPort() },
+          http: { host: '127.0.0.1', port: await freePort() },
           homeAssistant: {
             baseUrl: 'http://home-assistant.invalid:8123',
             tokenEnv: 'LUGN_TEST_HA_TOKEN',
@@ -273,7 +234,7 @@ describe('display power in the composed runtime', () => {
       const subscription = JSON.parse(socket.sent.at(-1)!) as { id: number };
       socket.receive({ type: 'result', id: subscription.id, success: true });
       await vi.advanceTimersByTimeAsync(0);
-      for (let i = 0; i < 30; i++) await Promise.resolve();
+      await flush(30);
       mqtt.emit(
         `${ROOT}/availability`,
         JSON.stringify({
@@ -397,17 +358,11 @@ describe('display power in the composed runtime', () => {
         ComputerDisplayCommandSchema.parse(JSON.parse(lastDisplayCommand!))
           .action,
       ).toBe('off');
+      for (const { options } of mqtt.publications)
+        expect(options).toEqual({ qos: 1, retain: false });
     } finally {
       await runtime?.stop();
       await rm(directory, { recursive: true, force: true });
     }
   });
 });
-
-async function findEphemeralLoopbackPort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}

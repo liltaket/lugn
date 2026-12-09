@@ -10,6 +10,7 @@ import { ComputerPlaybackController } from '../src/application/computer-playback
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { unknownComputerReadings } from '../src/core/computer.js';
+import { flush as flushRounds } from './support/async.js';
 
 const target = 'music.room';
 const uuid = (number: number) =>
@@ -27,9 +28,7 @@ afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
 });
 
-async function flush() {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
-}
+const flush = () => flushRounds(12);
 
 function setup() {
   const clock = new FakeClock(Date.parse('2026-10-17T12:00:00+02:00'));
@@ -172,6 +171,17 @@ function setup() {
     controller.dispose();
     engine.dispose();
   });
+  /** Holds the next command's acknowledgement until the returned call. */
+  function holdNext(): (ack: ComputerPlaybackAck) => void {
+    let finish: ((ack: ComputerPlaybackAck) => void) | undefined;
+    sendCommand.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    return (ack) => finish!(ack);
+  }
   controller.observe();
   return {
     clock,
@@ -183,6 +193,11 @@ function setup() {
     sendCommand,
     ack,
     apply,
+    holdNext,
+    /** An automatic Pause of the routed target. */
+    pause: () => controller.request(target, pause, automation),
+    /** An automatic Resume of the routed target. */
+    resume: () => controller.request(target, resume, automation),
     player: players[1]!,
   };
 }
@@ -190,7 +205,7 @@ function setup() {
 it('pauses the exact selected desktop player and resumes with only its owned lease, without mutating HA state', async () => {
   const s = setup();
   const receiver = structuredClone(s.engine.state.music);
-  const paused = await s.controller.request(target, pause, automation);
+  const paused = await s.pause();
   const pauseCommand = s.sendCommand.mock.calls[0]![0];
   expect(paused.status).toBe('confirmed');
   expect(pauseCommand).toMatchObject({
@@ -206,7 +221,7 @@ it('pauses the exact selected desktop player and resumes with only its owned lea
   });
   expect(s.controller.getPlayback(target)).toBe('paused');
   expect(s.controller.canResume(target)).toBe(true);
-  const resumed = await s.controller.request(target, resume, automation);
+  const resumed = await s.resume();
   expect(resumed.status).toBe('confirmed');
   expect(s.sendCommand.mock.calls[1]![0]).toMatchObject({
     action: 'resume',
@@ -218,9 +233,7 @@ it('pauses the exact selected desktop player and resumes with only its owned lea
     lease_ttl_ms: null,
   });
   expect(s.controller.canResume(target)).toBe(false);
-  await expect(
-    s.controller.request(target, resume, automation),
-  ).rejects.toThrow();
+  await expect(s.resume()).rejects.toThrow();
   expect(s.sendCommand).toHaveBeenCalledTimes(2);
   expect(s.engine.state.music).toEqual(receiver);
 });
@@ -249,7 +262,7 @@ it.each([
   'expired_ownership',
 ] as const)('cannot resume after %s', async (change) => {
   const s = setup();
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   expect(s.controller.canResume(target)).toBe(true);
   const computer = s.engine.state.computer.devices['kuffe']!;
   const device = s.engine.state.music.devices[target]!;
@@ -320,9 +333,7 @@ it.each([
   }
   s.controller.observe();
   expect(s.controller.canResume(target)).toBe(false);
-  const rejected = expect(
-    s.controller.request(target, resume, automation),
-  ).rejects.toThrow();
+  const rejected = expect(s.resume()).rejects.toThrow();
   await flush();
   s.clock.advanceBy(2_000);
   await rejected;
@@ -351,9 +362,7 @@ it.each(['already_paused', 'ambiguous', 'no_content', 'not_capable'] as const)(
     if (condition === 'no_content') s.player.content_id = null;
     if (condition === 'not_capable') s.player.can_pause = false;
     s.controller.observe();
-    await expect(
-      s.controller.request(target, pause, automation),
-    ).rejects.toThrow();
+    await expect(s.pause()).rejects.toThrow();
     expect(s.controller.canResume(target)).toBe(false);
     expect(s.sendCommand).not.toHaveBeenCalled();
   },
@@ -379,35 +388,27 @@ it.each(['rejected', 'uncertain', 'timeout'] as const)(
         lease_expires_at_ms: null,
       });
     });
-    const pending = s.controller.request(target, pause, automation);
+    const pending = s.pause();
     if (outcome === 'timeout') s.clock.advanceBy(10_000);
     const result = await pending;
     expect(result.status).toBe(
       outcome === 'rejected' ? 'failed' : 'unconfirmed',
     );
     expect(s.controller.canResume(target)).toBe(false);
-    await expect(
-      s.controller.request(target, resume, automation),
-    ).rejects.toThrow();
+    await expect(s.resume()).rejects.toThrow();
     expect(s.sendCommand).toHaveBeenCalledTimes(1);
   },
 );
 
 it('waits for the exact pending pause before a rapid return resumes it', async () => {
   const s = setup();
-  let finishPause: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishPause = resolve;
-      }),
-  );
-  const pendingPause = s.controller.request(target, pause, automation);
+  const finishPause = s.holdNext();
+  const pendingPause = s.pause();
   expect(s.controller.canResume(target)).toBe(true);
-  const pendingResume = s.controller.request(target, resume, automation);
+  const pendingResume = s.resume();
   await flush();
   expect(s.sendCommand).toHaveBeenCalledTimes(1);
-  finishPause!(s.apply(s.sendCommand.mock.calls[0]![0]));
+  finishPause(s.apply(s.sendCommand.mock.calls[0]![0]));
   await pendingPause;
   await flush();
   s.controller.observe();
@@ -419,12 +420,10 @@ it('waits for the exact pending pause before a rapid return resumes it', async (
 
 it('discards owned pause permission on explicit invalidation and disposal', async () => {
   const s = setup();
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   s.controller.invalidate(target);
   expect(s.controller.canResume(target)).toBe(false);
-  await expect(
-    s.controller.request(target, resume, automation),
-  ).rejects.toThrow();
+  await expect(s.resume()).rejects.toThrow();
   expect(s.sendCommand).toHaveBeenCalledTimes(1);
   s.controller.dispose();
   expect(s.controller.getPlayback(target)).toBe('unknown');
@@ -433,10 +432,10 @@ it('discards owned pause permission on explicit invalidation and disposal', asyn
 it('allows a rapid return after pause acknowledgement while waiting for its exact control lease snapshot', async () => {
   const s = setup();
   s.sendCommand.mockImplementationOnce(async (command) => s.ack(command));
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   // The agent acknowledged pause, but control telemetry is still the baseline Playing snapshot.
   expect(s.controller.canResume(target)).toBe(true);
-  const result = s.controller.request(target, resume, automation).then(
+  const result = s.resume().then(
     (record) => record,
     (error: unknown) => error,
   );
@@ -451,19 +450,13 @@ it('allows a rapid return after pause acknowledgement while waiting for its exac
 
 it('bounds the rapid-return control-state wait and never sends resume without the exact lease', async () => {
   const s = setup();
-  let finishPause: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishPause = resolve;
-      }),
-  );
-  const pendingPause = s.controller.request(target, pause, automation);
-  const result = s.controller.request(target, resume, automation).then(
+  const finishPause = s.holdNext();
+  const pendingPause = s.pause();
+  const result = s.resume().then(
     (record) => record,
     (error: unknown) => error,
   );
-  finishPause!(s.ack(s.sendCommand.mock.calls[0]![0]));
+  finishPause(s.ack(s.sendCommand.mock.calls[0]![0]));
   await pendingPause;
   await flush();
   s.clock.advanceBy(1_999);
@@ -480,15 +473,9 @@ it.each(['invalidated', 'unavailable', 'policy_blocked'] as const)(
   'does not resume after pending pause delivery becomes %s',
   async (change) => {
     const s = setup();
-    let finishPause: ((ack: ComputerPlaybackAck) => void) | undefined;
-    s.sendCommand.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishPause = resolve;
-        }),
-    );
-    const pendingPause = s.controller.request(target, pause, automation);
-    const result = s.controller.request(target, resume, automation).then(
+    const finishPause = s.holdNext();
+    const pendingPause = s.pause();
+    const result = s.resume().then(
       (record) => record,
       (error: unknown) => error,
     );
@@ -498,7 +485,7 @@ it.each(['invalidated', 'unavailable', 'policy_blocked'] as const)(
       s.controller.observe();
     }
     if (change === 'policy_blocked') s.refs.resumeAllowed = false;
-    finishPause!(s.apply(s.sendCommand.mock.calls[0]![0]));
+    finishPause(s.apply(s.sendCommand.mock.calls[0]![0]));
     await pendingPause;
     await flush();
     expect(await result).toBeInstanceOf(Error);
@@ -510,20 +497,14 @@ it.each(['invalidated', 'unavailable', 'policy_blocked'] as const)(
 
 it('serializes an opposite Pause behind an in-flight Resume and targets the exact resumed player despite lagging v1 media', async () => {
   const s = setup();
-  await s.controller.request(target, pause, automation);
-  let finishResume: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishResume = resolve;
-      }),
-  );
-  const pendingResume = s.controller.request(target, resume, automation);
+  await s.pause();
+  const finishResume = s.holdNext();
+  const pendingResume = s.resume();
   expect(s.controller.getPlayback(target)).toBe('playing');
-  const pendingPause = s.controller.request(target, pause, automation);
+  const pendingPause = s.pause();
   await flush();
   expect(s.sendCommand).toHaveBeenCalledTimes(2);
-  finishResume!(s.ack(s.sendCommand.mock.calls[1]![0]));
+  finishResume(s.ack(s.sendCommand.mock.calls[1]![0]));
   await pendingResume;
   await flush();
   // A resume acknowledgement alone does not authorize the opposite Pause.
@@ -550,15 +531,9 @@ it.each(['policy_cancelled', 'newer_human_play', 'newer_pause'] as const)(
   'supersedes queued reverse Pause when %s while Resume is in flight',
   async (change) => {
     const s = setup();
-    await s.controller.request(target, pause, automation);
-    let finishResume: ((ack: ComputerPlaybackAck) => void) | undefined;
-    s.sendCommand.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishResume = resolve;
-        }),
-    );
-    const pendingResume = s.controller.request(target, resume, automation);
+    await s.pause();
+    const finishResume = s.holdNext();
+    const pendingResume = s.resume();
     const oldPause = s.controller
       .request(target, pause, automation)
       .catch((error: unknown) => error);
@@ -568,9 +543,8 @@ it.each(['policy_cancelled', 'newer_human_play', 'newer_pause'] as const)(
       newest = s.controller
         .request(target, resume, { actor: { type: 'user' }, source: 'nest' })
         .catch((error: unknown) => error);
-    if (change === 'newer_pause')
-      newest = s.controller.request(target, pause, automation);
-    finishResume!(s.apply(s.sendCommand.mock.calls[1]![0]));
+    if (change === 'newer_pause') newest = s.pause();
+    finishResume(s.apply(s.sendCommand.mock.calls[1]![0]));
     await pendingResume;
     await flush();
     expect(await oldPause).toBeInstanceOf(Error);
@@ -590,22 +564,16 @@ it.each([false, true])(
   'after uncertain Resume, a new Pause requires fresh actual Playing (reported=%s)',
   async (reported) => {
     const s = setup();
-    await s.controller.request(target, pause, automation);
-    let finishResume: ((ack: ComputerPlaybackAck) => void) | undefined;
-    s.sendCommand.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishResume = resolve;
-        }),
-    );
-    const pendingResume = s.controller.request(target, resume, automation);
-    const pendingPause = s.controller.request(target, pause, automation).then(
+    await s.pause();
+    const finishResume = s.holdNext();
+    const pendingResume = s.resume();
+    const pendingPause = s.pause().then(
       (record) => record,
       (error: unknown) => error,
     );
     const resumeCommand = s.sendCommand.mock.calls[1]![0];
     if (reported) s.apply(resumeCommand);
-    finishResume!({
+    finishResume({
       ...s.ack(resumeCommand),
       outcome: 'uncertain',
       reason: 'unconfirmed',
@@ -631,14 +599,8 @@ it.each([false, true])(
 
 it('coalesces duplicate in-flight Pauses while cancelling an older queued automatic Resume', async () => {
   const s = setup();
-  let finishPause: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishPause = resolve;
-      }),
-  );
-  const firstPause = s.controller.request(target, pause, automation);
+  const finishPause = s.holdNext();
+  const firstPause = s.pause();
   expect(s.controller.state[target]!.pending).toBe(true);
   const oldResume = s.controller
     .request(target, resume, automation)
@@ -647,7 +609,7 @@ it('coalesces duplicate in-flight Pauses while cancelling an older queued automa
     actor: { type: 'user' },
     source: 'nest',
   });
-  finishPause!(s.apply(s.sendCommand.mock.calls[0]![0]));
+  finishPause(s.apply(s.sendCommand.mock.calls[0]![0]));
   expect((await firstPause).requested).toEqual(pause);
   expect((await humanPause).requested).toEqual(pause);
   expect(await oldResume).toBeInstanceOf(Error);
@@ -658,7 +620,7 @@ it('coalesces duplicate in-flight Pauses while cancelling an older queued automa
 it('retains only a bounded first-lease phase across out-of-order pre-pause Playing snapshots after the acknowledgement', async () => {
   const s = setup();
   s.sendCommand.mockImplementationOnce(async (command) => s.ack(command));
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   s.live.state.sequence += 2;
   s.controller.observe();
   expect(s.controller.canResume(target)).toBe(true);
@@ -666,9 +628,7 @@ it('retains only a bounded first-lease phase across out-of-order pre-pause Playi
   expect(s.controller.canResume(target)).toBe(true);
   s.clock.advanceBy(1);
   expect(s.controller.canResume(target)).toBe(false);
-  await expect(
-    s.controller.request(target, resume, automation),
-  ).rejects.toThrow();
+  await expect(s.resume()).rejects.toThrow();
   expect(s.sendCommand).toHaveBeenCalledTimes(1);
 });
 
@@ -679,12 +639,8 @@ it('unknown receiver source blocks HA fallback but cannot authorize a desktop co
   s.controller.observe();
   expect(s.controller.handles(target)).toBe(true);
   expect(s.controller.getPlayback(target)).toBe('unknown');
-  await expect(
-    s.controller.request(target, pause, automation),
-  ).rejects.toThrow();
-  await expect(
-    s.controller.request(target, resume, automation),
-  ).rejects.toThrow();
+  await expect(s.pause()).rejects.toThrow();
+  await expect(s.resume()).rejects.toThrow();
   expect(s.sendCommand).not.toHaveBeenCalled();
 });
 
@@ -695,10 +651,10 @@ it('waits for a lease after intermediate Paused/no-lease telemetry and an applie
     s.live.state.sequence++;
     return s.ack(command);
   });
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   s.controller.observe();
   expect(s.controller.canResume(target)).toBe(true);
-  const pendingResume = s.controller.request(target, resume, automation);
+  const pendingResume = s.resume();
   await flush();
   expect(s.sendCommand).toHaveBeenCalledTimes(1);
   s.apply(s.sendCommand.mock.calls[0]![0]);
@@ -712,14 +668,12 @@ it.each(['Stopped', null] as const)(
   async (playback) => {
     const s = setup();
     s.sendCommand.mockImplementationOnce(async (command) => s.ack(command));
-    await s.controller.request(target, pause, automation);
+    await s.pause();
     s.player.playback_status = playback;
     s.live.state.sequence++;
     s.controller.observe();
     expect(s.controller.canResume(target)).toBe(false);
-    await expect(
-      s.controller.request(target, resume, automation),
-    ).rejects.toThrow();
+    await expect(s.resume()).rejects.toThrow();
     expect(s.sendCommand).toHaveBeenCalledTimes(1);
   },
 );
@@ -727,7 +681,7 @@ it.each(['Stopped', null] as const)(
 it('expires the first-lease phase on monotonic elapsed time even when the wall clock moves backward', async () => {
   const s = setup();
   s.sendCommand.mockImplementationOnce(async (command) => s.ack(command));
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   const backwards = s.clock.now() - 60_000;
   s.clock.now = () => backwards;
   s.clock.advanceBy(2_000);
@@ -738,23 +692,17 @@ it('expires the first-lease phase on monotonic elapsed time even when the wall c
 
 it('keeps only the latest exit intent through exit-return-exit while Resume is in flight', async () => {
   const s = setup();
-  await s.controller.request(target, pause, automation);
-  let finishResume: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishResume = resolve;
-      }),
-  );
-  const initialResume = s.controller.request(target, resume, automation);
+  await s.pause();
+  const finishResume = s.holdNext();
+  const initialResume = s.resume();
   const firstExit = s.controller
     .request(target, pause, automation)
     .catch((error: unknown) => error);
   const returnAgain = s.controller
     .request(target, resume, automation)
     .catch((error: unknown) => error);
-  const finalExit = s.controller.request(target, pause, automation);
-  finishResume!(s.apply(s.sendCommand.mock.calls[1]![0]));
+  const finalExit = s.pause();
+  finishResume(s.apply(s.sendCommand.mock.calls[1]![0]));
   await initialResume;
   expect(await firstExit).toBeInstanceOf(Error);
   expect(await returnAgain).toBeInstanceOf(Error);
@@ -782,18 +730,12 @@ it.each(['paused', 'idle', 'off', 'playing', 'unknown'] as const)(
 it('never treats pending desktop Resume intent as proof for early receiver pass-through', async () => {
   const s = setup();
   s.engine.state.music.devices[target]!.observed.playback = 'paused';
-  await s.controller.request(target, pause, automation);
-  let finish: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const pending = s.controller.request(target, resume, automation);
+  await s.pause();
+  const finish = s.holdNext();
+  const pending = s.resume();
   expect(s.controller.getPlayback(target)).toBe('playing');
   expect(s.controller.needsInputOpen(target)).toBe(false);
-  finish!(s.apply(s.sendCommand.mock.calls[1]![0]));
+  finish(s.apply(s.sendCommand.mock.calls[1]![0]));
   await pending;
   expect(s.controller.needsInputOpen(target)).toBe(true);
 });
@@ -903,16 +845,10 @@ it('refuses what the media cannot take, and everything while it is paused', asyn
 
 it('takes one step at a time and reports a refused one', async () => {
   const s = transportSetup();
-  let finish: ((ack: ComputerPlaybackAck) => void) | undefined;
-  s.sendCommand.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const finish = s.holdNext();
   const first = s.controller.transport(target, next, human);
   await expect(s.controller.transport(target, next, human)).rejects.toThrow();
-  finish!({
+  finish({
     ...s.ack(s.sendCommand.mock.calls[0]![0]),
     outcome: 'rejected',
     reason: 'content_changed',
@@ -944,7 +880,7 @@ function report(
 it('follows other media started after its Pause instead of reading paused, and pauses that one', async () => {
   const s = setup();
   report(s, firefox, 'Paused');
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   report(s, spotify, 'Paused');
   expect(s.controller.getPlayback(target)).toBe('paused');
   report(s, firefox, 'Playing');
@@ -954,7 +890,7 @@ it('follows other media started after its Pause instead of reading paused, and p
     canPause: true,
     canResume: false,
   });
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   expect(s.sendCommand.mock.calls[1]![0]).toMatchObject({
     action: 'pause',
     player: firefox,
@@ -963,7 +899,7 @@ it('follows other media started after its Pause instead of reading paused, and p
 
 it('keeps its Pause while media that already played goes on', async () => {
   const s = setup();
-  await s.controller.request(target, pause, automation);
+  await s.pause();
   report(s, spotify, 'Paused');
   report(s, firefox, 'Playing');
   expect(s.controller.getPlayback(target)).toBe('paused');

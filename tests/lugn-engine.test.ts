@@ -1,39 +1,141 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  LightingDeliveryUnknownError,
-  SimulatedLightingAdapter,
-} from '../src/adapters/simulated-lighting.js';
+import { LightingDeliveryUnknownError } from '../src/adapters/simulated-lighting.js';
 import { SimulatedSwitchAdapter } from '../src/adapters/simulated-switch.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
+import {
+  LugnEngine,
+  type EngineOptions,
+} from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { applyStateUpdate } from '../src/core/event-stream.js';
+import type { LightingValues } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import {
+  NOON,
+  disposeEnginesAfterEach,
+  prelightEvent,
+  presenceChanged,
+  simulatedRoom,
+  testUser as user,
+} from './support/lighting.js';
 
-const user = { type: 'user' as const, id: 'test-user' };
+const engines = disposeEnginesAfterEach();
+const dashboard = { actor: user, source: 'dashboard' };
+const haFeedback = {
+  actor: { type: 'home_assistant' as const },
+  source: 'home_assistant.state_changed',
+};
 
-function setup(options: ConstructorParameters<typeof LugnEngine>[1] = {}) {
-  const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
-  const adapter = new SimulatedLightingAdapter(clock);
-  const engine = new LugnEngine(clock, { adapter, ...options });
-  return { clock, adapter, engine };
+function setup(
+  options: Omit<EngineOptions, 'adapter'> = {},
+  at: number | string = NOON,
+) {
+  const room = simulatedRoom(options, at);
+  engines.push(room.engine);
+  return room;
 }
 
-async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 12; i += 1) await Promise.resolve();
-}
+const device = (engine: LugnEngine, id = 'lighting.desk') =>
+  engine.state.lighting.devices[id];
+const hasDiagnostic = (engine: LugnEngine, kind: string) =>
+  engine.state.diagnostics.some((entry) => entry.kind === kind);
 
 /** The room goes dark the way it does in production: Lugn's own off on empty. */
 async function leaveRoom(engine: LugnEngine): Promise<void> {
-  await engine.handlePresence({
-    type: 'presence.changed',
-    presence: 'occupied',
-  });
-  await engine.handlePresence({
-    type: 'presence.changed',
-    presence: 'confirmed_empty',
-  });
-  await flushMicrotasks();
+  await engine.handlePresence(presenceChanged('occupied'));
+  await engine.handlePresence(presenceChanged('confirmed_empty'));
+  await flush(12);
 }
+
+/** Cozy with the desk at 24 %. */
+const cozyDesk = {
+  id: 'scene.cozy',
+  name: 'Cozy',
+  lighting: { 'lighting.desk': { power: true, brightness: 24 } },
+};
+
+/** Cozy was selected, then the room went dark on exit. */
+async function cozyAfterExit(prelight: NonNullable<EngineOptions['prelight']>) {
+  const room = setup({ scenes: [cozyDesk], prelight });
+  await room.engine.activateScene('scene.cozy', user);
+  await leaveRoom(room.engine);
+  room.adapter.dispatched.length = 0;
+  return room;
+}
+
+const warmDesk = { power: true, brightness: 42, colorTemperature: 3000 };
+
+/** One desk lamp whose default Entry scene is also what prelight shows. */
+function entryRoom(
+  desk: LightingValues,
+  options: Omit<EngineOptions, 'adapter'> = {},
+) {
+  const scene = {
+    id: 'scene.entry',
+    name: 'Entry',
+    lighting: { 'lighting.desk': desk },
+  };
+  return {
+    scene,
+    ...setup({
+      deviceIds: ['lighting.desk'],
+      scenes: [scene],
+      defaultSceneId: scene.id,
+      prelight: { targets: {}, maxDurationMs: 1_000 },
+      ...options,
+    }),
+  };
+}
+
+/** Lugn confirms the room empty; later checks ignore what that sent. */
+async function confirmEmpty({
+  adapter,
+  engine,
+}: Pick<ReturnType<typeof setup>, 'adapter' | 'engine'>) {
+  await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+  adapter.dispatched.length = 0;
+}
+
+/** Cozy is selected while every lamp is unreachable. */
+async function unreachableCozy(options: Omit<EngineOptions, 'adapter'> = {}) {
+  const room = setup({
+    ...options,
+    retryDelayMs: 250,
+    convergenceTimeoutMs: 1_000,
+  });
+  room.adapter.setAvailable(false);
+  await room.engine.activateScene('scene.cozy', user);
+  return room;
+}
+
+/** Retries run out at the convergence timeout and the desk degrades. */
+async function degrade(clock: FakeClock, engine: LugnEngine) {
+  for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
+    clock.advanceBy(250);
+    await flush(12);
+  }
+  expect(device(engine)?.availability).toBe('degraded');
+}
+
+type RetryMode = 'scene' | 'confirmed_empty_off';
+
+/** The engine's private retry scheduler, driven directly by deadline tests. */
+const retryInternals = (engine: LugnEngine) =>
+  engine as unknown as {
+    fastPathMonotonicOrigins: Map<string, number>;
+    scheduleRetry(
+      revision: number,
+      delayMs: number,
+      eventId?: string,
+      mode?: RetryMode,
+    ): void;
+    terminateFastPathEvent(eventId: string): void;
+    runScheduledLightingRetry(
+      revision: number,
+      mode: RetryMode,
+      eventId?: string,
+    ): Promise<void>;
+  };
 
 describe('Lugn deterministic lighting slice', () => {
   it('publishes prelight without traversing unchanged music state', async () => {
@@ -45,7 +147,7 @@ describe('Lugn deterministic lighting slice', () => {
       get: readMusic,
     });
     try {
-      await engine.handlePrelight({ type: 'presence.prelight', active: true });
+      await engine.handlePrelight(prelightEvent(true));
       expect(readMusic).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(engine.state, 'music', {
@@ -74,7 +176,6 @@ describe('Lugn deterministic lighting slice', () => {
     ).toThrow();
     expect(published).not.toHaveBeenCalled();
     unsubscribe();
-    engine.dispose();
   });
 
   it('isolates published diagnostic details from later engine and subscriber mutations', async () => {
@@ -95,7 +196,7 @@ describe('Lugn deterministic lighting slice', () => {
       if (diagnostic)
         (diagnostic.details['nested'] as typeof details.nested).values[0] = 99;
     });
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     expect(details.nested.values).toEqual([1, 2]);
     details.nested.values[0] = 42;
     details.bytes[0] = 43;
@@ -109,7 +210,6 @@ describe('Lugn deterministic lighting slice', () => {
     expect(saved?.details['nested']).toEqual({ values: [1, 2] });
     expect(saved?.details['bytes']).toEqual(new Uint8Array([3]));
     unsubscribe();
-    engine.dispose();
   });
 
   it('allows explicit user light-on while confirmed empty without treating it as occupancy', async () => {
@@ -123,11 +223,7 @@ describe('Lugn deterministic lighting slice', () => {
         },
       ],
     });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     const before = adapter.dispatched.length;
 
     await engine.setLighting(
@@ -147,7 +243,6 @@ describe('Lugn deterministic lighting slice', () => {
       }),
     ]);
     expect(engine.state.presence.state).toBe('confirmed_empty');
-    engine.dispose();
   });
 
   it('does not carry a scene-off brightness zero into a manual power-on', async () => {
@@ -180,20 +275,18 @@ describe('Lugn deterministic lighting slice', () => {
     });
     await engine.activateScene('scene.lit', user);
     await engine.activateScene('scene.off', user);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toMatchObject({ power: false, brightness: 0, colorTemperature: 2200 });
+    expect(device(engine)?.effectiveDesired).toMatchObject({
+      power: false,
+      brightness: 0,
+      colorTemperature: 2200,
+    });
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: false,
       brightness: 35,
     });
 
     const beforeManualOn = adapter.dispatched.length;
-    await engine.setLighting(
-      'lighting.desk',
-      { power: true },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { power: true }, dashboard);
 
     expect(adapter.dispatched.slice(beforeManualOn)).toEqual([
       expect.objectContaining({
@@ -201,16 +294,13 @@ describe('Lugn deterministic lighting slice', () => {
         values: { power: true, colorTemperature: 2200 },
       }),
     ]);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toEqual({ power: true, colorTemperature: 2200 });
+    expect(device(engine)?.effectiveDesired).toEqual({
+      power: true,
+      colorTemperature: 2200,
+    });
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
 
-    await engine.setLighting(
-      'lighting.desk',
-      { brightness: 42 },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { brightness: 42 }, dashboard);
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 42,
@@ -218,10 +308,11 @@ describe('Lugn deterministic lighting slice', () => {
 
     await engine.activateScene('scene.off', user);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toMatchObject({ power: false, brightness: 0, colorTemperature: 2200 });
-    engine.dispose();
+    expect(device(engine)?.effectiveDesired).toMatchObject({
+      power: false,
+      brightness: 0,
+      colorTemperature: 2200,
+    });
   });
 
   it('blocks empty-room brightness and color changes except for manually enabled lights', async () => {
@@ -247,44 +338,25 @@ describe('Lugn deterministic lighting slice', () => {
       ],
     });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.handlePresence(presenceChanged('unknown'));
     const beforeBlockedChanges = adapter.dispatched.length;
 
-    await engine.setLighting(
-      'lighting.desk',
-      { brightness: 60 },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { brightness: 60 }, dashboard);
     await engine.setLighting(
       'lighting.desk',
       { colorTemperature: 3500 },
-      { actor: user, source: 'dashboard' },
+      dashboard,
     );
     expect(adapter.dispatched).toHaveLength(beforeBlockedChanges);
 
-    await engine.setLighting(
-      'lighting.desk',
-      { power: true },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { power: true }, dashboard);
     const afterManualOn = adapter.dispatched.length;
-    await engine.setLighting(
-      'lighting.desk',
-      { brightness: 65 },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { brightness: 65 }, dashboard);
     await engine.setLighting(
       'lighting.desk',
       { colorTemperature: 3500 },
-      { actor: user, source: 'dashboard' },
+      dashboard,
     );
 
     expect(adapter.dispatched.slice(afterManualOn)).toEqual([
@@ -308,7 +380,6 @@ describe('Lugn deterministic lighting slice', () => {
       colorTemperature: 3500,
     });
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
-    engine.dispose();
   });
 
   it('keeps scene and confirmed-empty-off retries scheduled together', async () => {
@@ -327,46 +398,25 @@ describe('Lugn deterministic lighting slice', () => {
       ],
     });
     await engine.activateScene('scene.off', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
 
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.setLighting(
-      'lighting.desk',
-      { power: true },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.setLighting('lighting.desk', { power: true }, dashboard);
     adapter.ignoreNextForTargets.add('lighting.ceiling');
     adapter.externalChange('lighting.ceiling', { power: true });
-    await flushMicrotasks();
+    await flush(12);
 
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
-    engine.dispose();
   });
 
   it('keeps the earliest retry deadline and runs each retry mode at its own due time', async () => {
     for (const firstMode of ['scene', 'confirmed_empty_off'] as const) {
       const { clock, engine } = setup();
-      const internals = engine as unknown as {
-        scheduleRetry(
-          revision: number,
-          delayMs: number,
-          eventId?: string,
-          mode?: 'scene' | 'confirmed_empty_off',
-        ): void;
-        runScheduledLightingRetry(
-          revision: number,
-          mode: 'scene' | 'confirmed_empty_off',
-          eventId?: string,
-        ): Promise<void>;
-      };
+      const internals = retryInternals(engine);
       const runs: Array<{ at: number; mode: string }> = [];
       internals.runScheduledLightingRetry = async (_revision, mode) => {
         runs.push({ at: clock.now(), mode });
@@ -377,18 +427,18 @@ describe('Lugn deterministic lighting slice', () => {
       clock.advanceBy(50);
       internals.scheduleRetry(1, 2_000, undefined, secondMode);
       clock.advanceBy(49);
-      await flushMicrotasks();
+      await flush(12);
       expect(runs).toEqual([]);
 
       clock.advanceBy(1);
-      await flushMicrotasks();
+      await flush(12);
       expect(runs).toEqual([{ at: clock.now(), mode: firstMode }]);
 
       clock.advanceBy(1_949);
-      await flushMicrotasks();
+      await flush(12);
       expect(runs).toHaveLength(1);
       clock.advanceBy(1);
-      await flushMicrotasks();
+      await flush(12);
       expect(runs).toEqual([
         { at: clock.now() - 1_950, mode: firstMode },
         { at: clock.now(), mode: secondMode },
@@ -426,75 +476,41 @@ describe('Lugn deterministic lighting slice', () => {
         ),
       ).resolves.toBeTypeOf('number');
       await engine.activateScene('scene.read', user);
-      await flushMicrotasks();
+      await flush(12);
     }
     expect(internals.forceOffTargetsByRevision.size).toBe(0);
-    engine.dispose();
   });
 
-  it('does not move an existing same-mode retry deadline later', async () => {
-    const { clock, engine } = setup();
-    const internals = engine as unknown as {
-      scheduleRetry(revision: number, delayMs: number): void;
-      runScheduledLightingRetry(revision: number, mode: 'scene'): Promise<void>;
-    };
-    const runs: number[] = [];
-    internals.runScheduledLightingRetry = async () => {
-      runs.push(clock.now());
-    };
-    internals.scheduleRetry(1, 100);
-    clock.advanceBy(50);
-    internals.scheduleRetry(1, 2_000);
-    clock.advanceBy(49);
-    await flushMicrotasks();
-    expect(runs).toEqual([]);
-    clock.advanceBy(1);
-    await flushMicrotasks();
-    expect(runs).toEqual([clock.now()]);
-    engine.dispose();
-    expect(clock.pendingTimers()).toBe(0);
-  });
-
-  it('rearms a same-mode retry when the new deadline is earlier', async () => {
-    const { clock, engine } = setup();
-    const internals = engine as unknown as {
-      scheduleRetry(revision: number, delayMs: number): void;
-      runScheduledLightingRetry(revision: number, mode: 'scene'): Promise<void>;
-    };
-    const runs: number[] = [];
-    internals.runScheduledLightingRetry = async () => {
-      runs.push(clock.now());
-    };
-    internals.scheduleRetry(1, 2_000);
-    clock.advanceBy(50);
-    internals.scheduleRetry(1, 100);
-    clock.advanceBy(99);
-    await flushMicrotasks();
-    expect(runs).toEqual([]);
-    clock.advanceBy(1);
-    await flushMicrotasks();
-    expect(runs).toEqual([clock.now()]);
-    engine.dispose();
-    expect(clock.pendingTimers()).toBe(0);
-  });
+  // A later same-mode deadline never moves the retry; an earlier one rearms it.
+  it.each([
+    [100, 2_000, 100],
+    [2_000, 100, 150],
+  ])(
+    'runs a same-mode retry scheduled at %i ms, then %i ms 50 ms later, at %i ms',
+    async (firstDelayMs, secondDelayMs, dueAtMs) => {
+      const { clock, engine } = setup();
+      const internals = retryInternals(engine);
+      const runs: number[] = [];
+      internals.runScheduledLightingRetry = async () => {
+        runs.push(clock.now());
+      };
+      internals.scheduleRetry(1, firstDelayMs);
+      clock.advanceBy(50);
+      internals.scheduleRetry(1, secondDelayMs);
+      clock.advanceBy(dueAtMs - 51);
+      await flush(12);
+      expect(runs).toEqual([]);
+      clock.advanceBy(1);
+      await flush(12);
+      expect(runs).toEqual([clock.now()]);
+      engine.dispose();
+      expect(clock.pendingTimers()).toBe(0);
+    },
+  );
 
   it('keeps retry fast-path correlation scoped to each mode', async () => {
     const { clock, engine } = setup();
-    const internals = engine as unknown as {
-      fastPathMonotonicOrigins: Map<string, number>;
-      scheduleRetry(
-        revision: number,
-        delayMs: number,
-        eventId?: string,
-        mode?: 'scene' | 'confirmed_empty_off',
-      ): void;
-      terminateFastPathEvent(eventId: string): void;
-      runScheduledLightingRetry(
-        revision: number,
-        mode: 'scene' | 'confirmed_empty_off',
-        eventId?: string,
-      ): Promise<void>;
-    };
+    const internals = retryInternals(engine);
     internals.fastPathMonotonicOrigins.set('scene-event', clock.monotonicNow());
     internals.fastPathMonotonicOrigins.set('empty-event', clock.monotonicNow());
     const runs: Array<{ mode: string; eventId?: string }> = [];
@@ -505,7 +521,7 @@ describe('Lugn deterministic lighting slice', () => {
     internals.scheduleRetry(1, 100, 'empty-event', 'confirmed_empty_off');
     internals.terminateFastPathEvent('scene-event');
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     expect(runs).toEqual([
       { mode: 'scene' },
       { mode: 'confirmed_empty_off', eventId: 'empty-event' },
@@ -516,29 +532,18 @@ describe('Lugn deterministic lighting slice', () => {
 
   it('retries an explicit empty-room light-on after the device recovers', async () => {
     const { adapter, engine } = setup({ deviceIds: ['lighting.desk'] });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     adapter.setAvailable(false);
 
-    await engine.setLighting(
-      'lighting.desk',
-      { power: true },
-      { actor: user, source: 'dashboard' },
-    );
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'unavailable',
-    );
+    await engine.setLighting('lighting.desk', { power: true }, dashboard);
+    expect(device(engine)?.availability).toBe('unavailable');
 
     adapter.setAvailable(true);
     adapter.externalChange('lighting.desk', { power: false });
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
     expect(engine.state.presence.state).toBe('confirmed_empty');
-    engine.dispose();
   });
 
   it('clears the empty-room manual-on exception when a new scene replaces it', async () => {
@@ -552,22 +557,13 @@ describe('Lugn deterministic lighting slice', () => {
         },
       ],
     });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.setLighting(
-      'lighting.desk',
-      { power: true },
-      { actor: user, source: 'dashboard' },
-    );
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.setLighting('lighting.desk', { power: true }, dashboard);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
 
     await engine.activateScene('scene.all_off', user);
 
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
-    engine.dispose();
   });
 
   it('uses the selected scene as the prelight target and leaves excluded lights off', async () => {
@@ -597,11 +593,11 @@ describe('Lugn deterministic lighting slice', () => {
     // the scene has taken ownership.
     adapter.observed.set('lighting.ceiling', { power: false });
     adapter.observed.set('lighting.desk', { power: false });
-    engine.state.lighting.devices['lighting.ceiling']!.observed.power = false;
-    engine.state.lighting.devices['lighting.desk']!.observed.power = false;
+    device(engine, 'lighting.ceiling')!.observed.power = false;
+    device(engine)!.observed.power = false;
     adapter.dispatched.length = 0;
 
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
 
     expect(adapter.dispatched).toEqual([
       expect.objectContaining({
@@ -609,10 +605,7 @@ describe('Lugn deterministic lighting slice', () => {
         values: { power: true, brightness: 24, colorTemperature: 2400 },
       }),
     ]);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
     expect(
@@ -622,7 +615,6 @@ describe('Lugn deterministic lighting slice', () => {
           command.values.power === true,
       ),
     ).toBe(false);
-    engine.dispose();
   });
 
   it.each([0, 500])(
@@ -660,11 +652,7 @@ describe('Lugn deterministic lighting slice', () => {
         replayed = applyStateUpdate(replayed, update);
       });
 
-      const work = engine.handlePrelight({
-        type: 'presence.prelight',
-        active: true,
-        source: 'stl27l',
-      });
+      const work = engine.handlePrelight(prelightEvent(true, 'stl27l'));
 
       expect(adapter.dispatched.map(({ target }) => target)).toEqual(targets);
       expect(dispatchCountsAtPublication.length).toBeGreaterThan(0);
@@ -680,7 +668,6 @@ describe('Lugn deterministic lighting slice', () => {
       expect(engine.state.commands).toHaveLength(7);
       expect(adapter.dispatched.every(({ values }) => values.power)).toBe(true);
       unsubscribe();
-      engine.dispose();
     },
   );
 
@@ -707,10 +694,7 @@ describe('Lugn deterministic lighting slice', () => {
       replayed = applyStateUpdate(replayed, update);
     });
 
-    const entry = engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    const entry = engine.handlePresence(presenceChanged('occupied'));
     expect(adapter.dispatched.map(({ target }) => target)).toEqual(targets);
     expect(dispatchCountsAtPublication.length).toBeGreaterThan(0);
     expect(dispatchCountsAtPublication.every((count) => count === 4)).toBe(
@@ -721,10 +705,7 @@ describe('Lugn deterministic lighting slice', () => {
 
     adapter.dispatched.length = 0;
     dispatchCountsAtPublication.length = 0;
-    const exit = engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    const exit = engine.handlePresence(presenceChanged('confirmed_empty'));
     expect(adapter.dispatched.map(({ target }) => target)).toEqual(targets);
     expect(
       adapter.dispatched.every(({ values }) => values.power === false),
@@ -737,7 +718,6 @@ describe('Lugn deterministic lighting slice', () => {
     await exit;
     expect(replayed).toEqual(engine.state);
     unsubscribe();
-    engine.dispose();
   });
 
   it('finishes prelight initialization before a subscriber confirms occupancy', async () => {
@@ -768,23 +748,16 @@ describe('Lugn deterministic lighting slice', () => {
         )
       ) {
         confirmed = true;
-        handoff = engine.handlePresence({
-          type: 'presence.changed',
-          presence: 'occupied',
-          personCount: 1,
-        });
+        handoff = engine.handlePresence(presenceChanged('occupied', 1));
       }
     });
 
-    const work = engine.handlePrelight({
-      type: 'presence.prelight',
-      active: true,
-    });
+    const work = engine.handlePrelight(prelightEvent(true));
     expect(confirmed).toBe(true);
     clock.advanceBy(100);
     await work;
     await handoff;
-    await flushMicrotasks();
+    await flush(12);
 
     expect(engine.state.presence.state).toBe('occupied');
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
@@ -800,10 +773,9 @@ describe('Lugn deterministic lighting slice', () => {
     );
     const afterHandoff = structuredClone(adapter.dispatched);
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched).toEqual(afterHandoff);
     unsubscribe();
-    engine.dispose();
   });
 
   it('does not dispatch corrective off for stale feedback while restored intent awaits occupancy', () => {
@@ -846,7 +818,6 @@ describe('Lugn deterministic lighting slice', () => {
 
     expect(engine.state.presence.state).toBe('unknown');
     expect(adapter.dispatched).toEqual([]);
-    engine.dispose();
   });
 
   it('selects a configured default scene at startup but applies it only after confirmed occupancy', async () => {
@@ -862,28 +833,19 @@ describe('Lugn deterministic lighting slice', () => {
     });
 
     expect(engine.state.lighting.currentScene).toBe(scene.id);
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).toEqual({});
+    expect(device(engine, 'lighting.ceiling')?.effectiveDesired).toEqual({});
     expect(adapter.dispatched).toEqual([]);
 
     adapter.externalChange('lighting.ceiling', { power: false });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
     expect(adapter.dispatched).toEqual([]);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     expect(adapter.dispatched).toHaveLength(1);
     expect(adapter.dispatched[0]).toMatchObject({
       target: 'lighting.ceiling',
       values: { power: true },
     });
     expect(engine.state.lighting.currentScene).toBe(scene.id);
-    engine.dispose();
   });
 
   it('uses Vardagsljus instead of the legacy static target when no scene is selected', async () => {
@@ -904,7 +866,7 @@ describe('Lugn deterministic lighting slice', () => {
       },
     });
 
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
 
     expect(adapter.dispatched).toEqual([
       expect.objectContaining({
@@ -912,127 +874,76 @@ describe('Lugn deterministic lighting slice', () => {
         values: { power: true, brightness: 55 },
       }),
     ]);
-    engine.dispose();
   });
 
   it('restores a physically off light after an unconfirmed prelight timeout', async () => {
-    const { clock, adapter, engine } = setup({
-      scenes: [
-        {
-          id: 'scene.cozy',
-          name: 'Cozy',
-          lighting: { 'lighting.desk': { power: true, brightness: 24 } },
-        },
-      ],
-      prelight: {
-        targets: { 'lighting.desk': { power: true, brightness: 35 } },
-        maxDurationMs: 1_000,
-      },
+    const { clock, adapter, engine } = await cozyAfterExit({
+      targets: { 'lighting.desk': { power: true, brightness: 35 } },
+      maxDurationMs: 1_000,
     });
-
-    await engine.activateScene('scene.cozy', user);
-    await leaveRoom(engine);
-    adapter.dispatched.length = 0;
     adapter.ignoreNextForTargets.add('lighting.desk');
 
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
-    await engine.handlePrelight({ type: 'presence.prelight', active: false });
+    await engine.handlePrelight(prelightEvent(true));
+    await engine.handlePrelight(prelightEvent(false));
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.dispatched.at(-1)).toMatchObject({
       target: 'lighting.desk',
       values: { power: false },
     });
-    engine.dispose();
   });
 
   it('holds prelight while the preview stays active and bounds the hold', async () => {
-    const { clock, adapter, engine } = setup({
-      scenes: [
-        {
-          id: 'scene.cozy',
-          name: 'Cozy',
-          lighting: { 'lighting.desk': { power: true, brightness: 24 } },
-        },
-      ],
-      prelight: {
-        targets: { 'lighting.desk': { power: true } },
-        maxDurationMs: 1_000,
-        maxHoldMs: 4_000,
-      },
+    const { clock, adapter, engine } = await cozyAfterExit({
+      targets: { 'lighting.desk': { power: true } },
+      maxDurationMs: 1_000,
+      maxHoldMs: 4_000,
     });
-    await engine.activateScene('scene.cozy', user);
-    await leaveRoom(engine);
-    adapter.dispatched.length = 0;
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     const prelightDispatches = adapter.dispatched.length;
     expect(prelightDispatches).toBeGreaterThan(0);
 
     clock.advanceBy(3_999);
-    await flushMicrotasks();
+    await flush(12);
     // A slow approach must not switch off just before its confirmed entry.
     expect(adapter.dispatched).toHaveLength(prelightDispatches);
-    expect(
-      engine.state.diagnostics.some(
-        ({ kind }) => kind === 'presence.prelight_extended',
-      ),
-    ).toBe(true);
+    expect(hasDiagnostic(engine, 'presence.prelight_extended')).toBe(true);
 
     clock.advanceBy(1);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched.at(-1)).toMatchObject({
       target: 'lighting.desk',
       values: { power: false },
     });
-    engine.dispose();
   });
 
   it('restores shortly after an extended preview ends without entry', async () => {
-    const { clock, adapter, engine } = setup({
-      scenes: [
-        {
-          id: 'scene.cozy',
-          name: 'Cozy',
-          lighting: { 'lighting.desk': { power: true, brightness: 24 } },
-        },
-      ],
-      prelight: {
-        targets: { 'lighting.desk': { power: true } },
-        maxDurationMs: 1_000,
-        maxHoldMs: 10_000,
-      },
+    const { clock, adapter, engine } = await cozyAfterExit({
+      targets: { 'lighting.desk': { power: true } },
+      maxDurationMs: 1_000,
+      maxHoldMs: 10_000,
     });
-    await engine.activateScene('scene.cozy', user);
-    await leaveRoom(engine);
-    adapter.dispatched.length = 0;
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     const prelightDispatches = adapter.dispatched.length;
     clock.advanceBy(3_000);
-    await flushMicrotasks();
-    await engine.handlePrelight({ type: 'presence.prelight', active: false });
+    await flush(12);
+    await engine.handlePrelight(prelightEvent(false));
 
     clock.advanceBy(1_999);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched).toHaveLength(prelightDispatches);
     clock.advanceBy(1);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched.at(-1)).toMatchObject({
       target: 'lighting.desk',
       values: { power: false },
     });
-    engine.dispose();
   });
 
   it('hands an extended prelight to confirmed occupancy without switching off', async () => {
     const { clock, adapter, engine } = setup({
-      scenes: [
-        {
-          id: 'scene.cozy',
-          name: 'Cozy',
-          lighting: { 'lighting.desk': { power: true, brightness: 24 } },
-        },
-      ],
+      scenes: [cozyDesk],
       prelight: {
         targets: { 'lighting.desk': { power: true } },
         maxDurationMs: 1_000,
@@ -1042,16 +953,12 @@ describe('Lugn deterministic lighting slice', () => {
     adapter.externalChange('lighting.desk', { power: false });
     adapter.ignoreNextForTargets.add('lighting.desk');
     adapter.dispatched.length = 0;
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     clock.advanceBy(6_000);
-    await flushMicrotasks();
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await flush(12);
+    await engine.handlePresence(presenceChanged('occupied', 1));
     clock.advanceBy(20_000);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(
       engine.state.commands.some(
@@ -1060,37 +967,24 @@ describe('Lugn deterministic lighting slice', () => {
           'Prelight ended before confirmed entry; restoring prior observed intent',
       ),
     ).toBe(false);
-    engine.dispose();
   });
 
   it('lights an approach that started while the previous prelight was restoring', async () => {
-    const { clock, adapter, engine } = setup({
-      scenes: [
-        {
-          id: 'scene.cozy',
-          name: 'Cozy',
-          lighting: { 'lighting.desk': { power: true, brightness: 24 } },
-        },
-      ],
-      prelight: {
-        targets: { 'lighting.desk': { power: true } },
-        maxDurationMs: 1_000,
-      },
+    const { clock, adapter, engine } = await cozyAfterExit({
+      targets: { 'lighting.desk': { power: true } },
+      maxDurationMs: 1_000,
     });
-    await engine.activateScene('scene.cozy', user);
-    await leaveRoom(engine);
-    adapter.dispatched.length = 0;
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
-    await engine.handlePrelight({ type: 'presence.prelight', active: false });
+    await engine.handlePrelight(prelightEvent(true));
+    await engine.handlePrelight(prelightEvent(false));
     adapter.feedbackDelayMs = 500;
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched.at(-1)).toMatchObject({
       target: 'lighting.desk',
       values: { power: false },
     });
 
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     expect(
       engine.state.diagnostics.some(
         ({ details }) => details['reason'] === 'prelight_restore_pending',
@@ -1098,7 +992,7 @@ describe('Lugn deterministic lighting slice', () => {
     ).toBe(true);
     adapter.feedbackDelayMs = 0;
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
 
     const prelightCommands = engine.state.commands.filter(
       ({ reason }) => reason === 'Possible entry: temporary prelight',
@@ -1108,7 +1002,6 @@ describe('Lugn deterministic lighting slice', () => {
       target: 'lighting.desk',
       issuedAt: clock.now(),
     });
-    engine.dispose();
   });
 
   it('keeps prelit lamps on when an older empty-room off retry fires', async () => {
@@ -1124,19 +1017,15 @@ describe('Lugn deterministic lighting slice', () => {
       adapter.dispatched.push(structuredClone(command));
       throw new LightingDeliveryUnknownError('No reply from the lamp');
     };
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.handlePrelight(prelightEvent(true));
     const prelit = engine.state.commands
       .filter(({ reason }) => reason === 'Possible entry: temporary prelight')
       .map(({ target }) => target);
     expect(prelit).toContain('lighting.desk');
 
     clock.advanceBy(2_000);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(
       engine.state.commands.filter(
@@ -1146,7 +1035,6 @@ describe('Lugn deterministic lighting slice', () => {
           prelit.includes(target),
       ),
     ).toEqual([]);
-    engine.dispose();
   });
 
   it('rejects a prelight hold shorter than its maximum duration', () => {
@@ -1166,14 +1054,14 @@ describe('Lugn deterministic lighting slice', () => {
       },
     });
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     const command = engine.state.commands[0]!;
     expect(command.status).toBe('pending');
     clock.advanceBy(2_999);
-    await flushMicrotasks();
+    await flush(12);
     expect(command.status).toBe('pending');
     clock.advanceBy(1);
-    await flushMicrotasks();
+    await flush(12);
     expect(command.status).toBe('cancelled');
     expect(command.diagnosticReason).toBe(
       'No matching lighting feedback before command timeout',
@@ -1186,7 +1074,7 @@ describe('Lugn deterministic lighting slice', () => {
       ),
     ).toBe(true);
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     expect(clock.pendingTimers()).toBeGreaterThan(0);
     engine.dispose();
     expect(clock.pendingTimers()).toBe(0);
@@ -1207,29 +1095,22 @@ describe('Lugn deterministic lighting slice', () => {
     expect(
       engine.state.commands.some((command) => command.id === retired.id),
     ).toBe(false);
-    const before = structuredClone(
-      engine.state.lighting.devices['lighting.desk']!,
-    );
+    const before = structuredClone(device(engine)!);
     await adapter.dispatch(retired);
-    await flushMicrotasks();
-    const after = engine.state.lighting.devices['lighting.desk']!;
+    await flush(12);
+    const after = device(engine)!;
     expect(after.effectiveDesired).toEqual(before.effectiveDesired);
     expect(after.ownership).toEqual(before.ownership);
     expect(after.observed.power).toBe(false);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'command.stale_feedback',
-      ),
-    ).toBe(true);
+    expect(hasDiagnostic(engine, 'command.stale_feedback')).toBe(true);
     await adapter.dispatch({
       id: 'external-unknown',
       target: 'lighting.desk',
       values: { brightness: 7 },
     });
-    await flushMicrotasks();
+    await flush(12);
     expect(after.effectiveDesired.brightness).toBe(7);
     expect(after.ownership.brightness?.kind).toBe('override');
-    engine.dispose();
   });
 
   it('keeps diagnostics and timings bounded and publishes replayable eviction updates', async () => {
@@ -1239,10 +1120,7 @@ describe('Lugn deterministic lighting slice', () => {
       rebuilt = applyStateUpdate(rebuilt, update);
     });
     for (let index = 0; index < 300; index += 1)
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'occupied',
-      });
+      await engine.handlePresence(presenceChanged('occupied'));
     expect(engine.state.timings).toHaveLength(256);
     expect(engine.state.timings[0]?.eventId).toBe('presence-45');
     expect(engine.state.timings.at(-1)?.eventId).toBe('presence-300');
@@ -1250,7 +1128,6 @@ describe('Lugn deterministic lighting slice', () => {
     expect(engine.state.diagnostics[0]!.id).toBeGreaterThan(0);
     expect(rebuilt).toEqual(engine.state);
     unsubscribe();
-    engine.dispose();
   });
 
   it('bounds switch terminal history and retains older pending feedback attribution', async () => {
@@ -1261,6 +1138,7 @@ describe('Lugn deterministic lighting slice', () => {
       switchDeviceIds: ['switch.fan', 'switch.socket'],
       stateHistoryLimit: 2,
     });
+    engines.push(engine);
     switchAdapter.feedbackEnabled = false;
     const pending = await engine.setSwitch('switch.fan', true, { actor: user });
     switchAdapter.feedbackEnabled = true;
@@ -1280,13 +1158,12 @@ describe('Lugn deterministic lighting slice', () => {
     expect(engine.state.switches.devices['switch.fan']!.latestCommandId).toBe(
       pending.id,
     );
-    engine.dispose();
   });
 
   it('converges Cozy and sends no duplicate commands at steady state', async () => {
     const { adapter, engine } = setup();
     await engine.activateScene('scene.cozy', user);
-    expect(engine.state.lighting.devices['lighting.desk']?.observed).toEqual({
+    expect(device(engine)?.observed).toEqual({
       power: true,
       brightness: 30,
       colorTemperature: 2400,
@@ -1300,25 +1177,20 @@ describe('Lugn deterministic lighting slice', () => {
     await engine.reconcileScene();
     await engine.reconcileScene();
     expect(adapter.dispatched).toHaveLength(sent);
-    engine.dispose();
   });
 
   it('measures fast-path decision, dispatch, feedback, and convergence with the local receive origin', async () => {
     const { clock, adapter, engine } = setup({
-      prelight: {
-        targets: { 'lighting.desk': { power: true } },
-      },
+      prelight: { targets: { 'lighting.desk': { power: true } } },
     });
     adapter.feedbackDelayMs = 125;
     clock.advanceBy(20);
 
     const work = engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
+      ...prelightEvent(true, 'stl27l'),
       localReceivedMonotonicAt: 0,
     });
-    await flushMicrotasks();
+    await flush(12);
 
     const timing = engine.state.timings.at(-1);
     expect(timing?.eventReceivedAt).toBe(clock.now());
@@ -1329,63 +1201,42 @@ describe('Lugn deterministic lighting slice', () => {
     expect(timing?.feedbackObservedAt).toBeUndefined();
 
     clock.advanceBy(124);
-    await flushMicrotasks();
+    await flush(12);
     expect(engine.state.timings.at(-1)?.eventToFirstFeedbackMs).toBeUndefined();
 
     clock.advanceBy(1);
-    await flushMicrotasks();
+    await flush(12);
     await work;
-    await flushMicrotasks();
+    await flush(12);
 
     const completed = engine.state.timings.at(-1);
     expect(adapter.dispatched).toHaveLength(1);
     expect(completed?.eventToFirstFeedbackMs).toBe(145);
     expect(completed?.eventToFullConvergenceMs).toBe(145);
-    expect(
-      [
-        completed?.eventToDecisionMs,
-        completed?.eventToFirstDispatchMs,
-        completed?.eventToFirstFeedbackMs,
-        completed?.eventToFullConvergenceMs,
-      ].every((elapsed) => elapsed !== undefined && elapsed >= 0),
-    ).toBe(true);
-    engine.dispose();
   });
 
   it('attributes command-less feedback to the matching fast-path command', async () => {
     const { clock, adapter, engine } = setup({
-      prelight: {
-        targets: { 'lighting.desk': { power: true } },
-      },
+      prelight: { targets: { 'lighting.desk': { power: true } } },
     });
     adapter.feedbackDelayMs = 125;
     clock.advanceBy(20);
     const work = engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
+      ...prelightEvent(true, 'stl27l'),
       localReceivedMonotonicAt: 0,
     });
-    await flushMicrotasks();
+    await flush(12);
 
     clock.advanceBy(70);
-    adapter.externalChange(
-      'lighting.desk',
-      { power: true },
-      {
-        actor: { type: 'home_assistant' },
-        source: 'home_assistant.state_changed',
-      },
-    );
-    await flushMicrotasks();
+    adapter.externalChange('lighting.desk', { power: true }, haFeedback);
+    await flush(12);
 
     expect(engine.state.timings.at(-1)?.eventToFirstFeedbackMs).toBe(90);
     expect(engine.state.timings.at(-1)?.eventToFullConvergenceMs).toBe(90);
     clock.advanceBy(55);
-    await flushMicrotasks();
+    await flush(12);
     await work;
     expect(engine.state.timings.at(-1)?.eventToFirstFeedbackMs).toBe(90);
-    engine.dispose();
   });
 
   it('waits for every configured prelight target before reporting convergence', async () => {
@@ -1400,45 +1251,28 @@ describe('Lugn deterministic lighting slice', () => {
     });
     adapter.feedbackDelayMs = 1_000;
     const work = engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
+      ...prelightEvent(true, 'stl27l'),
       localReceivedMonotonicAt: clock.monotonicNow(),
     });
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched).toHaveLength(2);
 
     clock.advanceBy(100);
-    adapter.externalChange(
-      'lighting.desk',
-      { power: true },
-      {
-        actor: { type: 'home_assistant' },
-        source: 'home_assistant.state_changed',
-      },
-    );
-    await flushMicrotasks();
+    adapter.externalChange('lighting.desk', { power: true }, haFeedback);
+    await flush(12);
     const timing = engine.state.timings.at(-1);
     expect(timing?.feedbackObservedAt).toBeDefined();
     expect(timing?.fullConvergenceAt).toBeUndefined();
     expect(timing?.eventToFullConvergenceMs).toBeUndefined();
 
     clock.advanceBy(100);
-    adapter.externalChange(
-      'lighting.ceiling',
-      { power: true },
-      {
-        actor: { type: 'home_assistant' },
-        source: 'home_assistant.state_changed',
-      },
-    );
-    await flushMicrotasks();
+    adapter.externalChange('lighting.ceiling', { power: true }, haFeedback);
+    await flush(12);
     expect(engine.state.timings.at(-1)?.eventToFullConvergenceMs).toBe(200);
 
     clock.advanceBy(800);
-    await flushMicrotasks();
+    await flush(12);
     await work;
-    engine.dispose();
   });
 
   it('completes confirmed-empty timing from later asynchronous feedback for all lights', async () => {
@@ -1446,41 +1280,23 @@ describe('Lugn deterministic lighting slice', () => {
     adapter.ignoreNextForTargets.add('lighting.ceiling');
     adapter.ignoreNextForTargets.add('lighting.desk');
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
     let timing = engine.state.timings.at(-1);
     expect(timing?.commandDispatchedAt).toBeDefined();
     expect(timing?.feedbackObservedAt).toBeUndefined();
     expect(timing?.fullConvergenceAt).toBeUndefined();
 
-    adapter.externalChange(
-      'lighting.ceiling',
-      { power: false },
-      {
-        actor: { type: 'home_assistant' },
-        source: 'home_assistant.state_changed',
-      },
-    );
-    await flushMicrotasks();
+    adapter.externalChange('lighting.ceiling', { power: false }, haFeedback);
+    await flush(12);
     expect(engine.state.timings.at(-1)?.fullConvergenceAt).toBeUndefined();
 
     clock.advanceBy(25);
-    adapter.externalChange(
-      'lighting.desk',
-      { power: false },
-      {
-        actor: { type: 'home_assistant' },
-        source: 'home_assistant.state_changed',
-      },
-    );
-    await flushMicrotasks();
+    adapter.externalChange('lighting.desk', { power: false }, haFeedback);
+    await flush(12);
     timing = engine.state.timings.at(-1);
     expect(timing?.feedbackObservedAt).toBeDefined();
     expect(timing?.fullConvergenceAt).toBe(clock.now());
     expect(timing?.eventToFullConvergenceMs).toBe(25);
-    engine.dispose();
   });
 
   it('carries an occupied event through its scheduled convergence retry', async () => {
@@ -1499,7 +1315,7 @@ describe('Lugn deterministic lighting slice', () => {
     expect(timing?.commandDispatchedAt).toBeUndefined();
 
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     expect(
       adapter.dispatched.filter(
         (command) => command.target === 'lighting.desk',
@@ -1508,7 +1324,6 @@ describe('Lugn deterministic lighting slice', () => {
     expect(timing?.eventToFirstDispatchMs).toBe(100);
     expect(timing?.eventToFirstFeedbackMs).toBe(100);
     expect(timing?.eventToFullConvergenceMs).toBe(100);
-    engine.dispose();
   });
 
   it('still degrades and cancels an occupied command at the convergence deadline after timing expires', async () => {
@@ -1518,10 +1333,7 @@ describe('Lugn deterministic lighting slice', () => {
     });
     adapter.ignoreNextForTargets.add('lighting.desk');
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     const timing = engine.state.timings.at(-1);
     const command = engine.state.commands.find(
       (entry) => entry.target === 'lighting.desk' && entry.status === 'pending',
@@ -1529,17 +1341,14 @@ describe('Lugn deterministic lighting slice', () => {
     expect(command).toBeDefined();
 
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
 
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    expect(device(engine)?.availability).toBe('degraded');
     expect(
       engine.state.commands.find((entry) => entry.id === command?.id)?.status,
     ).toBe('cancelled');
     expect(timing?.fullConvergenceAt).toBeUndefined();
     expect(timing?.eventToFullConvergenceMs).toBeUndefined();
-    engine.dispose();
   });
 
   it('drops fast-path feedback correlation after its convergence timeout', async () => {
@@ -1548,20 +1357,15 @@ describe('Lugn deterministic lighting slice', () => {
       prelight: { targets: { 'lighting.desk': { power: true } } },
     });
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
     const timing = engine.state.timings.at(-1);
     expect(timing?.eventToFirstDispatchMs).toBe(0);
 
     clock.advanceBy(100);
     adapter.externalChange('lighting.desk', { power: true });
-    await flushMicrotasks();
+    await flush(12);
     expect(timing?.feedbackObservedAt).toBeUndefined();
     expect(timing?.fullConvergenceAt).toBeUndefined();
-    engine.dispose();
   });
 
   it('drops fast-path feedback correlation after an adapter dispatch failure', async () => {
@@ -1569,11 +1373,7 @@ describe('Lugn deterministic lighting slice', () => {
       prelight: { targets: { 'lighting.desk': { power: true } } },
     });
     adapter.setAvailable(false);
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
     const timing = engine.state.timings.at(-1);
     expect(timing?.eventToFirstDispatchMs).toBe(0);
     expect(engine.state.commands.at(-1)?.status).toBe('failed');
@@ -1582,7 +1382,6 @@ describe('Lugn deterministic lighting slice', () => {
     adapter.externalChange('lighting.desk', { power: true });
     expect(timing?.feedbackObservedAt).toBeUndefined();
     expect(timing?.fullConvergenceAt).toBeUndefined();
-    engine.dispose();
   });
 
   it('drops prelight correlation when occupied presence cancels the prelight', async () => {
@@ -1590,64 +1389,28 @@ describe('Lugn deterministic lighting slice', () => {
       prelight: { targets: { 'lighting.desk': { power: true } } },
     });
     adapter.feedbackDelayMs = 100;
-    const prelightWork = engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
-    await flushMicrotasks();
+    const prelightWork = engine.handleEvent(prelightEvent(true, 'stl27l'));
+    await flush(12);
     const prelightTiming = engine.state.timings.at(-1);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     await prelightWork;
 
     expect(prelightTiming?.feedbackObservedAt).toBeUndefined();
     expect(prelightTiming?.fullConvergenceAt).toBeUndefined();
-    engine.dispose();
   });
 
   it('keeps prelight ON through preview-off handoff and confirmed occupancy', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: {
-        'lighting.desk': {
-          power: true as const,
-          brightness: 42,
-          colorTemperature: 3000,
-        },
-      },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
+    const room = entryRoom(warmDesk);
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
 
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: false,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
+    await engine.handleEvent(prelightEvent(false, 'stl27l'));
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 42,
@@ -1656,11 +1419,7 @@ describe('Lugn deterministic lighting slice', () => {
       { power: true, brightness: 42, colorTemperature: 3000 },
     ]);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
 
     expect(adapter.dispatched.map(({ values }) => values)).toEqual([
       { power: true, brightness: 42, colorTemperature: 3000 },
@@ -1670,12 +1429,9 @@ describe('Lugn deterministic lighting slice', () => {
       brightness: 42,
       colorTemperature: 3000,
     });
-    expect(
-      engine.state.diagnostics.some(
-        ({ kind }) => kind === 'presence.prelight_feedback_honored',
-      ),
-    ).toBe(true);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'presence.prelight_feedback_honored')).toBe(
+      true,
+    );
   });
 
   it.each(['occupied', 'timeout'] as const)(
@@ -1698,14 +1454,11 @@ describe('Lugn deterministic lighting slice', () => {
         defaultSceneId: scene.id,
         prelight: { targets: {}, maxDurationMs: 5_000 },
       });
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'confirmed_empty',
-      });
+      await engine.handlePresence(presenceChanged('confirmed_empty'));
       adapter.dispatched.length = 0;
-      await engine.handlePrelight({ type: 'presence.prelight', active: true });
+      await engine.handlePrelight(prelightEvent(true));
       expect(engine.state.commands.at(-1)?.status).toBe('confirmed');
-      await engine.handlePrelight({ type: 'presence.prelight', active: false });
+      await engine.handlePrelight(prelightEvent(false));
 
       // WLED publishes a direct response, then HA events/polls without command IDs.
       for (let second = 0; second < 3; second += 1) {
@@ -1714,7 +1467,7 @@ describe('Lugn deterministic lighting slice', () => {
           actor: { type: 'home_assistant' },
           source: 'wled.state',
         });
-        await flushMicrotasks();
+        await flush(12);
       }
       expect(
         adapter.dispatched
@@ -1724,23 +1477,19 @@ describe('Lugn deterministic lighting slice', () => {
 
       // The exemption belongs only to the lamps participating in this preview.
       adapter.externalChange('lighting.desk', { power: true });
-      await flushMicrotasks();
+      await flush(12);
       expect(adapter.dispatched.at(-1)).toMatchObject({
         target: 'lighting.desk',
         values: { power: false },
       });
 
       if (ending === 'occupied') {
-        await engine.handlePresence({
-          type: 'presence.changed',
-          presence: 'occupied',
-          personCount: 1,
-        });
+        await engine.handlePresence(presenceChanged('occupied', 1));
         clock.advanceBy(3_000);
       } else {
         clock.advanceBy(2_000);
       }
-      await flushMicrotasks();
+      await flush(12);
       expect(adapter.observed.get(target)?.power).toBe(ending === 'occupied');
       expect(
         adapter.dispatched
@@ -1749,11 +1498,10 @@ describe('Lugn deterministic lighting slice', () => {
       ).toEqual(ending === 'occupied' ? [values] : [values, { power: false }]);
       if (ending === 'timeout') {
         adapter.externalChange(target, values);
-        await flushMicrotasks();
+        await flush(12);
         expect(adapter.dispatched.at(-1)?.values).toEqual({ power: false });
         expect(adapter.observed.get(target)?.power).toBe(false);
       }
-      engine.dispose();
     },
   );
 
@@ -1775,12 +1523,8 @@ describe('Lugn deterministic lighting slice', () => {
     internals.defaultSceneOnOccupancy = scene;
     engine.state.lighting.currentScene = null;
     adapter.externalChange('lighting.desk', { power: false, brightness: 0 });
-    await engine.handleEvent({ type: 'presence.prelight', active: true });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handleEvent(prelightEvent(true));
+    await engine.handlePresence(presenceChanged('occupied', 1));
 
     expect(adapter.dispatched.map(({ values }) => values)).toEqual([
       { power: true, brightness: 32 },
@@ -1789,46 +1533,23 @@ describe('Lugn deterministic lighting slice', () => {
       power: true,
       brightness: 32,
     });
-    engine.dispose();
   });
 
   it('dispatches occupied intent before an in-flight timeout restore completes', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: { 'lighting.desk': { power: true as const, brightness: 38 } },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
-    await engine.handleEvent({ type: 'presence.prelight', active: true });
-    await engine.handleEvent({ type: 'presence.prelight', active: false });
+    const room = entryRoom({ power: true, brightness: 38 });
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
+    await engine.handleEvent(prelightEvent(true));
+    await engine.handleEvent(prelightEvent(false));
     adapter.feedbackDelayMs = 500;
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched.at(-1)?.values).toEqual({ power: false });
 
-    const empty = engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    const occupied = engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    const empty = engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    const occupied = engine.handlePresence(presenceChanged('occupied', 1));
     expect(engine.state.presence.state).toBe('occupied');
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched.map(({ values }) => values)).toEqual([
       { power: true, brightness: 38 },
       { power: false },
@@ -1836,9 +1557,9 @@ describe('Lugn deterministic lighting slice', () => {
     ]);
 
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
     await occupied;
     await empty;
 
@@ -1851,43 +1572,14 @@ describe('Lugn deterministic lighting slice', () => {
       power: true,
       brightness: 38,
     });
-    engine.dispose();
   });
 
   it('runs confirmed entry directly through prelight without an intervening OFF', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: {
-        'lighting.desk': {
-          power: true as const,
-          brightness: 42,
-          colorTemperature: 3000,
-        },
-      },
-    };
-    const { adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    const room = entryRoom(warmDesk);
+    const { adapter, engine } = room;
+    await confirmEmpty(room);
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
+    await engine.handlePresence(presenceChanged('occupied', 1));
 
     expect(adapter.dispatched.map(({ values }) => values)).toEqual([
       { power: true, brightness: 42, colorTemperature: 3000 },
@@ -1897,58 +1589,30 @@ describe('Lugn deterministic lighting slice', () => {
       brightness: 42,
       colorTemperature: 3000,
     });
-    engine.dispose();
   });
 
   it('hands an accepted prelight command to occupancy without a duplicate ON', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: {
-        'lighting.desk': {
-          power: true as const,
-          brightness: 42,
-          colorTemperature: 3000,
-        },
-      },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
+    const room = entryRoom(warmDesk, {
       retryDelayMs: 100,
       convergenceTimeoutMs: 1_000,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
     });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
     adapter.ignoreNextForTargets.add('lighting.desk');
 
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
     expect(engine.state.commands.at(-1)?.status).toBe('pending');
     clock.advanceBy(200);
-    await flushMicrotasks();
+    await flush(12);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(adapter.dispatched).toHaveLength(1);
     adapter.externalChange('lighting.desk', {
       power: true,
       brightness: 42,
       colorTemperature: 3000,
     });
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.dispatched).toHaveLength(1);
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
@@ -1966,120 +1630,60 @@ describe('Lugn deterministic lighting slice', () => {
   });
 
   it('hands an identical pending prelight command to an explicitly selected scene', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: {
-        'lighting.desk': {
-          power: true as const,
-          brightness: 42,
-          colorTemperature: 3000,
-        },
-      },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
+    const room = entryRoom(warmDesk, {
       retryDelayMs: 100,
       convergenceTimeoutMs: 1_000,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
     });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handleEvent({ type: 'presence.prelight', active: true });
+    await engine.handleEvent(prelightEvent(true));
     clock.advanceBy(200);
-    await flushMicrotasks();
+    await flush(12);
 
-    await engine.activateScene(scene.id, user, 'dashboard');
+    await engine.activateScene('scene.entry', user, 'dashboard');
     expect(adapter.dispatched).toHaveLength(1);
     expect(adapter.dispatched[0]?.values).toEqual({
       power: true,
       brightness: 42,
       colorTemperature: 3000,
     });
-    engine.dispose();
   });
 
   it('retries an accepted prelight after a short handoff grace without feedback', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: { 'lighting.desk': { power: true as const, brightness: 42 } },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      retryDelayMs: 10_000,
-      convergenceTimeoutMs: 60_000,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
+    const room = entryRoom(
+      { power: true, brightness: 42 },
+      { retryDelayMs: 10_000, convergenceTimeoutMs: 60_000 },
+    );
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
     adapter.ignoreNextForTargets.add('lighting.desk');
 
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(adapter.dispatched).toHaveLength(1);
 
     clock.advanceBy(999);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched).toHaveLength(1);
     clock.advanceBy(1);
-    await flushMicrotasks();
+    await flush(12);
     expect(adapter.dispatched).toHaveLength(2);
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 42,
     });
-    engine.dispose();
   });
 
   it('cleans accepted prelight tracking when commandless feedback confirms its ledger command', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: { 'lighting.desk': { power: true as const, brightness: 42 } },
-    };
-    const { adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
+    const { adapter, engine } = entryRoom({ power: true, brightness: 42 });
     const internals = engine as unknown as {
       acceptedLightingCommandIds: Set<string>;
       inFlightLightingCommandIds: Set<string>;
     };
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
     const command = engine.state.commands.at(-1)!;
     expect(internals.acceptedLightingCommandIds.has(command.id)).toBe(true);
 
@@ -2093,23 +1697,13 @@ describe('Lugn deterministic lighting slice', () => {
     ).toBe('confirmed');
     expect(internals.acceptedLightingCommandIds.has(command.id)).toBe(false);
     expect(internals.inFlightLightingCommandIds.has(command.id)).toBe(false);
-    engine.dispose();
   });
 
   it('retries an unknown prelight delivery after occupancy instead of waiting for command timeout', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: { 'lighting.desk': { power: true as const } },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
-      retryDelayMs: 100,
-      convergenceTimeoutMs: 1_000,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
-    });
+    const { clock, adapter, engine } = entryRoom(
+      { power: true },
+      { retryDelayMs: 100, convergenceTimeoutMs: 1_000 },
+    );
     const dispatch = adapter.dispatch.bind(adapter);
     let failFirstDelivery = true;
     adapter.dispatch = async (command) => {
@@ -2119,76 +1713,35 @@ describe('Lugn deterministic lighting slice', () => {
       }
       await dispatch(command);
     };
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
-    await engine.handleEvent({ type: 'presence.prelight', active: true });
-    expect(
-      engine.state.diagnostics.some(
-        ({ kind }) => kind === 'command.delivery_unknown',
-      ),
-    ).toBe(true);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await confirmEmpty({ adapter, engine });
+    await engine.handleEvent(prelightEvent(true));
+    expect(hasDiagnostic(engine, 'command.delivery_unknown')).toBe(true);
+    await engine.handlePresence(presenceChanged('occupied', 1));
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.dispatched).toHaveLength(1);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
-    engine.dispose();
   });
 
   it('hands off while prelight feedback is still delayed in the adapter', async () => {
-    const scene = {
-      id: 'scene.entry',
-      name: 'Entry',
-      lighting: {
-        'lighting.desk': {
-          power: true as const,
-          brightness: 42,
-          colorTemperature: 3000,
-        },
-      },
-    };
-    const { clock, adapter, engine } = setup({
-      deviceIds: ['lighting.desk'],
-      scenes: [scene],
-      defaultSceneId: scene.id,
+    const room = entryRoom(warmDesk, {
       retryDelayMs: 100,
       convergenceTimeoutMs: 1_000,
-      prelight: { targets: {}, maxDurationMs: 1_000 },
     });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    adapter.dispatched.length = 0;
+    const { clock, adapter, engine } = room;
+    await confirmEmpty(room);
     adapter.feedbackDelayMs = 500;
 
-    const prelightWork = engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
-    await flushMicrotasks();
+    const prelightWork = engine.handleEvent(prelightEvent(true, 'stl27l'));
+    await flush(12);
     expect(engine.state.commands.at(-1)?.status).toBe('pending');
     expect(adapter.dispatched).toHaveLength(1);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(adapter.dispatched).toHaveLength(1);
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
     await prelightWork;
 
     expect(adapter.dispatched).toHaveLength(1);
@@ -2197,9 +1750,11 @@ describe('Lugn deterministic lighting slice', () => {
       brightness: 42,
       colorTemperature: 3000,
     });
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toMatchObject({ power: true, brightness: 42, colorTemperature: 3000 });
+    expect(device(engine)?.effectiveDesired).toMatchObject({
+      power: true,
+      brightness: 42,
+      colorTemperature: 3000,
+    });
     engine.dispose();
     expect(clock.pendingTimers()).toBe(0);
   });
@@ -2218,24 +1773,16 @@ describe('Lugn deterministic lighting slice', () => {
     });
     await engine.activateScene('scene.entry', user);
     adapter.observed.set('lighting.desk', { power: false, brightness: 0 });
-    engine.state.lighting.devices['lighting.desk']!.observed = {
+    device(engine)!.observed = {
       power: false,
       brightness: 0,
     };
     adapter.dispatched.length = 0;
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     adapter.dispatched.length = 0;
 
     for (const active of [true, false, true, false] as const)
-      await engine.handleEvent({
-        type: 'presence.prelight',
-        active,
-        source: 'stl27l',
-      });
+      await engine.handleEvent(prelightEvent(active, 'stl27l'));
 
     expect(
       adapter.dispatched.filter((command) => command.values.power === true),
@@ -2244,7 +1791,7 @@ describe('Lugn deterministic lighting slice', () => {
       adapter.dispatched.filter((command) => command.values.power === false),
     ).toHaveLength(0);
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
     expect(
@@ -2284,18 +1831,10 @@ describe('Lugn deterministic lighting slice', () => {
       prelight: { targets: {}, maxDurationMs: 1_000 },
     });
     await engine.activateScene(prelightScene.id, user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     adapter.dispatched.length = 0;
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handleEvent({
-      type: 'presence.prelight',
-      active: true,
-      source: 'stl27l',
-    });
+    await engine.handleEvent(prelightEvent(true, 'stl27l'));
 
     await engine.activateScene(finalScene.id, user);
     expect(adapter.dispatched.map(({ values }) => values)).toEqual([
@@ -2311,7 +1850,7 @@ describe('Lugn deterministic lighting slice', () => {
       brightness: 80,
       colorTemperature: 3000,
     });
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
@@ -2321,7 +1860,6 @@ describe('Lugn deterministic lighting slice', () => {
     expect(
       adapter.dispatched.some((command) => command.values.power === false),
     ).toBe(false);
-    engine.dispose();
   });
 
   it('drops an unfinished presence correlation when a new scene supersedes it', async () => {
@@ -2331,20 +1869,16 @@ describe('Lugn deterministic lighting slice', () => {
     });
     adapter.ignoreNextForTargets.add('lighting.desk');
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     const presenceTiming = engine.state.timings.at(-1);
     expect(presenceTiming?.eventToFirstDispatchMs).toBeUndefined();
 
     await engine.activateScene('scene.movie', user);
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
     expect(presenceTiming?.eventToFirstDispatchMs).toBeUndefined();
     expect(presenceTiming?.feedbackObservedAt).toBeUndefined();
     expect(presenceTiming?.fullConvergenceAt).toBeUndefined();
-    engine.dispose();
   });
 
   it('turns an external brightness change into a property override only', async () => {
@@ -2358,7 +1892,7 @@ describe('Lugn deterministic lighting slice', () => {
         source: 'remote',
       },
     );
-    const desk = engine.state.lighting.devices['lighting.desk'];
+    const desk = device(engine);
     expect(desk?.effectiveDesired.brightness).toBe(47);
     expect(desk?.ownership.brightness?.kind).toBe('override');
     if (desk?.ownership.brightness?.kind === 'override') {
@@ -2368,12 +1902,7 @@ describe('Lugn deterministic lighting slice', () => {
     expect(desk?.ownership.power?.kind).toBe('scene');
     expect(desk?.ownership.colorTemperature?.kind).toBe('scene');
     expect(desk?.observed.brightness).toBe(47);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'lighting.override',
-      ),
-    ).toBe(true);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'lighting.override')).toBe(true);
   });
 
   it('clears old property overrides when a new scene takes control', async () => {
@@ -2381,13 +1910,12 @@ describe('Lugn deterministic lighting slice', () => {
     await engine.activateScene('scene.cozy', user);
     adapter.externalChange('lighting.desk', { brightness: 47 });
     await engine.activateScene('scene.movie', user);
-    const desk = engine.state.lighting.devices['lighting.desk'];
+    const desk = device(engine);
     expect(desk?.ownership.brightness?.kind).toBe('scene');
     expect(desk?.effectiveDesired.brightness).toBe(0);
     expect(desk?.observed.brightness).toBe(47);
     expect(desk?.observed.power).toBe(false);
     expect(engine.state.lighting.currentScene).toBe('scene.movie');
-    engine.dispose();
   });
 
   it('reapply clears an external override and restores the current baseline', async () => {
@@ -2395,16 +1923,9 @@ describe('Lugn deterministic lighting slice', () => {
     await engine.activateScene('scene.cozy', user);
     adapter.externalChange('lighting.desk', { brightness: 47 });
     await engine.reapplyScene(user);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired
-        .brightness,
-    ).toBe(30);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.brightness
-        ?.kind,
-    ).toBe('scene');
+    expect(device(engine)?.effectiveDesired.brightness).toBe(30);
+    expect(device(engine)?.ownership.brightness?.kind).toBe('scene');
     expect(adapter.observed.get('lighting.desk')?.brightness).toBe(30);
-    engine.dispose();
   });
 
   it('retries ignored commands with backoff and cancels old work on a newer scene', async () => {
@@ -2415,24 +1936,20 @@ describe('Lugn deterministic lighting slice', () => {
     adapter.ignoreNextForTargets.add('lighting.desk');
     await engine.activateScene('scene.cozy', user);
     const oldRevision = engine.state.lighting.sceneRevision;
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.observed.brightness,
-    ).toBeUndefined();
+    expect(device(engine)?.observed.brightness).toBeUndefined();
     expect(
       adapter.dispatched.filter(
         (command) => command.target === 'lighting.desk',
       ),
     ).toHaveLength(1);
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
     expect(
       adapter.dispatched.filter(
         (command) => command.target === 'lighting.desk',
       ),
     ).toHaveLength(2);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.observed.brightness,
-    ).toBe(30);
+    expect(device(engine)?.observed.brightness).toBe(30);
     const deskCommands = engine.state.commands.filter(
       (command) => command.target === 'lighting.desk',
     );
@@ -2443,7 +1960,7 @@ describe('Lugn deterministic lighting slice', () => {
     ).length;
     await engine.activateScene('scene.movie', user);
     clock.advanceBy(1_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(engine.state.lighting.sceneRevision).toBe(oldRevision + 1);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
     expect(
@@ -2451,7 +1968,6 @@ describe('Lugn deterministic lighting slice', () => {
         (command) => command.revision === oldRevision,
       ),
     ).toHaveLength(oldCommandCount);
-    engine.dispose();
   });
 
   it('cancels a scheduled retry when a newer scene is selected', async () => {
@@ -2464,7 +1980,7 @@ describe('Lugn deterministic lighting slice', () => {
     ).length;
     await engine.activateScene('scene.movie', user);
     clock.advanceBy(10_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(
       engine.state.commands.filter(
         (command) => command.revision === oldRevision,
@@ -2477,63 +1993,28 @@ describe('Lugn deterministic lighting slice', () => {
           command.revision === oldRevision && command.status === 'pending',
       ),
     ).toBe(false);
-    engine.dispose();
   });
 
   it('marks an unavailable device degraded after timeout and allows recovery reconciliation', async () => {
-    const { clock, adapter, engine } = setup({
-      retryDelayMs: 250,
-      convergenceTimeoutMs: 1_000,
-    });
-    adapter.setAvailable(false);
-    await engine.activateScene('scene.cozy', user);
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'unavailable',
-    );
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.brightness
-        ?.kind,
-    ).toBe('scene');
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'lighting.override',
-      ),
-    ).toBe(false);
-    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
-      clock.advanceBy(250);
-      await flushMicrotasks();
-    }
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    const { clock, adapter, engine } = await unreachableCozy();
+    expect(device(engine)?.availability).toBe('unavailable');
+    expect(device(engine)?.ownership.brightness?.kind).toBe('scene');
+    expect(hasDiagnostic(engine, 'lighting.override')).toBe(false);
+    await degrade(clock, engine);
     adapter.setAvailable(true);
     await engine.deviceBecameAvailable('lighting.desk');
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'available',
-    );
+    expect(device(engine)?.availability).toBe('available');
     expect(adapter.observed.get('lighting.desk')?.brightness).toBe(30);
-    engine.dispose();
   });
 
   it('starts a fresh bounded scene attempt when lighting feedback recovers a device', async () => {
-    const { clock, adapter, engine } = setup({
-      retryDelayMs: 250,
-      convergenceTimeoutMs: 1_000,
-    });
-    adapter.setAvailable(false);
-    await engine.activateScene('scene.cozy', user);
-    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
-      clock.advanceBy(250);
-      await flushMicrotasks();
-    }
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    const { clock, adapter, engine } = await unreachableCozy();
+    await degrade(clock, engine);
 
     const dispatchCount = adapter.dispatched.length;
     adapter.setAvailable(true);
     adapter.externalChange('lighting.desk', { power: false });
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.dispatched.length).toBeGreaterThan(dispatchCount);
     expect(adapter.dispatched.at(-1)).toMatchObject({
@@ -2541,14 +2022,11 @@ describe('Lugn deterministic lighting slice', () => {
       values: expect.objectContaining({ power: true }),
     });
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'available',
-    );
-    engine.dispose();
+    expect(device(engine)?.availability).toBe('available');
   });
 
   it('keeps another light degraded when only one light recovers', async () => {
-    const { clock, adapter, engine } = setup({
+    const { clock, adapter, engine } = await unreachableCozy({
       deviceIds: ['lighting.ceiling', 'lighting.desk'],
       scenes: [
         {
@@ -2560,34 +2038,19 @@ describe('Lugn deterministic lighting slice', () => {
           },
         },
       ],
-      retryDelayMs: 250,
-      convergenceTimeoutMs: 1_000,
     });
-    adapter.setAvailable(false);
-    await engine.activateScene('scene.cozy', user);
-    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
-      clock.advanceBy(250);
-      await flushMicrotasks();
-    }
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    await degrade(clock, engine);
 
     adapter.setAvailable(true);
     adapter.externalChange('lighting.ceiling', { power: false });
-    await flushMicrotasks();
+    await flush(12);
 
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.availability,
-    ).toBe('available');
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
-    engine.dispose();
+    expect(device(engine, 'lighting.ceiling')?.availability).toBe('available');
+    expect(device(engine)?.availability).toBe('degraded');
   });
 
   it('retries a degraded light when a new scene revision is selected', async () => {
-    const { clock, adapter, engine } = setup({
+    const { clock, adapter, engine } = await unreachableCozy({
       deviceIds: ['lighting.desk'],
       scenes: [
         {
@@ -2601,18 +2064,8 @@ describe('Lugn deterministic lighting slice', () => {
           lighting: { 'lighting.desk': { power: true, brightness: 80 } },
         },
       ],
-      retryDelayMs: 250,
-      convergenceTimeoutMs: 1_000,
     });
-    adapter.setAvailable(false);
-    await engine.activateScene('scene.cozy', user);
-    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
-      clock.advanceBy(250);
-      await flushMicrotasks();
-    }
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    await degrade(clock, engine);
 
     adapter.setAvailable(true);
     const before = adapter.dispatched.length;
@@ -2623,14 +2076,11 @@ describe('Lugn deterministic lighting slice', () => {
       power: true,
       brightness: 80,
     });
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'available',
-    );
-    engine.dispose();
+    expect(device(engine)?.availability).toBe('available');
   });
 
   it('restarts only the explicitly adjusted degraded light', async () => {
-    const { clock, adapter, engine } = setup({
+    const { clock, adapter, engine } = await unreachableCozy({
       deviceIds: ['lighting.desk'],
       scenes: [
         {
@@ -2639,34 +2089,17 @@ describe('Lugn deterministic lighting slice', () => {
           lighting: { 'lighting.desk': { power: true, brightness: 30 } },
         },
       ],
-      retryDelayMs: 250,
-      convergenceTimeoutMs: 1_000,
     });
-    adapter.setAvailable(false);
-    await engine.activateScene('scene.cozy', user);
-    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
-      clock.advanceBy(250);
-      await flushMicrotasks();
-    }
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'degraded',
-    );
+    await degrade(clock, engine);
 
     adapter.setAvailable(true);
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.setLighting(
-      'lighting.desk',
-      { brightness: 50 },
-      { actor: user, source: 'dashboard' },
-    );
-    expect(engine.state.lighting.devices['lighting.desk']?.availability).toBe(
-      'available',
-    );
+    await engine.setLighting('lighting.desk', { brightness: 50 }, dashboard);
+    expect(device(engine)?.availability).toBe('available');
     clock.advanceBy(250);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(adapter.observed.get('lighting.desk')?.brightness).toBe(50);
-    engine.dispose();
   });
 
   it('restores current intent when feedback from an older delayed scene arrives late', async () => {
@@ -2686,27 +2119,21 @@ describe('Lugn deterministic lighting slice', () => {
       'hub',
       'request-current',
     );
-    await flushMicrotasks();
+    await flush(12);
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     await currentSceneWork;
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
     clock.advanceBy(900);
-    await flushMicrotasks();
+    await flush(12);
     await oldSceneWork;
-    await flushMicrotasks();
+    await flush(12);
     clock.advanceBy(100);
-    await flushMicrotasks();
+    await flush(12);
     expect(engine.state.lighting.sceneRevision).toBe(oldRevision + 1);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.power?.kind,
-    ).toBe('scene');
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'command.stale_feedback',
-      ),
-    ).toBe(true);
+    expect(device(engine)?.ownership.power?.kind).toBe('scene');
+    expect(hasDiagnostic(engine, 'command.stale_feedback')).toBe(true);
     const currentCommands = engine.state.commands.filter(
       (command) => command.revision === oldRevision + 1,
     );
@@ -2718,23 +2145,14 @@ describe('Lugn deterministic lighting slice', () => {
         (command) => command.requestId === 'request-current',
       ),
     ).toBe(true);
-    engine.dispose();
   });
 
   it('turns lights off on confirmed empty while retaining scene and overrides for a quick return', async () => {
     const { clock, adapter, engine } = setup({ continuityMs: 10_000 });
     await engine.activateScene('scene.cozy', user);
     adapter.externalChange('lighting.desk', { brightness: 47 });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     const exitTiming = engine.state.timings.at(-1);
     expect(exitTiming?.commandDispatchedAt).toBeDefined();
     expect(exitTiming?.feedbackObservedAt).toBeDefined();
@@ -2742,20 +2160,10 @@ describe('Lugn deterministic lighting slice', () => {
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired
-        .brightness,
-    ).toBe(47);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.brightness
-        ?.kind,
-    ).toBe('override');
+    expect(device(engine)?.effectiveDesired.brightness).toBe(47);
+    expect(device(engine)?.ownership.brightness?.kind).toBe('override');
     clock.advanceBy(5_000);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(true);
     expect(adapter.observed.get('lighting.desk')?.brightness).toBe(47);
@@ -2764,26 +2172,17 @@ describe('Lugn deterministic lighting slice', () => {
     expect(occupiedTiming?.commandDispatchedAt).toBeDefined();
     expect(occupiedTiming?.feedbackObservedAt).toBeDefined();
     expect(occupiedTiming?.fullConvergenceAt).toBeDefined();
-    engine.dispose();
   });
 
   it('continues a confirmed-empty off retry after presence becomes unknown', async () => {
     const { clock, adapter, engine } = setup({ retryDelayMs: 500 });
     await engine.activateScene('scene.cozy', user);
     adapter.ignoreNextForTargets.add('lighting.desk');
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-      personCount: null,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.handlePresence(presenceChanged('unknown', null));
 
     clock.advanceBy(500);
-    await flushMicrotasks();
+    await flush(12);
 
     expect(engine.state.presence.state).toBe('unknown');
     expect(
@@ -2793,144 +2192,76 @@ describe('Lugn deterministic lighting slice', () => {
       ),
     ).toHaveLength(2);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
-    engine.dispose();
   });
 
   it('corrects a lighting power-on observation while still physically empty through unknown', async () => {
     const { adapter, engine } = setup();
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-      personCount: null,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.handlePresence(presenceChanged('unknown', null));
 
     adapter.externalChange('lighting.desk', { power: true });
 
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.ownership.power?.kind,
-    ).toBe('scene');
-    engine.dispose();
+    expect(device(engine)?.ownership.power?.kind).toBe('scene');
   });
 
   it('does not treat unknown as empty or clear continuity memory', async () => {
     const { adapter, engine } = setup({ continuityMs: 10_000 });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
     const expiration = engine.state.presence.continuityExpiresAt;
     const commandsBeforeUnknown = engine.state.commands.length;
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
     expect(engine.state.presence.continuityExpiresAt).toBe(expiration);
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
     expect(engine.state.commands).toHaveLength(commandsBeforeUnknown);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'presence.returned',
-      ),
-    ).toBe(true);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'presence.returned')).toBe(true);
   });
 
   it('does not start a new empty continuity window after an unknown gap', async () => {
     const { clock, adapter, engine } = setup({ continuityMs: 10_000 });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
 
     const originalExpiry = engine.state.presence.continuityExpiresAt;
     const timingCount = engine.state.timings.length;
     const commandCount = engine.state.commands.length;
     clock.advanceBy(4_000);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
 
     expect(engine.state.presence.continuityExpiresAt).toBe(originalExpiry);
     expect(engine.state.timings).toHaveLength(timingCount);
     expect(engine.state.commands).toHaveLength(commandCount);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
-    engine.dispose();
   });
 
   it('treats occupied through unknown to confirmed empty as a real exit', async () => {
     const { clock, engine } = setup({ continuityMs: 10_000 });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     clock.advanceBy(4_000);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
 
     expect(engine.state.presence.continuityExpiresAt).toBe(
       clock.now() + 10_000,
     );
-    expect(
-      engine.state.diagnostics.some((entry) => entry.kind === 'presence.empty'),
-    ).toBe(true);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'presence.empty')).toBe(true);
   });
 
   it('expires continuity on time while unknown and keeps the remembered lighting', async () => {
     const { clock, engine } = setup({ continuityMs: 1_000 });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
     const expiration = engine.state.presence.continuityExpiresAt;
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-    });
+    await engine.handlePresence(presenceChanged('unknown'));
     const snapshot = engine.stream.resume(null, engine.state);
     expect(snapshot.kind).toBe('snapshot');
     if (snapshot.kind !== 'snapshot')
@@ -2946,9 +2277,9 @@ describe('Lugn deterministic lighting slice', () => {
     expect(expiration).toBe(clock.now());
     expect(engine.state.presence.continuityExpiresAt).toBeNull();
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
-    expect(
-      engine.state.lighting.devices['lighting.ceiling']?.effectiveDesired,
-    ).not.toEqual({});
+    expect(device(engine, 'lighting.ceiling')?.effectiveDesired).not.toEqual(
+      {},
+    );
     const expiryUpdate = updates.find((update) =>
       update.patch.diagnostics?.some(
         (diagnostic) => diagnostic.kind === 'continuity.expired',
@@ -2962,7 +2293,6 @@ describe('Lugn deterministic lighting slice', () => {
     ).toEqual(engine.state);
 
     unsubscribe();
-    engine.dispose();
   });
 
   it('restores the last scene and its adjustments after a long absence, not the default', async () => {
@@ -2985,35 +2315,22 @@ describe('Lugn deterministic lighting slice', () => {
     });
     await engine.activateScene('scene.cozy', user);
     adapter.externalChange('lighting.desk', { brightness: 47 });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
 
     clock.advanceBy(6 * 60 * 60_000);
-    await flushMicrotasks();
+    await flush(12);
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
     expect(engine.defaultScenePending).toBe(false);
     expect(adapter.observed.get('lighting.desk')?.power).toBe(false);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
 
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 47,
     });
-    engine.dispose();
   });
 
   it.each([
@@ -3052,21 +2369,13 @@ describe('Lugn deterministic lighting slice', () => {
         defaultSceneId: 'scene.default',
       });
       await engine.activateScene(scene.id, user);
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'confirmed_empty',
-        personCount: 0,
-      });
+      await engine.handlePresence(presenceChanged('confirmed_empty', 0));
       clock.advanceBy(1_000);
-      await flushMicrotasks();
+      await flush(12);
 
       expect(engine.state.lighting.currentScene).toBe(scene.id);
       expect(engine.defaultScenePending).toBe(false);
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'occupied',
-        personCount: 1,
-      });
+      await engine.handlePresence(presenceChanged('occupied', 1));
       expect(engine.state.lighting.currentScene).toBe(scene.id);
       if (scene.id === 'scene.all_off') {
         expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
@@ -3078,15 +2387,11 @@ describe('Lugn deterministic lighting slice', () => {
         });
         expect(adapter.observed.get('lighting.ceiling')?.power).toBe(false);
       }
-      engine.dispose();
     },
   );
 
   it('retains an explicit sleep scene from an expired persisted intent', async () => {
-    const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      adapter,
+    const { adapter, engine } = setup({
       deviceIds: ['lighting.desk'],
       scenes: [
         {
@@ -3104,7 +2409,7 @@ describe('Lugn deterministic lighting slice', () => {
       restoredLightingIntent: {
         currentScene: 'scene.sleep',
         sceneRevision: 4,
-        continuityExpiresAt: clock.now() - 1,
+        continuityExpiresAt: NOON - 1,
         devices: {
           'lighting.desk': {
             baselineDesired: { power: true, brightness: 2 },
@@ -3115,7 +2420,7 @@ describe('Lugn deterministic lighting slice', () => {
                 kind: 'override',
                 actor: user,
                 reason: 'temporary',
-                createdAt: clock.now() - 100,
+                createdAt: NOON - 100,
               },
             },
           },
@@ -3125,27 +2430,20 @@ describe('Lugn deterministic lighting slice', () => {
 
     expect(engine.state.lighting.currentScene).toBe('scene.sleep');
     expect(engine.defaultScenePending).toBe(false);
-    expect(
-      engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
-    ).toEqual({ power: true, brightness: 17 });
-    expect(adapter.dispatched).toEqual([]);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
+    expect(device(engine)?.effectiveDesired).toEqual({
+      power: true,
+      brightness: 17,
     });
+    expect(adapter.dispatched).toEqual([]);
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 17,
     });
-    engine.dispose();
   });
 
   it('reasserts an expired persisted all-off scene during unknown state seeding', async () => {
-    const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      adapter,
+    const { adapter, engine } = setup({
       deviceIds: ['lighting.desk'],
       scenes: [
         {
@@ -3157,7 +2455,7 @@ describe('Lugn deterministic lighting slice', () => {
       restoredLightingIntent: {
         currentScene: 'scene.all_off',
         sceneRevision: 4,
-        continuityExpiresAt: clock.now() - 1,
+        continuityExpiresAt: NOON - 1,
         devices: {
           'lighting.desk': {
             baselineDesired: { power: false },
@@ -3169,7 +2467,7 @@ describe('Lugn deterministic lighting slice', () => {
     });
 
     adapter.externalChange('lighting.desk', { power: true });
-    await flushMicrotasks();
+    await flush(12);
 
     expect(engine.state.presence.state).toBe('unknown');
     expect(adapter.dispatched).toContainEqual(
@@ -3178,153 +2476,80 @@ describe('Lugn deterministic lighting slice', () => {
         values: { power: false },
       }),
     );
-    engine.dispose();
   });
 
   it('activates the default on a night entry and keeps it through dawn', async () => {
-    const clock = new FakeClock(Date.parse('2026-09-30T05:55:00+02:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      adapter,
-      deviceIds: ['lighting.ceiling'],
-      scenes: [
-        {
-          id: 'scene.default',
-          name: 'Default',
-          lighting: { 'lighting.ceiling': { power: true, brightness: 60 } },
-        },
-      ],
-      defaultSceneId: 'scene.default',
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    const { clock, adapter, engine } = setup(
+      {
+        deviceIds: ['lighting.ceiling'],
+        scenes: [
+          {
+            id: 'scene.default',
+            name: 'Default',
+            lighting: { 'lighting.ceiling': { power: true, brightness: 60 } },
+          },
+        ],
+        defaultSceneId: 'scene.default',
+      },
+      '2026-09-30T05:55:00+02:00',
+    );
+    await engine.handlePresence(presenceChanged('occupied', 1));
     clock.advanceBy(5 * 60_000);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(engine.defaultScenePending).toBe(false);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
     expect(adapter.dispatched).toHaveLength(1);
 
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-      personCount: 0,
-    });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(engine.state.lighting.currentScene).toBe('scene.default');
     expect(engine.defaultScenePending).toBe(false);
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
-    engine.dispose();
   });
 
-  it('cancels the continuity expiry when occupied returns before the deadline', async () => {
+  it.each([
+    ['cancels the continuity expiry when occupied returns before', 999],
+    ['ends the visit exactly at', 1_000],
+  ])('%s the deadline and keeps the lighting', async (_name, awayMs) => {
     const { clock, adapter, engine } = setup({ continuityMs: 1_000 });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
-    clock.advanceBy(999);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
-    clock.advanceBy(1);
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
+    clock.advanceBy(awayMs);
+    await engine.handlePresence(presenceChanged('occupied', 1));
+    clock.advanceBy(1_000 - awayMs);
 
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
     expect(engine.state.presence.continuityExpiresAt).toBeNull();
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'continuity.expired',
-      ),
-    ).toBe(false);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'continuity.expired')).toBe(awayMs === 1_000);
   });
 
   it('cancels the continuity expiry when the engine is disposed', async () => {
     const { clock, engine } = setup({ continuityMs: 1_000 });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
+    await engine.handlePresence(presenceChanged('confirmed_empty'));
     const revision = engine.state.revision;
     engine.dispose();
     clock.advanceBy(1_000);
 
     expect(engine.state.revision).toBe(revision);
     expect(engine.state.lighting.currentScene).toBe('scene.cozy');
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'continuity.expired',
-      ),
-    ).toBe(false);
+    expect(hasDiagnostic(engine, 'continuity.expired')).toBe(false);
   });
 
   it('does not shut off the room or create a new visit for occupied-to-unknown recovery', async () => {
     const { adapter, engine } = setup();
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     const sceneRevision = engine.state.lighting.sceneRevision;
     const commandCount = engine.state.commands.length;
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'unknown',
-      personCount: null,
-    });
+    await engine.handlePresence(presenceChanged('unknown', null));
     expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
     expect(engine.state.presence.continuityExpiresAt).toBeNull();
     expect(engine.state.commands).toHaveLength(commandCount);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-      personCount: 1,
-    });
+    await engine.handlePresence(presenceChanged('occupied', 1));
     expect(engine.state.lighting.sceneRevision).toBe(sceneRevision);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'presence.returned',
-      ),
-    ).toBe(false);
-    engine.dispose();
-  });
-
-  it('ends the visit exactly at the continuity deadline and keeps the lighting', async () => {
-    const { clock, adapter, engine } = setup({ continuityMs: 1_000 });
-    await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
-    clock.advanceBy(1_000);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
-    expect(engine.state.lighting.currentScene).toBe('scene.cozy');
-    expect(adapter.observed.get('lighting.ceiling')?.power).toBe(true);
-    expect(
-      engine.state.diagnostics.some(
-        (entry) => entry.kind === 'continuity.expired',
-      ),
-    ).toBe(true);
-    engine.dispose();
+    expect(hasDiagnostic(engine, 'presence.returned')).toBe(false);
   });
 
   it('keeps event revisions monotonic and resyncs clients after history gaps', async () => {
@@ -3338,10 +2563,7 @@ describe('Lugn deterministic lighting slice', () => {
       updates.push(update);
     });
     await engine.activateScene('scene.cozy', user);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    await engine.handlePresence(presenceChanged('occupied'));
     expect(
       deliveries.every(
         (revision, index) => index === 0 || revision > deliveries[index - 1]!,
@@ -3365,7 +2587,6 @@ describe('Lugn deterministic lighting slice', () => {
     const gap = engine.stream.resume(0, engine.state);
     expect(gap.kind).toBe('snapshot');
     unsubscribe();
-    engine.dispose();
   });
 
   it('validates capability inputs and returns typed operation results', async () => {
@@ -3397,6 +2618,5 @@ describe('Lugn deterministic lighting slice', () => {
     );
     expect(response).toEqual({ sceneRevision: 1 });
     expect(engine.state.commands[0]?.requestId).toBe('req-1');
-    engine.dispose();
   });
 });

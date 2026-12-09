@@ -1,0 +1,31 @@
+name: Hub pointer agent
+on:
+  push:
+    branches: [main]
+    paths: ['agents/linux/hub-pointer/**', '.github/workflows/hub-pointer.yml']
+  pull_request:
+    paths: ['agents/linux/hub-pointer/**', '.github/workflows/hub-pointer.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: agents/linux/hub-pointer
+jobs:
+  validate:
+    name: hub-pointer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agents/linux/hub-pointer
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

@@ -11,7 +11,7 @@ Lugn is a local Node.js/TypeScript room-control service with a Linux desktop age
 
 ## Commands
 
-- `npm run check` runs format, lint, typecheck and tests; `npm test` runs vitest plus the install-script tests.
+- `npm run check` runs format, lint, typecheck and tests; `npm test` runs vitest plus the install-script tests; `npm run test:coverage` writes a v8 coverage report to `coverage/`. Shared test builders and fakes are in `tests/support/` ([TESTING](docs/TESTING.md#test-layout-and-ci)).
 - `npm run config:check` validates a config; `npm run build` compiles `src/` to `dist/`.
 - Rust crates: build and test commands are in each crate's `README.md`.
 

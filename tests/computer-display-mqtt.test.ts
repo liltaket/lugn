@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   ComputerDisplayAckSchema,
   ComputerDisplayCommandSchema,
@@ -8,8 +8,8 @@ import {
   type ComputerDisplayAck,
   type ComputerDisplayState,
 } from '../src/adapters/computer-display-mqtt.js';
-import type { ComputerPlaybackMqttPort } from '../src/adapters/computer-playback-mqtt.js';
 import { FakeClock } from '../src/core/clock.js';
+import { FakeMqttPort } from './support/mqtt.js';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const CONNECTION = '22222222-2222-4222-8222-222222222222';
@@ -63,29 +63,9 @@ function ackFor(
     ...overrides,
   };
 }
-class Port implements ComputerPlaybackMqttPort {
-  handlers = new Map<
-    string,
-    (topic: string, payload: unknown, metadata: { retain: boolean }) => void
-  >();
-  publish = vi
-    .fn<ComputerPlaybackMqttPort['publish']>()
-    .mockResolvedValue(undefined);
-  subscribe(
-    topic: string,
-    _options: { qos: 0 | 1 },
-    handler: (
-      topic: string,
-      payload: unknown,
-      metadata: { retain: boolean },
-    ) => void,
-  ): () => void {
-    this.handlers.set(topic, handler);
-    return () => this.handlers.delete(topic);
-  }
+class Port extends FakeMqttPort {
   emit(suffix: 'state' | 'ack', payload: unknown, retain = false): void {
-    const topic = `${ROOT}/${suffix}`;
-    this.handlers.get(topic)?.(topic, JSON.stringify(payload), { retain });
+    this.deliver(`${ROOT}/${suffix}`, payload, retain);
   }
   lastCommand() {
     const call = this.publish.mock.calls.at(-1)!;
@@ -135,10 +115,10 @@ describe('ComputerDisplayMqttAdapter', () => {
     ).toBeTruthy();
   });
 
-  it('is unusable until a live state arrives; retained state only seeds', () => {
+  it('is unusable until a live state arrives; retained state only seeds', async () => {
     port.emit('state', state(), true);
     expect(adapter.getSnapshot()?.fresh).toBe(false);
-    expect(adapter.sendCommand('off')).rejects.toThrow('no fresh usable');
+    await expect(adapter.sendCommand('off')).rejects.toThrow('no fresh usable');
     port.emit('state', state({ sequence: 2 }));
     expect(adapter.getSnapshot()?.fresh).toBe(true);
   });

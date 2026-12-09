@@ -1,5 +1,4 @@
 import { request } from 'node:http';
-import { createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, expect, it } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
@@ -7,6 +6,7 @@ import { CapabilityRegistry } from '../src/application/capabilities.js';
 import { FakeClock } from '../src/core/clock.js';
 import { LugnDisplayServer } from '../src/runtime/display-server.js';
 import type { PhotoLibrary } from '../src/runtime/photo-library.js';
+import { freePort } from './support/net.js';
 
 const hubToken = 'a'.repeat(32);
 const id = 'A'.repeat(24);
@@ -16,12 +16,7 @@ afterEach(async () => {
 });
 
 async function setup(withLibrary: boolean) {
-  const finder = createServer();
-  await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
-  const address = finder.address();
-  if (!address || typeof address === 'string') throw new Error('no port');
-  const port = address.port;
-  await new Promise<void>((resolve) => finder.close(() => resolve()));
+  const port = await freePort();
   const engine = new LugnEngine(new FakeClock());
   const library = {
     snapshot: () => ({

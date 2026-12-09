@@ -63,15 +63,6 @@ describe('CommandLedger', () => {
 
   it('supports cancellation and invalidation with diagnostic reasons', () => {
     const ledger = new CommandLedger(new FakeClock(10));
-    const input = {
-      target: 'lighting.desk',
-      controller: 'lighting.desk',
-      revision: 3,
-      desired: { power: true },
-      source: 'test',
-      reason: 'test command',
-      actor: { type: 'automation' as const },
-    };
     const cancelled = ledger.issue(input);
     const invalidated = ledger.issue(input);
 
@@ -108,30 +99,16 @@ describe('CommandLedger', () => {
     const old = ledger.issue({ ...input, desired: { brightness: 20 } });
     clock.advanceBy(30_000);
     ledger.supersedePending('Superseded by scene revision 4');
+    const match = (brightness: number, afterMs: number) =>
+      ledger.recentSupersededMatch(
+        input.target,
+        'brightness',
+        brightness,
+        clock.now() + afterMs,
+      );
 
-    expect(
-      ledger.recentSupersededMatch(
-        input.target,
-        'brightness',
-        20,
-        clock.now() + 2_000,
-      ),
-    ).toBe(old);
-    expect(
-      ledger.recentSupersededMatch(
-        input.target,
-        'brightness',
-        20,
-        clock.now() + 10_001,
-      ),
-    ).toBeUndefined();
-    expect(
-      ledger.recentSupersededMatch(
-        input.target,
-        'brightness',
-        30,
-        clock.now() + 2_000,
-      ),
-    ).toBeUndefined();
+    expect(match(20, 2_000)).toBe(old);
+    expect(match(20, 10_001)).toBeUndefined();
+    expect(match(30, 2_000)).toBeUndefined();
   });
 });

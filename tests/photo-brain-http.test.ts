@@ -1,21 +1,13 @@
-import { createServer, type AddressInfo } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
-import { LugnHttpServer } from '../src/runtime/http-server.js';
-import {
-  IntelError,
-  parseBundle,
-} from '../src/runtime/photo-intel/intel-store.js';
+import { parseBundle } from '../src/runtime/photo-intel/intel-store.js';
 import type {
   BrainAlbum,
   PhotoBrainApi,
   PhotoLibrary,
 } from '../src/runtime/photo-library.js';
+import { startHttpServer } from './support/photo-camera.js';
 
 const TOKEN = 'local-test-token';
 const PICTURE = 'a'.repeat(24);
@@ -63,16 +55,12 @@ const BUNDLE = {
   },
 };
 
-describe('the photo brain API', () => {
-  let server: LugnHttpServer | undefined;
-  let engine: LugnEngine | undefined;
-  afterEach(async () => {
-    await server?.stop();
-    engine?.dispose();
-    server = undefined;
-    engine = undefined;
-  });
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
 
+describe('the photo brain API', () => {
   async function start(
     options: {
       token?: string | null;
@@ -80,16 +68,6 @@ describe('the photo brain API', () => {
       albumFails?: boolean;
     } = {},
   ) {
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const clock = new FakeClock();
-    engine = new LugnEngine(clock, {
-      deviceIds: ['lighting.ceiling'],
-      scenes: [],
-      adapter: new SimulatedLightingAdapter(clock),
-    });
     const received: unknown[] = [];
     const api: PhotoBrainApi = {
       album: async () => {
@@ -121,17 +99,11 @@ describe('the photo brain API', () => {
       peopleApi: () => undefined,
     } as unknown as PhotoLibrary;
     const token = options.token === undefined ? TOKEN : options.token;
-    server = new LugnHttpServer({
-      host: '127.0.0.1',
-      port,
+    const { port, base: origin } = await startHttpServer(cleanups, {
       ...(token === null ? {} : { bearerToken: token }),
-      engine,
-      capabilities: new CapabilityRegistry(engine),
-      integrations: () => ({}),
       photoLibrary: library,
     });
-    await server.start();
-    const base = `http://127.0.0.1:${port}/photo-brain/v1`;
+    const base = `${origin}/photo-brain/v1`;
     const auth = { Authorization: `Bearer ${TOKEN}` };
     const put = (
       body: Uint8Array | string,
@@ -161,7 +133,6 @@ describe('the photo brain API', () => {
     expect(
       (await fetch(`${base}/intel`, { method: 'PUT', body: '{}' })).status,
     ).toBe(401);
-    await server!.stop();
     const open = await start({ token: null });
     const response = await fetch(`${open.base}/album`);
     expect(response.status).toBe(503);
@@ -200,7 +171,6 @@ describe('the photo brain API', () => {
     });
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: 'album_unavailable' });
-    await server!.stop();
     const off = await start({ brain: false });
     const none = await fetch(`${off.base}/state`, { headers: off.auth });
     expect(none.status).toBe(404);
@@ -237,7 +207,6 @@ describe('the photo brain API', () => {
         .status,
     ).toBe(415);
     expect(received).toHaveLength(2);
-    expect(IntelError).toBeDefined();
   });
 
   it('stops inflating at 64 MB, so a small gzip bomb is refused', async () => {

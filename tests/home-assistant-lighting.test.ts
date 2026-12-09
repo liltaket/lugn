@@ -16,14 +16,14 @@ const config = {
   },
 };
 
-function setup(response = new Response(null, { status: 200 })) {
+function setup(answer: () => Response = () => new Response(null)) {
   const requests: Array<{ url: string; init?: RequestInit }> = [];
   const transport: typeof fetch = async (input, init) => {
     requests.push({
       url: String(input),
       ...(init === undefined ? {} : { init }),
     });
-    return response;
+    return answer();
   };
   const clock = new FakeClock(1_234);
   const adapter = new HomeAssistantLightingAdapter(config, transport, clock);
@@ -55,7 +55,7 @@ describe('Home Assistant lighting adapter', () => {
       Accept: 'application/json',
       'Content-Type': 'application/json',
     });
-    expect(JSON.parse(requestBody(requests[0]?.init?.body))).toEqual({
+    expect(sentBody(requests[0])).toEqual({
       entity_id: 'light.study_desk',
       brightness_pct: 37,
       color_temp_kelvin: 2_700,
@@ -63,7 +63,7 @@ describe('Home Assistant lighting adapter', () => {
     expect(requests[1]?.url).toBe(
       'http://home-assistant.test:8123/api/services/light/turn_off',
     );
-    expect(JSON.parse(requestBody(requests[1]?.init?.body))).toEqual({
+    expect(sentBody(requests[1])).toEqual({
       entity_id: 'light.study_desk',
     });
   });
@@ -74,11 +74,11 @@ describe('Home Assistant lighting adapter', () => {
     await adapter.dispatch({ ...command({ power: true }), immediate: true });
     await adapter.dispatch({ ...command({ power: false }), immediate: true });
 
-    expect(JSON.parse(requestBody(requests[0]?.init?.body))).toEqual({
+    expect(sentBody(requests[0])).toEqual({
       entity_id: 'light.study_desk',
       transition: 0.1,
     });
-    expect(JSON.parse(requestBody(requests[1]?.init?.body))).toEqual({
+    expect(sentBody(requests[1])).toEqual({
       entity_id: 'light.study_desk',
     });
   });
@@ -98,14 +98,14 @@ describe('Home Assistant lighting adapter', () => {
 
     expect(
       requests.map(
-        (request) => JSON.parse(requestBody(request.init?.body)).transition,
+        (request) => (sentBody(request) as { transition: number }).transition,
       ),
     ).toEqual([0.1, 0.1, 0.1]);
     await adapter.dispatch({
       ...command({ brightness: 43 }),
       transitionMs: 250,
     });
-    expect(JSON.parse(requestBody(requests[3]?.init?.body))).toMatchObject({
+    expect(sentBody(requests[3])).toMatchObject({
       brightness_pct: 43,
       transition: 0.25,
     });
@@ -180,25 +180,17 @@ describe('Home Assistant lighting adapter', () => {
   );
 
   it('reports only safe HTTP details and sanitizes transport errors', async () => {
-    const failedAdapter = new HomeAssistantLightingAdapter(
-      config,
-      async () => new Response(null, { status: 503 }),
-      new FakeClock(),
-    );
+    const failed = setup(() => new Response(null, { status: 503 }));
     await expect(
-      failedAdapter.dispatch(command({ power: true })),
+      failed.adapter.dispatch(command({ power: true })),
     ).rejects.toThrow(
       'Home Assistant light.turn_on returned HTTP 503 for lighting.desk (light.study_desk)',
     );
 
-    const throwingAdapter = new HomeAssistantLightingAdapter(
-      config,
-      async () => {
-        throw new Error(`request failed with Bearer ${token}`);
-      },
-      new FakeClock(),
-    );
-    const transportError = await throwingAdapter
+    const throwing = setup(() => {
+      throw new Error(`request failed with Bearer ${token}`);
+    });
+    const transportError = await throwing.adapter
       .dispatch(command({ power: true }))
       .then(
         () => new Error('Expected transport failure'),
@@ -232,9 +224,10 @@ describe('Home Assistant lighting adapter', () => {
   });
 });
 
-function requestBody(body: unknown): string {
+function sentBody(request: { init?: RequestInit } | undefined): unknown {
+  const body = request?.init?.body;
   if (typeof body !== 'string') throw new Error('Expected a JSON string body');
-  return body;
+  return JSON.parse(body);
 }
 
 describe('Home Assistant lighting over the WebSocket', () => {

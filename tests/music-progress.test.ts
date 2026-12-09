@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
 import { ComputerMqttAdapter } from '../src/adapters/computer-mqtt.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
@@ -9,34 +8,29 @@ import {
 } from '../src/core/computer.js';
 import type { MusicObservation } from '../src/adapters/simulated-music.js';
 import type { PresenceMqttSubscriber } from '../src/runtime/mqttjs-subscriber.js';
+import { haMusicAdapter } from './support/music.js';
 
 function haAdapter() {
-  const adapter = new HomeAssistantMusicAdapter(
-    {
-      baseUrl: 'http://ha.test',
-      token: 'private',
-      entities: { 'music.room': { entityId: 'media_player.room' } },
-    },
-    vi.fn(),
-    new FakeClock(),
-  );
+  const adapter = haMusicAdapter(new FakeClock(), { transport: vi.fn() });
   const seen: MusicObservation[] = [];
   adapter.subscribe((observation) => seen.push(observation));
-  return { adapter, last: () => seen.at(-1)! };
+  const play = (attributes: Record<string, unknown>) =>
+    adapter.acceptState({
+      entity_id: 'media_player.room',
+      state: 'playing',
+      attributes,
+    });
+  return { play, last: () => seen.at(-1)! };
 }
 
 describe('playback position for the Hub progress ring', () => {
   it('reads a Home Assistant position sample only together with a real duration', () => {
-    const { adapter, last } = haAdapter();
-    adapter.acceptState({
-      entity_id: 'media_player.room',
-      state: 'playing',
-      attributes: {
-        media_title: 'Song',
-        media_position: 61.5,
-        media_duration: 200,
-        media_position_updated_at: '2026-11-20T13:45:12.000+00:00',
-      },
+    const { play, last } = haAdapter();
+    play({
+      media_title: 'Song',
+      media_position: 61.5,
+      media_duration: 200,
+      media_position_updated_at: '2026-11-20T13:45:12.000+00:00',
     });
     expect(last().values).toMatchObject({
       positionSeconds: 61.5,
@@ -44,25 +38,17 @@ describe('playback position for the Hub progress ring', () => {
       positionUpdatedAt: Date.parse('2026-11-20T13:45:12.000Z'),
     });
     // The Optical/PC input reports a position without any duration.
-    adapter.acceptState({
-      entity_id: 'media_player.room',
-      state: 'playing',
-      attributes: {
-        media_position: 154,
-        media_duration: null,
-        media_position_updated_at: '2026-11-20T13:45:12.706054+00:00',
-      },
+    play({
+      media_position: 154,
+      media_duration: null,
+      media_position_updated_at: '2026-11-20T13:45:12.706054+00:00',
     });
     expect(last().values.positionSeconds).toBeUndefined();
     expect(last().values.durationSeconds).toBeUndefined();
-    adapter.acceptState({
-      entity_id: 'media_player.room',
-      state: 'playing',
-      attributes: {
-        media_position: 500,
-        media_duration: 200,
-        media_position_updated_at: 'not a time',
-      },
+    play({
+      media_position: 500,
+      media_duration: 200,
+      media_position_updated_at: 'not a time',
     });
     expect(last().values.positionSeconds).toBeUndefined();
   });

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { flush as settle } from './support/async.js';
 import { GoveePresetLightingAdapter } from '../src/adapters/govee-preset-lighting.js';
 import {
   SimulatedLightingAdapter,
@@ -99,9 +100,7 @@ function setup(
   const loop = () => device().govee?.intent.rotation?.effects ?? [];
   return { engine, adapter, clock, device, played, loop };
 }
-async function flush() {
-  for (let i = 0; i < 80; i++) await Promise.resolve();
-}
+const flush = () => settle(80);
 async function tick(clock: FakeClock, duration = 60_000) {
   clock.advanceBy(duration);
   await flush();

@@ -9,6 +9,7 @@ export default tseslint.config(
       'bench/results/**',
       'node_modules/**',
       'agents/linux/target/**',
+      'coverage/**',
     ],
   },
   ...tseslint.configs.recommended,

@@ -1,32 +1,15 @@
-import { createServer } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
 import {
   ExperienceRequestError,
   type ExperienceApi,
 } from '../src/application/experience-api.js';
 import { FakeClock } from '../src/core/clock.js';
-import { LugnDisplayServer } from '../src/runtime/display-server.js';
-
-const cleanups: Array<() => void | Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
+import { startDisplayServer } from './support/hub-server.js';
 
 describe('Hub experience authorization and delivery', () => {
   async function fixture() {
-    const finder = createServer();
-    await new Promise<void>((resolve) =>
-      finder.listen(0, '127.0.0.1', resolve),
-    );
-    const address = finder.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Missing port');
-    const port = address.port;
-    await new Promise<void>((resolve) => finder.close(() => resolve()));
     const engine = new LugnEngine(new FakeClock());
-    cleanups.push(() => engine.dispose());
     let notify: (() => void) | undefined;
     const unsubscribe = vi.fn();
     const snapshot = {
@@ -36,10 +19,8 @@ describe('Hub experience authorization and delivery', () => {
       accepted: true,
     }));
     const onHubScene = vi.fn();
-    const server = new LugnDisplayServer({
+    const { server, origin } = await startDisplayServer(engine, {
       onHubScene,
-      host: '127.0.0.1',
-      port,
       hubs: [
         {
           id: 'bed',
@@ -54,9 +35,6 @@ describe('Hub experience authorization and delivery', () => {
           castHost: '127.0.0.1',
         },
       ],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
       stateStream: engine.stream,
       experience: {
         snapshot: () => snapshot,
@@ -67,9 +45,6 @@ describe('Hub experience authorization and delivery', () => {
         },
       },
     });
-    await server.start();
-    cleanups.push(() => server.stop());
-    const origin = `http://127.0.0.1:${port}`;
     return {
       origin,
       server,
@@ -166,6 +141,55 @@ describe('Hub experience authorization and delivery', () => {
     );
     await reader.cancel();
     await vi.waitFor(() => expect(f.unsubscribe).toHaveBeenCalledOnce());
+  });
+  it('routes bedtime only with an authenticated Hub token and matching origin', async () => {
+    const f = await fixture();
+    const route = `${f.origin}${f.server.pathForHub('bed')}display-api/bedtime`;
+    const body = {
+      action: 'start',
+      wakeTime: '07:30',
+      mode: 'auto',
+      music: false,
+      expectedGeneration: 'generation',
+      requestId: 'request',
+    };
+    expect(
+      (
+        await fetch(route, {
+          method: 'POST',
+          headers: {
+            Origin: 'https://foreign.invalid',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        })
+      ).status,
+    ).toBe(403);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(
+      (
+        await fetch(`${f.origin}/k/${'x'.repeat(32)}/display-api/bedtime`, {
+          method: 'POST',
+          headers: { Origin: f.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      ).status,
+    ).toBe(404);
+    expect(f.request).not.toHaveBeenCalled();
+    const response = await fetch(route, {
+      method: 'POST',
+      headers: { Origin: f.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(200);
+    expect(f.request).toHaveBeenCalledExactlyOnceWith(
+      'routines/bedtime',
+      body,
+      {
+        actor: { type: 'user', id: 'nest-dashboard:bed' },
+        source: 'lugn.cast_dashboard.bed',
+      },
+    );
   });
 
   it('pushes a dial view to every open Hub stream as a named event', async () => {

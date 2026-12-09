@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import { defaultMusicVolumeSettings } from '../src/core/music-volume-settings.js';
+import { browserSource } from './support/browser-script.js';
 
 /** Focused DOM seam runs the real editor handlers, without duplicating draft logic. */
 class Element {
@@ -59,10 +59,7 @@ class Element {
 }
 function editor() {
   const elements = new Map<string, Element>();
-  const html = readFileSync(
-    new URL('../web/index.html', import.meta.url),
-    'utf8',
-  );
+  const html = browserSource('web/index.html');
   const ids = new Set(
     [...html.matchAll(/id="([^"]+)"/g)].map((match) => match[1]),
   );
@@ -114,10 +111,7 @@ function editor() {
         unload.set(type, callback),
     },
   });
-  const script = readFileSync(
-    new URL('../web/app.js', import.meta.url),
-    'utf8',
-  );
+  const script = browserSource('web/app.js');
   runInContext(
     `let volumeSettingsDraft = null, volumeSettingsOriginal = null, volumeSettingsBusy = false, volumePreviewRevision = 0;\n${script.slice(script.indexOf('function settingsElement('))}\nrenderMusicSettings();`,
     context,
@@ -128,6 +122,11 @@ function editor() {
     overview,
     unload,
     run: (code: string) => runInContext(code, context),
+    /** Every later request answers with this body. */
+    respond: (body: unknown, status = 200) =>
+      fetch.mockImplementation(
+        async () => new Response(JSON.stringify(body), { status }),
+      ),
   };
 }
 it('keeps dirty drafts across live updates and supports Cancel and unsaved Reset', async () => {
@@ -153,20 +152,17 @@ it('shows useful validation feedback and retains drafts after failed Save', asyn
   const s = editor();
   s.get('settings-minimum').value = '90';
   await s.get('settings-minimum').fire('input');
-  s.fetch.mockImplementation(
-    async () =>
-      new Response(
-        JSON.stringify({
-          error: 'invalid_request',
-          issues: [
-            {
-              path: 'settings.minimum',
-              message: 'Minimum must not exceed maximum.',
-            },
-          ],
-        }),
-        { status: 400 },
-      ),
+  s.respond(
+    {
+      error: 'invalid_request',
+      issues: [
+        {
+          path: 'settings.minimum',
+          message: 'Minimum must not exceed maximum.',
+        },
+      ],
+    },
+    400,
   );
   await s.get('music-settings-form').fire('submit');
   expect(s.get('settings-status').textContent).toContain(
@@ -181,10 +177,7 @@ it('Save sends the draft and expected original; successful save clears dirty sta
   s.get('settings-enabled').checked = false;
   await s.get('settings-enabled').fire('change');
   const saved = { ...defaultMusicVolumeSettings, enabled: false };
-  s.fetch.mockImplementation(
-    async () =>
-      new Response(JSON.stringify({ settings: saved }), { status: 200 }),
-  );
+  s.respond({ settings: saved });
   await s.get('music-settings-form').fire('submit');
   const init = s.fetch.mock.calls[0]?.[1] as RequestInit;
   expect(JSON.parse(init.body as string)).toEqual({
@@ -209,19 +202,13 @@ it('edits a separate per-player Auto base and passive reduction without applying
     true,
   );
   expect(s.fetch).not.toHaveBeenCalled();
-  s.fetch.mockImplementation(
-    async () =>
-      new Response(
-        JSON.stringify({
-          settings: {
-            ...defaultMusicVolumeSettings,
-            autoBaseVolumes: { 'music.room': 0.45 },
-            passiveMultiPersonReductionEnabled: true,
-          },
-        }),
-        { status: 200 },
-      ),
-  );
+  s.respond({
+    settings: {
+      ...defaultMusicVolumeSettings,
+      autoBaseVolumes: { 'music.room': 0.45 },
+      passiveMultiPersonReductionEnabled: true,
+    },
+  });
   await s.get('music-settings-form').fire('submit');
   expect(
     JSON.parse(s.fetch.mock.calls[0]![1]!.body as string).settings,
@@ -313,10 +300,7 @@ it('saves and disables the explicit per-player mapping without changing Auto bas
   enabled.checked = true;
   await enabled.fire('change');
   const saved = s.run('structuredClone(volumeSettingsDraft)');
-  s.fetch.mockImplementation(
-    async () =>
-      new Response(JSON.stringify({ settings: saved }), { status: 200 }),
-  );
+  s.respond({ settings: saved });
   await s.get('music-settings-form').fire('submit');
   const sent = JSON.parse(s.fetch.mock.calls[0]![1]!.body as string);
   expect(sent.settings.opticalOffsets).toEqual({

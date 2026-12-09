@@ -9,9 +9,9 @@ import { DeviceInfoApi } from '../src/application/device-info-api.js';
 import { FakeClock } from '../src/core/clock.js';
 import { rgbToLinear16 } from '../src/core/lb100.js';
 import { Lb100Controller, Lb100ConfigSchema } from '../src/adapters/lb100.js';
-import { createSocket } from 'node:dgram';
 import { createLb100Transport } from '../src/runtime/lb100-transport.js';
 import { FakeLb100 } from './support/fake-lb100.js';
+import { freeUdpPort } from './support/net.js';
 
 const target = 'lighting.cleverio_bar';
 const other = 'lighting.desk';
@@ -379,15 +379,6 @@ describe('LB100 native strip', () => {
   });
 });
 
-/** A UDP port free right now on 127.0.0.1. */
-async function freePort(): Promise<number> {
-  const socket = createSocket('udp4');
-  await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
-  const port = socket.address().port;
-  await new Promise<void>((resolve) => socket.close(() => resolve()));
-  return port;
-}
-
 describe('LB100 announces (firmware 0.1.25+)', () => {
   const mac = 'D8:1F:12:30:45:9E';
 
@@ -399,7 +390,7 @@ describe('LB100 announces (firmware 0.1.25+)', () => {
     const stranger = new FakeLb100('127.0.0.3');
     stranger.mac = otherMac;
     await stranger.start();
-    const announcePort = await freePort();
+    const announcePort = await freeUdpPort();
     const logs: string[] = [];
     const clock = new FakeClock(1_000);
     const controller = new Lb100Controller(
