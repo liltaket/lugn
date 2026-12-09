@@ -327,6 +327,11 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         data['color_temp_kelvin'] = command.values.colorTemperature;
       // Home Assistant drops this for lights without transition support.
       if (command.immediate) data['transition'] = immediateTransitionSeconds;
+      else if (command.transitionMs !== undefined)
+        data['transition'] = Math.max(
+          immediateTransitionSeconds,
+          command.transitionMs / 1000,
+        );
     }
 
     const isUnreliableCleverioOff =

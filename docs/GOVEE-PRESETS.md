@@ -233,6 +233,17 @@ forces this reset even when Matter already reports all its requested values.
 The API reset carries only color,
 not power or brightness. Ordinary OFF stays local.
 
+The reset is sent once per colour. Lugn remembers the white or RGB it last
+delivered this way and leaves the reset out of a later command with the same
+colour, for example every step of a dial turn, which otherwise each waited on
+a cloud call in the lamp's queue. It is sent again after a colour change, an
+effect, an external handoff, an explicit static scene or preset, a Lugn
+restart, a failed reset, and a lamp report whose colour does not match the
+delivered one. On the H60A6 it is also sent while either zone is not known to
+be lit, since it restores both zones. A vendor scene started in the Govee app
+that Matter does not show therefore survives brightness-only changes until the
+next colour change or scene; such app effects are outside Lugn's handoff.
+
 The engine publishes a session-only `goveeStaticControlId` for that operation.
 It is not saved as scene intent. Manual takeover, a new target generation, OFF,
 confirmed exit and disposal revoke it; the same per-target cancel/drain barrier

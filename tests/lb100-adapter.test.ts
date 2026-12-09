@@ -150,6 +150,14 @@ describe('LB100 native strip', () => {
     // A brightness-only change keeps the colour.
     await s.adapter.dispatch({ id: 'dim', target, values: { brightness: 50 } });
     expect(s.lamp.sent(0x02)).toHaveLength(2);
+    // A command's own fade (the dial's turns) replaces the configured one.
+    await s.adapter.dispatch({
+      id: 'turn',
+      target,
+      values: { brightness: 50 },
+      transitionMs: 100,
+    });
+    expect(s.lamp.sent(0x02).at(-1)!.readUInt16LE(13)).toBe(100);
     expect(latest(s.observations)).toMatchObject({
       values: { power: true, brightness: 50, rgb: [255, 40, 0] },
     });

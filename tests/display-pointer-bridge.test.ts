@@ -184,12 +184,30 @@ describe('display pointer bridge', () => {
     expect(
       (await post({ ...report, data: { a: 'x'.repeat(100) } })).status,
     ).toBe(202);
+    // The dial overlay's timing, as dial-overlay.js sends it.
+    const dial = {
+      run: 'dial',
+      phase: 'dial',
+      data: {
+        role: 'bed',
+        views: 42,
+        paintP50: 18.4,
+        paintP95: 31.2,
+        paintMax: 40.1,
+        coalesced: 3,
+        stale: 0,
+      },
+    };
+    expect((await post(dial)).status).toBe(202);
+    expect(log).toHaveBeenLastCalledWith(
+      `[lugn] hub probe hub=bed ${JSON.stringify(dial)}`,
+    );
     expect(
       (await post(report, `${origin}/k/${'x'.repeat(32)}/display-api/probe`))
         .status,
     ).toBe(404);
-    // Only the one valid report in between was logged.
-    expect(log).toHaveBeenCalledTimes(1);
+    // Only the valid reports in between were logged.
+    expect(log).toHaveBeenCalledTimes(2);
     // A Hub that floods it is cut off.
     let limited = 0;
     for (let index = 0; index < 60; index += 1)

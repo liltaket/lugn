@@ -1,8 +1,8 @@
 /**
- * The lamp15 monitor light bar's native firmware protocol (0.3.x), as pure
- * functions: packet encoders, the status decoder and the mapping between
- * Lugn's lighting values and what the firmware takes. Device I/O lives in
- * src/adapters/lamp15.ts.
+ * The lamp15 monitor light bar's native firmware protocol (0.3.x to 1.2.0),
+ * as pure functions: packet encoders, the status and dial event decoders and
+ * the mapping between Lugn's lighting values and what the firmware takes.
+ * Device I/O lives in src/adapters/lamp15.ts.
  *
  * Lugn's brightness percentage means linear light, as it does for Home
  * Assistant lights and for the glide (which fades in a gamma 2.2 space on top
@@ -25,6 +25,7 @@ const GAMMA = 2.2;
 const MAGIC = 0x4c;
 const VERSION = 1;
 const STATUS_REPLY = 0x84;
+const DIAL_EVENT = 0x85;
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
@@ -107,9 +108,50 @@ export type Lamp15Status = {
   rearTarget: Rgb;
   uptimeS: number;
   firmware: string;
+  /** Wi-Fi RSSI in dBm; null while the lamp is not connected (it sends 0). */
+  rssiDbm: number | null;
+  /**
+   * Why the lamp last started, as the ESP8266 RTOS SDK `esp_reset_reason_t`
+   * value (1.2.0, byte 30); null in a shorter reply.
+   */
+  resetReason: number | null;
+  /**
+   * The board ADC (TOUT) reading, 0..1023 (1.2.0, bytes 31-32); null in a
+   * shorter reply or when the lamp has none. What it measures is not known,
+   * so it is reported raw and never converted.
+   */
+  boardAdcRaw: number | null;
+  /** Free heap in bytes, capped at 65535 (1.2.0, bytes 33-34). */
+  freeHeap: number | null;
+  /** The wireless dial's event counter, low byte (1.2.0, byte 35). */
+  dialSeq: number | null;
 };
 
-/** Decodes a 0x84 status reply (28 bytes from 0.2.0, 30 from 0.3.0). */
+/** The ESP8266 RTOS SDK `esp_reset_reason_t` values, by their SDK names. */
+export const LAMP15_RESET_REASONS = [
+  'unknown',
+  'poweron',
+  'ext',
+  'sw',
+  'panic',
+  'int_wdt',
+  'task_wdt',
+  'wdt',
+  'deepsleep',
+  'brownout',
+  'sdio',
+  'fast_sw',
+] as const;
+
+/** The SDK's name for a reset reason code; `unknown` for any other code. */
+export function lamp15ResetReasonName(code: number): string {
+  return LAMP15_RESET_REASONS[code] ?? 'unknown';
+}
+
+/**
+ * Decodes a 0x84 status reply (28 bytes from 0.2.0, 30 from 0.3.0, 36 from
+ * 1.2.0 with the operating information).
+ */
 export function decodeStatus(bytes: Uint8Array): Lamp15Status | null {
   if (
     bytes.length < 28 ||
@@ -137,6 +179,71 @@ export function decodeStatus(bytes: Uint8Array): Lamp15Status | null {
         (bytes[23]! << 24)) >>>
       0,
     firmware: `${bytes[25]}.${bytes[26]}.${bytes[27]}`,
+    rssiDbm: bytes[24] === 0 ? null : (bytes[24]! << 24) >> 24,
+    ...operatingInfo(bytes, u16At),
+  };
+}
+
+function operatingInfo(
+  bytes: Uint8Array,
+  u16At: (offset: number) => number,
+): Pick<Lamp15Status, 'resetReason' | 'boardAdcRaw' | 'freeHeap' | 'dialSeq'> {
+  if (bytes.length < 36)
+    return {
+      resetReason: null,
+      boardAdcRaw: null,
+      freeHeap: null,
+      dialSeq: null,
+    };
+  const adc = u16At(31);
+  return {
+    resetReason: bytes[30]!,
+    boardAdcRaw: adc > 1023 ? null : adc,
+    freeHeap: u16At(33),
+    dialSeq: bytes[35]!,
+  };
+}
+
+/** The wireless dial's gestures, by the firmware's names (cmd 1..6). */
+export const LAMP15_DIAL_GESTURES = [
+  'press',
+  'press_right',
+  'press_left',
+  'right',
+  'left',
+  'long_press',
+] as const;
+export type Lamp15DialGesture = (typeof LAMP15_DIAL_GESTURES)[number];
+
+export type Lamp15DialEvent = {
+  /** The lamp's event counter (low byte); each event is sent twice. */
+  seq: number;
+  gesture: Lamp15DialGesture;
+  /** +1 a click right, -1 left; meaningless for a press. */
+  step: number;
+  /** The receiver's frame id. */
+  dialId: number;
+};
+
+/**
+ * Decodes a 0x85 DIAL_EVENT (1.2.0): `'L', 1, 0x85, seq, cmd, step (i8),
+ * dial id, 0`. Null for anything else, including an unknown command.
+ */
+export function decodeDialEvent(bytes: Uint8Array): Lamp15DialEvent | null {
+  if (
+    bytes.length < 8 ||
+    bytes[0] !== MAGIC ||
+    bytes[1] !== VERSION ||
+    bytes[2] !== DIAL_EVENT
+  )
+    return null;
+  const gesture = LAMP15_DIAL_GESTURES[bytes[4]! - 1];
+  if (gesture === undefined) return null;
+  return {
+    seq: bytes[3]!,
+    gesture,
+    step: (bytes[5]! << 24) >> 24,
+    dialId: bytes[6]!,
   };
 }
 

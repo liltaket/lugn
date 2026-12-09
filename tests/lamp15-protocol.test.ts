@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   LAMP15_DRGB16_BYTES,
+  decodeDialEvent,
   decodeStatus,
+  lamp15ResetReasonName,
   encodeDrgb16,
   encodeRearOff,
   encodeRearSolid,
@@ -55,10 +57,89 @@ describe('lamp15 control packets', () => {
       rearTarget: [35, 180, 255],
       uptimeS: 3600,
       firmware: '0.3.1',
+      rssiDbm: null,
+      resetReason: null,
+      boardAdcRaw: null,
+      freeHeap: null,
+      dialSeq: null,
     });
     expect(decodeStatus(reply.subarray(0, 27))).toBeNull();
     reply[2] = 0x04;
     expect(decodeStatus(reply)).toBeNull();
+  });
+
+  it('decodes the 1.2.0 operating information in a 36-byte reply', () => {
+    const bytes = Uint8Array.from(
+      '4C 01 84 09 00 21 F4 01 F4 01 A0 0F A0 0F 00 00 00 00 00 00 3C 00 00 00 C1 01 02 00 01 08 06 73 00 C8 7A 2A'
+        .split(' ')
+        .map((byte) => parseInt(byte, 16)),
+    );
+    expect(bytes).toHaveLength(36);
+    expect(decodeStatus(bytes)).toMatchObject({
+      seq: 9,
+      frontOn: true,
+      confirmed: true,
+      frontTargetPermille: 500,
+      uptimeS: 60,
+      // 0xC1 is -63 dBm.
+      rssiDbm: -63,
+      firmware: '1.2.0',
+      // 6: the task watchdog.
+      resetReason: 6,
+      boardAdcRaw: 115,
+      freeHeap: 31432,
+      dialSeq: 42,
+    });
+    // No ADC reading (0xFFFF) is null, never a value.
+    bytes[31] = 0xff;
+    bytes[32] = 0xff;
+    expect(decodeStatus(bytes)?.boardAdcRaw).toBeNull();
+    // Older clients read the first 30 bytes as before.
+    expect(decodeStatus(bytes.subarray(0, 30))).toMatchObject({
+      firmware: '1.2.0',
+      rssiDbm: -63,
+      resetReason: null,
+      dialSeq: null,
+    });
+  });
+
+  it('names the SDK reset reasons', () => {
+    expect([0, 1, 3, 4, 6, 9, 11, 12].map(lamp15ResetReasonName)).toEqual([
+      'unknown',
+      'poweron',
+      'sw',
+      'panic',
+      'task_wdt',
+      'brownout',
+      'fast_sw',
+      'unknown',
+    ]);
+  });
+
+  it('decodes a 0x85 dial event', () => {
+    const bytes = (text: string) =>
+      Uint8Array.from(text.split(' ').map((byte) => parseInt(byte, 16)));
+    expect(decodeDialEvent(bytes('4C 01 85 2A 04 01 17 00'))).toEqual({
+      seq: 42,
+      gesture: 'right',
+      step: 1,
+      dialId: 0x17,
+    });
+    expect(decodeDialEvent(bytes('4C 01 85 2B 05 FF 18 00'))).toEqual({
+      seq: 43,
+      gesture: 'left',
+      step: -1,
+      dialId: 0x18,
+    });
+    expect(
+      ['01', '02', '03', '06'].map(
+        (cmd) => decodeDialEvent(bytes(`4C 01 85 00 ${cmd} FF 00 00`))?.gesture,
+      ),
+    ).toEqual(['press', 'press_right', 'press_left', 'long_press']);
+    // An unknown command, a short datagram or a status reply is not an event.
+    expect(decodeDialEvent(bytes('4C 01 85 00 07 01 00 00'))).toBeNull();
+    expect(decodeDialEvent(bytes('4C 01 85 00 04 01 00'))).toBeNull();
+    expect(decodeDialEvent(bytes('4C 01 84 00 04 01 00 00'))).toBeNull();
   });
 });
 

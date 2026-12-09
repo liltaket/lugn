@@ -83,6 +83,34 @@ describe('Home Assistant lighting adapter', () => {
     });
   });
 
+  it("sends a command's own fade as transition, at least 0.1 s", async () => {
+    const { adapter, requests } = setup();
+
+    await adapter.dispatch({
+      ...command({ brightness: 40 }),
+      transitionMs: 100,
+    });
+    await adapter.dispatch({
+      ...command({ brightness: 41 }),
+      transitionMs: 40,
+    });
+    await adapter.dispatch({ ...command({ brightness: 42 }), transitionMs: 0 });
+
+    expect(
+      requests.map(
+        (request) => (sentBody(request) as { transition: number }).transition,
+      ),
+    ).toEqual([0.1, 0.1, 0.1]);
+    await adapter.dispatch({
+      ...command({ brightness: 43 }),
+      transitionMs: 250,
+    });
+    expect(sentBody(requests[3])).toMatchObject({
+      brightness_pct: 43,
+      transition: 0.25,
+    });
+  });
+
   it('publishes a normalized observation from a WebSocket state_changed event', () => {
     const { adapter, clock } = setup();
     const observations: unknown[] = [];

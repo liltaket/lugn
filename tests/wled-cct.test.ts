@@ -8,6 +8,7 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { deferred, flush as flushRounds } from './support/async.js';
 import { haLightState } from './support/lighting.js';
+import { WLED_STATE_REUSE_MS } from '../src/adapters/wled-cct.js';
 
 const target = 'lighting.wled_cct';
 const config = {
@@ -121,6 +122,56 @@ const haEvent = (state: string) =>
   });
 
 describe('dedicated WLED CCT control', () => {
+  it('reads before a write only when the strip has not answered recently', async () => {
+    const f = setup();
+    const methods = () =>
+      f.requests.map((request) => request.init?.method ?? 'GET');
+    await f.adapter.dispatch({ id: 'a', target, values: { brightness: 50 } });
+    expect(methods()).toEqual(['GET', 'POST']);
+    // The steps of a dial turn: the last answer stands in for the read.
+    f.clock.advanceBy(80);
+    await f.adapter.dispatch({ id: 'b', target, values: { brightness: 55 } });
+    f.clock.advanceBy(80);
+    await f.adapter.dispatch({
+      id: 'c',
+      target,
+      values: { colorTemperature: 2700 },
+    });
+    expect(methods()).toEqual(['GET', 'POST', 'POST', 'POST']);
+    // Brightness kept from the answered state when a write leaves it out.
+    expect(f.current.bri).toBe(140);
+    expect(f.observations.at(-1)?.values).toMatchObject({ brightness: 55 });
+    // Later, the strip is read again first.
+    f.clock.advanceBy(WLED_STATE_REUSE_MS + 1);
+    await f.adapter.dispatch({ id: 'd', target, values: { brightness: 60 } });
+    expect(methods().slice(-2)).toEqual(['GET', 'POST']);
+    f.unsubscribe();
+  });
+
+  it('reads again after a write that did not answer', async () => {
+    let fail = false;
+    const methods: string[] = [];
+    const adapter = new HomeAssistantLightingAdapter(
+      config,
+      async (_input, init) => {
+        methods.push(init?.method ?? 'GET');
+        if (fail && init?.method === 'POST') throw new Error('lost');
+        return Response.json(state());
+      },
+      new FakeClock(1_000),
+    );
+    const unsubscribe = adapter.subscribe(() => undefined);
+    await adapter.dispatch({ id: 'a', target, values: { brightness: 61 } });
+    fail = true;
+    await expect(
+      adapter.dispatch({ id: 'b', target, values: { brightness: 62 } }),
+    ).rejects.toBeInstanceOf(LightingDeliveryUnknownError);
+    fail = false;
+    await adapter.dispatch({ id: 'c', target, values: { brightness: 63 } });
+    expect(methods).toEqual(['GET', 'POST', 'POST', 'GET', 'POST']);
+    unsubscribe();
+  });
+
   it.each([false, true])(
     'serializes an older ON before a newer OFF, including a failed predecessor (%s)',
     async (fail) => {
@@ -164,13 +215,14 @@ describe('dedicated WLED CCT control', () => {
     ];
     let reads = 0;
     let posts = 0;
+    const clock = new FakeClock();
     const adapter = new HomeAssistantLightingAdapter(
       config,
       async (_input, init) => {
         if (init?.method === 'POST') posts += 1;
         return replies[reads++]!.promise;
       },
-      new FakeClock(),
+      clock,
     );
     const observations: LightingObservation[] = [];
     const unsubscribe = adapter.subscribe((observation) =>
@@ -185,6 +237,8 @@ describe('dedicated WLED CCT control', () => {
     expect(observations.map((observation) => observation.values)).toEqual([
       { power: false },
     ]);
+    // Too old to stand in for the write's read.
+    clock.advanceBy(WLED_STATE_REUSE_MS + 1);
     const pending = adapter.dispatch({
       id: 'pending',
       target,
@@ -210,11 +264,19 @@ describe('dedicated WLED CCT control', () => {
       target,
       values: { power: true, brightness: 62 },
     });
+    // A command's own fade, in WLED's 100 ms steps.
+    await s.adapter.dispatch({
+      id: 'turn',
+      target,
+      values: { power: true, brightness: 63 },
+      transitionMs: 260,
+    });
     const writes = s.requests
       .filter((request) => request.init?.body !== undefined)
       .map((request) => JSON.parse(String(request.init!.body)));
     expect(writes[0]).toMatchObject({ tt: 0 });
     expect(writes[1]).not.toHaveProperty('tt');
+    expect(writes[2]).toMatchObject({ tt: 3 });
   });
 
   it('restores white and segment levels while setting global brightness and CCT atomically', async () => {

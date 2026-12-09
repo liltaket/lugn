@@ -191,4 +191,148 @@ describe('Hub experience authorization and delivery', () => {
       },
     );
   });
+
+  it('pushes a dial view to every open Hub stream as a named event', async () => {
+    const f = await fixture();
+    const open = async (hub: 'bed' | 'desk') => {
+      const stream = await fetch(
+        `${f.origin}${f.server.pathForHub(hub)}display-api/events`,
+      );
+      const reader = stream.body!.getReader();
+      // The first chunk is the snapshot.
+      await reader.read();
+      return reader;
+    };
+    const bed = await open('bed');
+    const desk = await open('desk');
+    const before = Date.now();
+    const written = new Promise((resolve) =>
+      f.server.showDial(
+        { kind: 'brightness', percent: 62, lights: 7 },
+        resolve,
+      ),
+    );
+    // Both streams hand it to their sockets, then it is reported once.
+    await expect(written).resolves.toEqual({ streams: 2, held: 0 });
+    for (const reader of [bed, desk]) {
+      const chunk = new TextDecoder().decode((await reader.read()).value);
+      const match = /^event: dial\ndata: (.*)\n\n$/.exec(chunk);
+      expect(match).not.toBeNull();
+      const view = JSON.parse(match![1]!) as Record<string, unknown>;
+      expect(view).toMatchObject({
+        kind: 'brightness',
+        percent: 62,
+        lights: 7,
+      });
+      expect(view['at']).toBeGreaterThanOrEqual(before);
+      await reader.cancel();
+    }
+    // Closed streams are forgotten; showing on none is harmless.
+    await vi.waitFor(() => expect(f.unsubscribe).toHaveBeenCalledTimes(2));
+    const none = vi.fn();
+    f.server.showDial({ kind: 'toast', title: 'Dynamisk', detail: null }, none);
+    expect(none).toHaveBeenCalledWith({ streams: 0, held: 0 });
+  });
+
+  it('prefers the dedicated uncompressed /dial-events stream over /events and falls back on close', async () => {
+    const f = await fixture();
+    const eventsResp = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/events`,
+      { headers: { 'accept-encoding': 'gzip' } },
+    );
+    const eventsReader = eventsResp.body!.getReader();
+    await eventsReader.read();
+
+    const dialResp = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/dial-events`,
+      { headers: { 'accept-encoding': 'gzip, deflate' } },
+    );
+    expect(dialResp.status).toBe(200);
+    // Dedicated dial stream stays uncompressed so writes never touch zlib.
+    expect(dialResp.headers.get('content-encoding')).toBeNull();
+    const dialReader = dialResp.body!.getReader();
+    expect(new TextDecoder().decode((await dialReader.read()).value)).toBe(
+      ': ready\n\n',
+    );
+
+    const written = new Promise((resolve) =>
+      f.server.showDial(
+        { kind: 'brightness', percent: 55, lights: 6 },
+        resolve,
+      ),
+    );
+    // Sent only to the dedicated dial stream, not duplicated on /events.
+    await expect(written).resolves.toEqual({ streams: 1, held: 0 });
+    const chunk = new TextDecoder().decode((await dialReader.read()).value);
+    const match = /^event: dial\ndata: (.*)\n\n$/.exec(chunk);
+    expect(match).not.toBeNull();
+    const firstView = JSON.parse(match![1]!) as Record<string, unknown>;
+    expect(firstView).toMatchObject({
+      kind: 'brightness',
+      percent: 55,
+      lights: 6,
+    });
+    expect(typeof firstView['seq']).toBe('number');
+    expect(typeof firstView['sid']).toBe('string');
+
+    // Enforces the per-Hub connection limit (2) and rejects query params/origins.
+    const secondDial = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/dial-events`,
+    );
+    expect(secondDial.status).toBe(200);
+    const thirdDial = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/dial-events`,
+    );
+    expect(thirdDial.status).toBe(503);
+    const badOrigin = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/dial-events`,
+      { headers: { Origin: 'http://untrusted.test' } },
+    );
+    expect(badOrigin.status).toBe(403);
+
+    // Closing the dedicated dial streams restores fallback delivery on /events.
+    await dialReader.cancel();
+    await secondDial.body!.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const fallbackWritten = new Promise((resolve) =>
+      f.server.showDial(
+        { kind: 'brightness', percent: 60, lights: 6 },
+        resolve,
+      ),
+    );
+    await expect(fallbackWritten).resolves.toEqual({ streams: 1, held: 0 });
+    const fallbackChunk = new TextDecoder().decode(
+      (await eventsReader.read()).value,
+    );
+    expect(fallbackChunk).toContain('event: dial');
+    expect(fallbackChunk).toContain('"percent":60');
+    await eventsReader.cancel();
+  });
+
+  it('coalesces state snapshots during an active dial burst and flushes the latest once quiet', async () => {
+    const f = await fixture();
+    const eventsResp = await fetch(
+      `${f.origin}${f.server.pathForHub('bed')}display-api/events`,
+    );
+    const reader = eventsResp.body!.getReader();
+    // Initial snapshot.
+    await reader.read();
+    // Signal active dial burst (no dial stream open -> fallback gets dial event).
+    f.server.showDial({ kind: 'brightness', percent: 50, lights: 6 });
+    const dialChunk = new TextDecoder().decode((await reader.read()).value);
+    expect(dialChunk).toContain('event: dial');
+
+    // Rapid burst of intermediate state updates while dial is active.
+    for (let i = 1; i <= 5; i += 1) {
+      f.snapshot.routines.generation = `step-${i}`;
+      f.notify();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    // Wait for the quiet window (250 ms) to flush the latest snapshot once.
+    const flushed = new TextDecoder().decode((await reader.read()).value);
+    expect(flushed).toContain('"generation":"step-5"');
+    expect(flushed).not.toContain('"generation":"step-1"');
+    await reader.cancel();
+  });
 });

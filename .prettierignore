@@ -9,3 +9,4 @@ bench/results
 # The Hub pager wrappers are deliberately left unindented so the dashboard
 # markup inside them stays unchanged (see the comment in the file).
 src/ui/display.html
+perf-results
