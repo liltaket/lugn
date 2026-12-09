@@ -1,14 +1,9 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MusicRequestSchema } from '../src/core/schemas.js';
+import { runBrowserScript } from './support/browser-script.js';
 
 // The greeting page's music tile: what it shows as playing and what it sends.
-
-const script = readFileSync(
-  new URL('../src/ui/greeting-page.js', import.meta.url),
-  'utf8',
-);
 
 class Node {
   className = '';
@@ -97,7 +92,7 @@ function tile({
       sent.push([key, body]);
     },
   });
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/greeting-page.js');
   if (kind) runInContext(`lugnGreeting.setScene({ kind: '${kind}' })`, context);
   const named = (label: string) =>
     root.find(

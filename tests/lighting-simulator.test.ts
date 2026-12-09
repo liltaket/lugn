@@ -6,23 +6,36 @@ import {
   runSimulation,
   trainingMix,
   type CheckpointState,
-  type Workload,
 } from '../bench/lighting-sim/index.js';
 
-/** Workload that manually sets one lamp and checkpoints the settled state. */
-const colorWorkload = (
-  name: string,
-  values: Record<string, unknown>,
-): Workload => ({
-  name,
-  seed: 1,
-  steps: [
-    { at: 600, kind: 'manual', entity: 'light.h6022', values },
-    { at: 1_000, kind: 'checkpoint', episode: 0, label: 'manual' },
-  ],
-  endAt: 2_000,
-  episodes: [],
-});
+/** Manually sets one lamp at half brightness and checkpoints the settled state. */
+const runManual = (color: Record<string, unknown>) =>
+  runSimulation(
+    {
+      name: 'color',
+      seed: 1,
+      steps: [
+        {
+          at: 600,
+          kind: 'manual',
+          entity: 'light.h6022',
+          values: { state: 'on', brightness_pct: 50, ...color },
+        },
+        { at: 1_000, kind: 'checkpoint', episode: 0, label: 'manual' },
+      ],
+      endAt: 2_000,
+      episodes: [],
+    },
+    { profile: 'brunocam-fitted' },
+  );
+/** One simulation after another, as they share the process. */
+async function runEach(colors: Array<Record<string, unknown>>) {
+  const results = [];
+  for (const color of colors) results.push(await runManual(color));
+  return results;
+}
+const warmWhite = { color_temp_kelvin: 2700 };
+const pink = { rgb_color: [255, 60, 100] };
 
 describe('lighting latency simulator', () => {
   it('replays a seeded workload through MQTT, the engine and mock HA', async () => {
@@ -52,98 +65,32 @@ describe('lighting latency simulator', () => {
     }
   });
 
-  it('records the actual light color in checkpoints', async () => {
-    const kelvin = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        color_temp_kelvin: 2700,
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    expect(kelvin.checkpoints[0]?.lights['light.h6022']).toBe(
+  it('records the actual light color and compares equal checkpoints as identical', async () => {
+    const [kelvinFirst, kelvinSecond, rgbFirst, rgbSecond] = await runEach([
+      warmWhite,
+      warmWhite,
+      pink,
+      pink,
+    ]);
+    expect(kelvinFirst!.checkpoints[0]?.lights['light.h6022']).toBe(
       'on:128:color_temp:2700',
     );
-    const rgb = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        rgb_color: [255, 60, 100],
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    expect(rgb.checkpoints[0]?.lights['light.h6022']).toBe(
+    expect(rgbFirst!.checkpoints[0]?.lights['light.h6022']).toBe(
       'on:128:rgb:255,60,100',
     );
+    expect(checkpointDifferences([kelvinFirst!], [kelvinSecond!])).toEqual([]);
+    expect(checkpointDifferences([rgbFirst!], [rgbSecond!])).toEqual([]);
   });
 
   it('distinguishes checkpoints with identical brightness and mode but different colors', async () => {
-    const warm = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        color_temp_kelvin: 2700,
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    const cool = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        color_temp_kelvin: 4000,
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    const pink = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        rgb_color: [255, 60, 100],
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    const purple = await runSimulation(
-      colorWorkload('color', {
-        state: 'on',
-        brightness_pct: 50,
-        rgb_color: [160, 35, 255],
-      }),
-      { profile: 'brunocam-fitted' },
-    );
-    expect(checkpointDifferences([warm], [cool])).toHaveLength(1);
-    expect(checkpointDifferences([pink], [purple])).toHaveLength(1);
-  });
-
-  it('compares equal checkpoints as identical', async () => {
-    const kelvinValues = {
-      state: 'on',
-      brightness_pct: 50,
-      color_temp_kelvin: 2700,
-    };
-    const kelvinFirst = await runSimulation(
-      colorWorkload('color', kelvinValues),
-      { profile: 'brunocam-fitted' },
-    );
-    const kelvinSecond = await runSimulation(
-      colorWorkload('color', kelvinValues),
-      { profile: 'brunocam-fitted' },
-    );
-    expect(checkpointDifferences([kelvinFirst], [kelvinSecond])).toHaveLength(
-      0,
-    );
-
-    const rgbValues = {
-      state: 'on',
-      brightness_pct: 50,
-      rgb_color: [255, 60, 100],
-    };
-    const rgbFirst = await runSimulation(colorWorkload('color', rgbValues), {
-      profile: 'brunocam-fitted',
-    });
-    const rgbSecond = await runSimulation(colorWorkload('color', rgbValues), {
-      profile: 'brunocam-fitted',
-    });
-    expect(checkpointDifferences([rgbFirst], [rgbSecond])).toHaveLength(0);
+    const [warm, cool, pinkRun, purple] = await runEach([
+      warmWhite,
+      { color_temp_kelvin: 4000 },
+      pink,
+      { rgb_color: [160, 35, 255] },
+    ]);
+    expect(checkpointDifferences([warm!], [cool!])).toHaveLength(1);
+    expect(checkpointDifferences([pinkRun!], [purple!])).toHaveLength(1);
   });
 
   it('treats older checkpoints without color as color-unknown', () => {

@@ -163,6 +163,27 @@ export function webFixtureSnapshot() {
         },
       },
     },
+    duolingo: {
+      version: 1,
+      enabled: true,
+      source: 'duolingo',
+      status: 'pending',
+      streak: 312,
+      checkedAt: now - 120_000,
+      error: null,
+      gate: 'ready',
+      stage: 2,
+      nudge: null,
+      nextAt: now + 30 * 60_000,
+      snoozedUntil: null,
+      dismissedToday: false,
+      window: { from: '20:00', until: '24:00' },
+      light: {
+        target: 'lighting.cleverio_bar',
+        state: 'skipped',
+        reason: 'adjusted',
+      },
+    },
     displayPower: {
       version: 1,
       generation: '11111111-1111-4111-8111-111111111111',
@@ -306,6 +327,7 @@ export function createWebFixture() {
         '/ui/app.js': 'app.js',
         '/ui/panel-kit.js': 'panel-kit.js',
         '/ui/display-power.js': 'display-power.js',
+        '/ui/duolingo.js': 'duolingo.js',
         '/ui/fonts/familjen-grotesk.woff2': 'fonts/familjen-grotesk.woff2',
         '/ui/fonts/newsreader.woff2': 'fonts/newsreader.woff2',
         '/ui/manifest.webmanifest': 'manifest.webmanifest',
@@ -481,6 +503,32 @@ export function createWebFixture() {
         entry.settings.enabled;
       sendEvents();
       return json(display);
+    }
+    if (url.pathname === '/ui/api/duolingo/action') {
+      const duo = snapshot.duolingo;
+      const at = Date.now();
+      if (body.action === 'enable') duo.enabled = body.value === true;
+      else if (body.action === 'check') {
+        duo.status = 'done';
+        duo.checkedAt = at;
+        duo.nudge = null;
+      } else if (body.action === 'test')
+        duo.nudge = {
+          id: 1,
+          stage: body.stage ?? 1,
+          title: 'Duo undrar lite',
+          message: 'Fem minuter. Kortare än att välja en film.',
+          startedAt: at,
+          until: at + 20_000,
+          test: true,
+        };
+      else if (body.action === 'stop') duo.nudge = null;
+      else if (body.action === 'resume') {
+        duo.snoozedUntil = null;
+        duo.dismissedToday = false;
+      }
+      sendEvents();
+      return json({ duolingo: duo });
     }
     if (url.pathname === '/ui/api/intelligence/suggestion') {
       snapshot.intelligence.suggestions =

@@ -6,6 +6,8 @@ import {
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import type { LightingScene, LightingValues } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import { presenceChanged } from './support/lighting.js';
 
 /**
  * Randomised room visits against the real engine: presence that is occupied,
@@ -20,9 +22,6 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
-const flush = async () => {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-};
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -90,12 +89,12 @@ async function visit(seed: number, steps: number) {
   cleanups.push(() => engine.dispose());
   const fire = async (call: () => Promise<unknown>) => {
     void call().catch(() => undefined);
-    await flush();
+    await flush(40);
   };
   const advance = async (ms: number) => {
     for (let left = ms; left > 0; left -= Math.min(left, 250)) {
       clock.advanceBy(Math.min(left, 250));
-      await flush();
+      await flush(40);
     }
   };
   const user = { type: 'user' as const, id: 'bruno' };
@@ -128,11 +127,12 @@ async function visit(seed: number, steps: number) {
     }
     if (next === 'confirmed_empty') emptiedSinceOccupied = true;
     await fire(() =>
-      engine.handlePresence({
-        type: 'presence.changed',
-        presence: next,
-        personCount: next === 'occupied' ? 1 : next === 'unknown' ? null : 0,
-      }),
+      engine.handlePresence(
+        presenceChanged(
+          next,
+          next === 'occupied' ? 1 : next === 'unknown' ? null : 0,
+        ),
+      ),
     );
   };
 
@@ -187,7 +187,7 @@ async function visit(seed: number, steps: number) {
         const target = random.pick(targets);
         if (adapter.observed.get(target)?.power !== true) return;
         adapter.externalChange(target, { brightness: 5 + random.int(90) });
-        await flush();
+        await flush(40);
       },
       'lamp',
     ],

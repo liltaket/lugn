@@ -1,13 +1,13 @@
-import { afterEach, expect, it } from 'vitest';
-import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
+import { expect, it } from 'vitest';
 import {
   defaultMusicVolumeSettings,
   type MusicVolumeSettings,
 } from '../src/core/music-volume-settings.js';
 import type { MusicIntentSnapshot, Presence } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import { musicRoom, ROOM } from './support/music.js';
 
+const OTHER = 'music.other';
 const human = { actor: { type: 'user' as const }, source: 'dashboard' };
 const values = {
   playback: 'paused' as const,
@@ -15,36 +15,24 @@ const values = {
   source: 'Optical',
   title: null,
 };
-const engines: LugnEngine[] = [];
-afterEach(() => engines.splice(0).forEach((engine) => engine.dispose()));
-async function flush() {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
-}
 function setup(
   settings: MusicVolumeSettings = structuredClone(defaultMusicVolumeSettings),
   restoredMusicIntent?: MusicIntentSnapshot,
   seedVolumes: Record<string, number> = {},
 ) {
-  const clock = new FakeClock(Date.parse('2026-10-18T12:00:00+02:00'));
-  const adapter = new SimulatedMusicAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
+  const s = musicRoom({
+    start: '2026-10-18T12:00:00+02:00',
+    targets: [ROOM, OTHER],
     scenes: [
       { id: 'scene.all_off', name: 'Off', lighting: {} },
       { id: 'scene.everyday_light', name: 'Day', lighting: {} },
     ],
     musicVolumeSettings: settings,
-    music: { targets: { 'music.room': [], 'music.other': [] }, adapter },
     ...(restoredMusicIntent ? { restoredMusicIntent } : {}),
   });
-  engines.push(engine);
-  const policy = (target = 'music.room') =>
-    engine.getMusicVolumePolicySnapshots()[target]!;
-  const commands = (target = 'music.room') =>
-    adapter.dispatched.filter(
-      (command) =>
-        command.target === target && command.requested.property === 'volume',
-    );
+  const { engine, adapter } = s;
+  const commands = (target = ROOM) => s.volumeCommands(target);
+  /** Confirms every pending volume command, as the player would. */
   const settle = async () => {
     await flush();
     for (const command of adapter.dispatched) {
@@ -66,14 +54,10 @@ function setup(
     count: number | null,
     presence: Presence = 'occupied',
   ) => {
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence,
-      personCount: count,
-    });
+    await s.presence(presence, count);
     await flush();
   };
-  const manual = async (volume: number, target = 'music.room') => {
+  const manual = async (volume: number, target = ROOM) => {
     await engine.requestMusic(
       target,
       { property: 'volume', value: volume },
@@ -81,9 +65,13 @@ function setup(
     );
     await settle();
   };
-  for (const target of ['music.room', 'music.other'])
+  const authority = (mode: 'auto' | 'manual', target = ROOM) =>
+    engine.setMusicVolumeAuthority({ target, mode }, human);
+  const fade = (volume: number) =>
+    engine.startMusicFade({ target: ROOM, volume, durationMs: 1_000 }, human);
+  for (const target of [ROOM, OTHER])
     adapter.observe(target, { ...values, volume: seedVolumes[target] ?? 0.3 });
-  return { clock, adapter, engine, policy, commands, settle, presence, manual };
+  return { ...s, commands, settle, presence, manual, authority, fade };
 }
 const passive = () => ({
   ...structuredClone(defaultMusicVolumeSettings),
@@ -95,11 +83,7 @@ it.each(['selector', 'adjustment'] as const)(
   async (intent) => {
     const s = setup();
     await s.presence(1);
-    if (intent === 'selector')
-      s.engine.setMusicVolumeAuthority(
-        { target: 'music.room', mode: 'manual' },
-        human,
-      );
+    if (intent === 'selector') s.authority('manual');
     else await s.manual(0.45);
     const reference = s.policy().manualReference;
     const before = s.commands().length;
@@ -111,16 +95,13 @@ it.each(['selector', 'adjustment'] as const)(
     });
     expect(s.commands()).toHaveLength(before);
     await s.engine.handleBilresaPress('2', 'multi_press_1');
-    s.engine.setMusicVolumeAuthority(
-      { target: 'music.other', mode: 'auto' },
-      human,
-    );
+    s.authority('auto', OTHER);
     await s.settle();
     expect(s.policy()).toMatchObject({
       mode: 'manual',
       manualReference: reference,
     });
-    expect(s.policy('music.other')).toMatchObject({
+    expect(s.policy(OTHER)).toMatchObject({
       mode: 'auto',
       policyEnabled: true,
     });
@@ -137,10 +118,7 @@ it.each([false, true])(
     if (!priorEnabled) await s.engine.handleBilresaPress('2', 'multi_press_1');
     // Only simulated empty scenes are touched by long presses in this test.
     await s.engine.handleBilresaPress('2', 'long_press');
-    s.engine.setMusicVolumeAuthority(
-      { target: 'music.room', mode: 'auto' },
-      human,
-    );
+    s.authority('auto');
     await s.settle();
     const intent = s.engine.getMusicIntentSnapshot();
     expect(intent.temporaryVolumeAutomationRestore).toBe(true);
@@ -157,7 +135,7 @@ it.each([false, true])(
 it('keeps independently configured automatic bases separate from human adjustments, fades and restart', async () => {
   const settings = {
     ...structuredClone(defaultMusicVolumeSettings),
-    autoBaseVolumes: { 'music.room': 0.42, 'music.other': 0.63 },
+    autoBaseVolumes: { [ROOM]: 0.42, [OTHER]: 0.63 },
   };
   const s = setup(settings);
   await s.presence(1);
@@ -166,12 +144,12 @@ it('keeps independently configured automatic bases separate from human adjustmen
     property: 'volume',
     value: 0.42,
   });
-  expect(s.commands('music.other').at(-1)?.requested).toEqual({
+  expect(s.commands(OTHER).at(-1)?.requested).toEqual({
     property: 'volume',
     value: 0.63,
   });
   await s.manual(0.77);
-  s.adapter.observe('music.other', { ...values, volume: 0.82 });
+  s.adapter.observe(OTHER, { ...values, volume: 0.82 });
   expect(s.policy()).toMatchObject({
     mode: 'manual',
     configuredBaseline: 0.42,
@@ -180,14 +158,14 @@ it('keeps independently configured automatic bases separate from human adjustmen
     target: 0.42,
     effectiveTarget: 0.77,
   });
-  expect(s.policy('music.other')).toMatchObject({
+  expect(s.policy(OTHER)).toMatchObject({
     mode: 'manual',
     configuredBaseline: 0.63,
     manualReference: 0.82,
   });
   const edited = {
     ...settings,
-    autoBaseVolumes: { 'music.room': 0.52, 'music.other': 0.64 },
+    autoBaseVolumes: { [ROOM]: 0.52, [OTHER]: 0.64 },
   };
   s.engine.applyMusicVolumeSettings(edited);
   expect(s.policy()).toMatchObject({
@@ -203,32 +181,26 @@ it('keeps independently configured automatic bases separate from human adjustmen
     configuredBaseline: 0.52,
     manualReference: 0.77,
   });
-  s.engine.setMusicVolumeAuthority(
-    { target: 'music.room', mode: 'auto' },
-    human,
-  );
+  s.authority('auto');
   await s.settle();
   expect(s.commands().at(-1)?.requested).toEqual({
     property: 'volume',
     value: 0.52,
   });
-  expect(s.policy('music.other').mode).toBe('manual');
+  expect(s.policy(OTHER).mode).toBe('manual');
 });
 
 it('resets explicit Manual after a long absence and restart', async () => {
   const s = setup();
   await s.presence(1);
-  s.engine.setMusicVolumeAuthority(
-    { target: 'music.room', mode: 'manual' },
-    human,
-  );
+  s.authority('manual');
   await s.presence(2);
   await s.engine.handleHomePresence('away');
   await s.presence(0, 'confirmed_empty');
   s.clock.advanceBy(24 * 60 * 60_000);
   await s.presence(null, 'unknown');
   const intent = s.engine.getMusicIntentSnapshot();
-  expect(intent.targets['music.room']).toMatchObject({
+  expect(intent.targets[ROOM]).toMatchObject({
     volumeMode: 'auto',
     selectorIntent: null,
   });
@@ -269,7 +241,7 @@ it('reduces manual reference once and restores it without applying the daily cur
   await s.settle();
   expect(s.commands()).toHaveLength(count);
   expect(s.policy().manualReference).toBe(0.5);
-  expect(s.engine.state.music.volumeChanges?.['music.room']).toMatchObject({
+  expect(s.engine.state.music.volumeChanges?.[ROOM]).toMatchObject({
     provenance: { actor: { type: 'automation', id: 'lugn.music' } },
     volume: 0.4,
   });
@@ -325,7 +297,7 @@ it('preserves a reduced manual reference through restart and settings changes an
   await s.presence(2);
   await s.settle();
   const r = setup(passive(), s.engine.getMusicIntentSnapshot(), {
-    'music.room': 0.5,
+    [ROOM]: 0.5,
   });
   await r.presence(2);
   expect(r.policy()).toMatchObject({
@@ -368,11 +340,11 @@ it('suppresses passive dispatch during unknown count, absence, away or unavailab
   await s.engine.handleHomePresence('away');
   await s.presence(2);
   expect(s.commands()).toHaveLength(before);
-  s.adapter.observe('music.room', { ...values, volume: 0.5 }, false);
+  s.adapter.observe(ROOM, { ...values, volume: 0.5 }, false);
   await s.engine.handleHomePresence('home');
   await s.presence(2);
   expect(s.commands()).toHaveLength(before);
-  s.adapter.observe('music.room', { ...values, volume: 0.5 });
+  s.adapter.observe(ROOM, { ...values, volume: 0.5 });
   await s.presence(2);
   await s.settle();
   expect(s.commands().at(-1)?.requested).toEqual({
@@ -389,16 +361,13 @@ it('keeps the manual fade reference tied to its original person offset if count 
   await s.presence(2);
   await s.settle();
   const before = s.commands().length;
-  s.engine.startMusicFade(
-    { target: 'music.room', volume: 0.42, durationMs: 1_000 },
-    human,
-  );
+  s.fade(0.42);
   await s.presence(1);
   expect(s.commands()).toHaveLength(before);
   s.clock.advanceBy(1_000);
   await s.settle();
   s.clock.advanceBy(2_000);
-  expect(s.engine.state.music.fades['music.room']?.status).toBe('completed');
+  expect(s.engine.state.music.fades[ROOM]?.status).toBe('completed');
   expect(s.policy().manualReference).toBeCloseTo(0.52);
   expect(s.policy()).toMatchObject({ mode: 'manual', baseline: 0.3 });
   s.clock.advanceBy(60_000);
@@ -427,15 +396,11 @@ it('authorizes only the exact passive direct target and cancels its recovery dur
     reason: 'set passive room volume',
   };
   expect(() =>
-    s.engine.requestMusic(
-      'music.room',
-      { property: 'volume', value: 0.9 },
-      provenance,
-    ),
+    s.engine.requestMusic(ROOM, { property: 'volume', value: 0.9 }, provenance),
   ).toThrow('held');
   expect(() =>
     s.engine.startMusicFade(
-      { target: 'music.room', volume: 0.4, durationMs: 1_000 },
+      { target: ROOM, volume: 0.4, durationMs: 1_000 },
       provenance,
     ),
   ).toThrow('held');
@@ -459,7 +424,7 @@ it.each(['away', 'disabled', 'unknown', 'unavailable'] as const)(
       s.engine.applyMusicVolumeSettings({ ...passive(), enabled: false });
     if (gate === 'unknown') await s.presence(2, 'unknown');
     if (gate === 'unavailable')
-      s.adapter.observe('music.room', { ...values, volume: 0.2 }, false);
+      s.adapter.observe(ROOM, { ...values, volume: 0.2 }, false);
     await s.manual(0.45);
     expect(s.policy().manualReference).toBe(0.45);
     const before = s.commands().length;
@@ -483,10 +448,7 @@ it('captures an unadjusted human fade reference while away and keeps it on retur
   await s.presence(2);
   await s.settle();
   await s.engine.handleHomePresence('away');
-  s.engine.startMusicFade(
-    { target: 'music.room', volume: 0.219, durationMs: 1_000 },
-    human,
-  );
+  s.fade(0.219);
   s.clock.advanceBy(1_000);
   await s.settle();
   s.clock.advanceBy(2_000);
@@ -503,60 +465,37 @@ it('captures an unadjusted human fade reference while away and keeps it on retur
   expect(s.commands()).toHaveLength(before);
 });
 
-it('ends disabled passive restoration after matching feedback and cannot reassert it over later stale volume', async () => {
-  const s = setup(passive());
-  await s.presence(1);
-  await s.manual(0.5);
-  await s.presence(2);
-  await s.settle();
-  const reduction = s.commands().at(-1)!;
-  s.engine.applyMusicVolumeSettings({
-    ...passive(),
-    passiveMultiPersonReductionEnabled: false,
-  });
-  await s.settle();
-  expect(
-    s.engine.getMusicIntentSnapshot().targets['music.room']?.passiveManaged,
-  ).toBe(false);
-  const before = s.commands().length;
-  s.adapter.observe(
-    'music.room',
-    { ...values, volume: 0.4 },
-    true,
-    reduction.id,
-  );
-  s.clock.advanceBy(60_000);
-  await s.settle();
-  expect(s.policy()).toMatchObject({ manualReference: 0.5, mode: 'manual' });
-  expect(s.commands()).toHaveLength(before);
-});
-
-it('relinquishes passive correction when disabled after the reference is already restored', async () => {
-  const s = setup(passive());
-  await s.presence(1);
-  await s.manual(0.5);
-  await s.presence(2);
-  await s.settle();
-  const reduction = s.commands().at(-1)!;
-  await s.presence(1);
-  await s.settle();
-  const before = s.commands().length;
-  s.engine.applyMusicVolumeSettings({
-    ...passive(),
-    passiveMultiPersonReductionEnabled: false,
-  });
-  expect(
-    s.engine.getMusicIntentSnapshot().targets['music.room']?.passiveManaged,
-  ).toBe(false);
-  expect(s.commands()).toHaveLength(before);
-  s.adapter.observe(
-    'music.room',
-    { ...values, volume: 0.4 },
-    true,
-    reduction.id,
-  );
-  s.clock.advanceBy(60_000);
-  await s.settle();
-  expect(s.policy()).toMatchObject({ manualReference: 0.5, mode: 'manual' });
-  expect(s.commands()).toHaveLength(before);
-});
+it.each([
+  ['while reducing', false],
+  ['after the reference is already restored', true],
+])(
+  'relinquishes passive correction when disabled %s and cannot reassert it over later stale volume',
+  async (_, restoredFirst) => {
+    const s = setup(passive());
+    await s.presence(1);
+    await s.manual(0.5);
+    await s.presence(2);
+    await s.settle();
+    const reduction = s.commands().at(-1)!;
+    if (restoredFirst) {
+      await s.presence(1);
+      await s.settle();
+    }
+    const restored = s.commands().length;
+    s.engine.applyMusicVolumeSettings({
+      ...passive(),
+      passiveMultiPersonReductionEnabled: false,
+    });
+    if (!restoredFirst) await s.settle();
+    else expect(s.commands()).toHaveLength(restored);
+    expect(
+      s.engine.getMusicIntentSnapshot().targets[ROOM]?.passiveManaged,
+    ).toBe(false);
+    const before = s.commands().length;
+    s.adapter.observe(ROOM, { ...values, volume: 0.4 }, true, reduction.id);
+    s.clock.advanceBy(60_000);
+    await s.settle();
+    expect(s.policy()).toMatchObject({ manualReference: 0.5, mode: 'manual' });
+    expect(s.commands()).toHaveLength(before);
+  },
+);

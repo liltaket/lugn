@@ -172,8 +172,8 @@
     },
     "hub.files.count": {
       "unit": "count",
-      "baseline": 28,
-      "limit": 31
+      "baseline": 32,
+      "limit": 35
     },
     "hub.html.bytes": {
       "unit": "bytes",

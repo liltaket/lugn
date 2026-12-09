@@ -30,7 +30,10 @@
 
 #include "confirm_sm.h"
 #include "cyc_time.h"
+#include "dial.h"
+#include "dial_frame.h"
 #include "lamp_hw.h"
+#include "probe.h"
 #include "rear.h"
 #include "stream_arb.h"
 #include "stream_frame.h"
@@ -45,11 +48,16 @@
 static const char *TAG = "lamp15";
 
 #define FW_MAJOR            1
-#define FW_MINOR            0
-#define FW_PATCH            1
+#define FW_MINOR            2
+#define FW_PATCH            3
 #define FW_STR2(x)          #x
 #define FW_STR(x)           FW_STR2(x)
-#define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH)
+#if LAMP15_PROBE
+#define FW_VARIANT          "-probe"    // debug build with the hardware probe (probe.c)
+#else
+#define FW_VARIANT          ""
+#endif
+#define FW_VERSION          FW_STR(FW_MAJOR) "." FW_STR(FW_MINOR) "." FW_STR(FW_PATCH) FW_VARIANT
 
 #define WLED_UDP_PORT       21324   // realtime frames: DRGB / DRGB16
 #define CTRL_UDP_PORT       21325   // compact binary control, see PROTOCOL.md
@@ -1167,13 +1175,21 @@ static int build_status(uint8_t *o, uint8_t seq, uint8_t result)
     if (s_tick_running) f2 |= 0x08;
     if (s_stream_live && s_stream_kind == 1) f2 |= 0x10;
     o[29] = f2;
-    return 30;
+    // 1.2.0: operating information (see PROTOCOL.md "0x84 status reply").
+    dial_stats_t ds;
+    dial_get_stats(&ds);
+    uint32_t heap = esp_get_free_heap_size();
+    o[30] = (uint8_t)esp_reset_reason();
+    wr16(o + 31, board_adc_raw());
+    wr16(o + 33, heap > 0xFFFF ? 0xFFFF : (uint16_t)heap);
+    o[35] = ds.seq;
+    return 36;
 }
 
 static void drain_ctrl(int sock, int64_t now)
 {
     static uint8_t pkt[64];
-    static uint8_t reply[32];
+    static uint8_t reply[40];
     for (int i = 0; i < 8; ++i) {
         struct sockaddr_in from;
         socklen_t flen = sizeof(from);
@@ -1202,6 +1218,10 @@ static void drain_ctrl(int sock, int64_t now)
             note_bad(&from, CTRL_UDP_PORT, pkt, n);
         }
         uint8_t seq = pkt[3];
+        if (c.type == CMD_STATUS && res == RES_OK) {
+            // A status client also gets the wireless dial's events (dial.c).
+            dial_note_peer(from.sin_addr.s_addr, from.sin_port);
+        }
         if (c.type == CMD_STATUS || seq != 0) {
             int len = build_status(reply, seq, res);
             sendto(sock, reply, (size_t)len, 0, (struct sockaddr *)&from, flen);
@@ -1495,6 +1515,65 @@ static esp_err_t handle_info(httpd_req_t *req)
         (unsigned)rs.renders,
         (unsigned)ws.frames, (unsigned)ws.torn, (unsigned)ws.aborted, (unsigned)ws.late_chunks,
         (unsigned)ws.retransmits, (unsigned)ws2812_hspi_get_abort_gap_us());
+    return send_json_buf(req, buf, len, sizeof(buf));
+}
+
+static const char *reset_reason_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_FAST_SW: return "fast_sw";
+    default: return "unknown";
+    }
+}
+
+// Operating information in one small page (1.2.0): what a client shows about the lamp's
+// health, without the tuning detail of /info.
+static esp_err_t handle_ops(httpd_req_t *req)
+{
+    wifi_ap_record_t ap_info;
+    int rssi = (s_sta_connected && esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) ? ap_info.rssi : 0;
+    dial_stats_t ds;
+    dial_get_stats(&ds);
+    ws2812_stats_t ws;
+    ws2812_hspi_get_stats(&ws);
+    rear_stats_t rs;
+    rear_get_stats(&rs);
+    uint16_t adc = board_adc_raw();
+    uint32_t adc_mean = board_adc_mean_x100();
+    int64_t now = mono_us();
+    static char buf[768];
+    int len = snprintf(buf, sizeof(buf),
+        "{\"fw\":\"%s\",\"uptime_s\":%d,\"confirmed\":%s,\"reset\":\"%s\",\"rssi\":%d,"
+        "\"free_heap\":%u,\"min_free_heap\":%u,\"wifi_reconnects\":%u,"
+        "\"board_adc\":{\"raw\":%d,\"mean_x100\":%u},"
+        "\"dial\":{\"events\":%u,\"seq\":%u,\"last\":\"%s\",\"last_step\":%d,\"last_age_s\":%d,"
+        "\"frames\":%u,\"repeats\":%u,\"bad_sum\":%u,\"bad_cmd\":%u,\"framing_errors\":%u,"
+        "\"drops\":%u,\"sent\":%u,\"peers\":%u,\"flood_pauses\":%u,"
+        "\"decode_us_last\":%u,\"decode_us_max\":%u},"
+        "\"rear\":{\"est_ma\":%u,\"est_ma_peak\":%u,\"limited\":%u},"
+        "\"ws\":{\"frames\":%u,\"torn\":%u,\"aborted\":%u,\"retx\":%u}}\n",
+        FW_VERSION, (int)uptime_s(), jbool(s_confirmed), reset_reason_name(esp_reset_reason()), rssi,
+        (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
+        (unsigned)s_wifi_reconnect_tries,
+        adc > 1023 ? -1 : (int)adc, (unsigned)adc_mean,
+        (unsigned)ds.events, (unsigned)ds.seq, dial_cmd_name(ds.last_cmd), (int)ds.last_step,
+        ds.last_us ? (int)((now - ds.last_us) / 1000000) : -1,
+        (unsigned)ds.frames, (unsigned)ds.repeats, (unsigned)ds.bad_sum, (unsigned)ds.bad_cmd,
+        (unsigned)ds.framing_errors, (unsigned)ds.drops, (unsigned)ds.sent, (unsigned)ds.peers,
+        (unsigned)ds.flood_pauses,
+        (unsigned)ds.decode_us_last, (unsigned)ds.decode_us_max,
+        (unsigned)rs.est_ma, (unsigned)rs.est_ma_peak, (unsigned)rs.limited,
+        (unsigned)ws.frames, (unsigned)ws.torn, (unsigned)ws.aborted, (unsigned)ws.retransmits);
     return send_json_buf(req, buf, len, sizeof(buf));
 }
 
@@ -2136,7 +2215,7 @@ static esp_err_t handle_pwmraw(httpd_req_t *req)
 static void start_http_server(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 22;
     cfg.max_open_sockets = 3;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 4096;
@@ -2152,6 +2231,7 @@ static void start_http_server(void)
     const httpd_uri_t uris[] = {
         {.uri = "/",                .method = HTTP_GET,  .handler = handle_info},
         {.uri = "/info",            .method = HTTP_GET,  .handler = handle_info},
+        {.uri = "/ops",             .method = HTTP_GET,  .handler = handle_ops},
         {.uri = "/diag",            .method = HTTP_GET,  .handler = handle_diag_get},
         {.uri = "/diag",            .method = HTTP_POST, .handler = handle_diag_post},
         {.uri = "/partitions",      .method = HTTP_GET,  .handler = handle_partitions_json},
@@ -2172,6 +2252,9 @@ static void start_http_server(void)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {
         httpd_register_uri_handler(srv, &uris[i]);
     }
+#if LAMP15_PROBE
+    probe_register_http(srv);
+#endif
     ESP_LOGI(TAG, "HTTP server started on port 80");
 }
 
@@ -2297,6 +2380,10 @@ void app_main(void)
     ws2812_hspi_init();
 
     wifi_start_zero_nvs();
+    dial_start();   // after the network stack is up: its task uses a socket
     start_http_server();
     xTaskCreate(lamp_task, "lamp", LAMP_TASK_STACK, NULL, LAMP_TASK_PRIO, &s_lamp_task);
+#if LAMP15_PROBE
+    probe_start(&s_front_pm_cur);
+#endif
 }

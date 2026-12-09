@@ -23,6 +23,10 @@
     <script src="./hub-history.js" defer></script>
     <link rel="stylesheet" href="./presence-chip.css" />
     <script src="./presence-chip.js" defer></script>
+    <link rel="stylesheet" href="./duo-peek.css" />
+    <script src="./duo-peek.js" defer></script>
+    <link rel="stylesheet" href="./dial-overlay.css" />
+    <script src="./dial-overlay.js" defer></script>
     <link rel="stylesheet" href="./greeting-page.css" />
     <script src="./greeting-page.js" defer></script>
     <link rel="stylesheet" href="./computer-page.css" />
@@ -834,7 +838,27 @@
         <i class="pc-bar" aria-hidden="true"></i>
       </button>
     </div>
+    <div class="duo-peek" id="duo-peek" data-stage="1" hidden>
+      <div class="dp-bubble" role="status" aria-live="polite">
+        <strong class="dp-title"></strong>
+        <span class="dp-line"></span>
+        <div class="dp-actions"></div>
+      </div>
+      <div class="dp-owl"></div>
+    </div>
     <div class="pages-notice" id="pages-notice" role="status" aria-live="polite" hidden></div>
+    <div class="dial-overlay" id="dial-overlay" data-kind="" data-visible="false" role="status" aria-live="polite" hidden>
+      <div class="do-card">
+        <span class="do-label"></span>
+        <span class="do-value"><span class="do-value-number"></span><span class="do-value-unit"></span></span>
+        <span class="do-bar" aria-hidden="true"><i class="do-bar-fill"></i></span>
+        <span class="do-meta"></span>
+      </div>
+      <div class="do-strip" data-state="browsing">
+        <div class="do-strip-window"><div class="do-track"></div></div>
+        <span class="do-strip-state"></span>
+      </div>
+    </div>
     <div class="hub-dim" id="hub-dim" aria-hidden="true" hidden></div>
     <div class="hub-dots" id="hub-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     </div>

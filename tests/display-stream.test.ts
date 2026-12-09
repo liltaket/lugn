@@ -1,49 +1,29 @@
 import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:net';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { getDefaultHighWaterMark } from 'node:stream';
 import { createGunzip } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MusicPlaybackPolicySnapshot } from '../src/application/music-automation.js';
 import { LugnEngine } from '../src/application/lugn-engine.js';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { LugnDisplayServer } from '../src/runtime/display-server.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
   unknownComputerReadings,
   type ComputerObservation,
 } from '../src/core/computer.js';
-
-const token = 'a'.repeat(32);
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-async function freePort(): Promise<number> {
-  const portFinder = createServer();
-  await new Promise<void>((resolve) =>
-    portFinder.listen(0, '127.0.0.1', resolve),
-  );
-  const address = portFinder.address();
-  if (!address || typeof address === 'string') throw new Error('No test port');
-  await new Promise<void>((resolve) => portFinder.close(() => resolve()));
-  return address.port;
-}
+import {
+  bedToken as token,
+  cleanups,
+  startDisplayServer,
+} from './support/hub-server.js';
 
 async function setup(streaming = true, music = false, computerAudio = false) {
-  const port = await freePort();
   const engine = new LugnEngine(
     new FakeClock(Date.parse('2026-10-04T12:00:00+02:00')),
     music ? { music: { targets: { 'music.room': [] } } } : {},
   );
   let musicObservationConnected = true;
-  const server = new LugnDisplayServer({
-    host: '127.0.0.1',
-    port,
-    hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-    capabilities: new CapabilityRegistry(engine),
-    scenes: [...engine.scenes.values()],
+  let snapshotFails = false;
+  const { server, base } = await startDisplayServer(engine, {
     scenesProvider: () => [...engine.scenes.values()],
     ...(computerAudio
       ? {
@@ -65,13 +45,6 @@ async function setup(streaming = true, music = false, computerAudio = false) {
         }
       : {}),
   });
-  let snapshotFails = false;
-  await server.start();
-  cleanups.push(async () => {
-    await server.stop();
-    engine.dispose();
-  });
-  const base = `http://127.0.0.1:${port}/k/${token}/display-api`;
   const open = async (headers: Record<string, string> = {}) => {
     const abort = new AbortController();
     const response = await fetch(`${base}/events`, {
@@ -408,14 +381,7 @@ describe('secret-path Hub state stream', () => {
   it('serves computerStats on demand without embedding it in state snapshots', async () => {
     const engine = new LugnEngine(new FakeClock(1_000_000));
     let cpuPercent = 12;
-    const port = await freePort();
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port,
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    const { base } = await startDisplayServer(engine, {
       stateStream: engine.stream,
       computerStatsProvider: () => ({
         workstation: {
@@ -423,12 +389,6 @@ describe('secret-path Hub state stream', () => {
         } as never,
       }),
     });
-    await server.start();
-    cleanups.push(async () => {
-      await server.stop();
-      engine.dispose();
-    });
-    const base = `http://127.0.0.1:${port}/k/${token}/display-api`;
     const state = (await (await fetch(`${base}/state`)).json()) as Record<
       string,
       unknown
@@ -809,24 +769,13 @@ describe('the display server and state publications', () => {
   it('reads a publication patch only for computer observations', async () => {
     const engine = new LugnEngine(new FakeClock(1_000_000));
     let listener: ((update: never) => void) | undefined;
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port: await freePort(),
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    await startDisplayServer(engine, {
       stateStream: {
         subscribe: (next: (update: never) => void) => {
           listener = next;
           return () => undefined;
         },
       } as never,
-    });
-    await server.start();
-    cleanups.push(async () => {
-      await server.stop();
-      engine.dispose();
     });
     // Reading it copies the whole patch, logs and command ledger included.
     const read = vi.fn(() => ({ computer: engine.state.computer }));
@@ -862,23 +811,10 @@ describe('the display server and state publications', () => {
       presence: 'occupied',
       personCount: 1,
     });
-    const port = await freePort();
-    const server = new LugnDisplayServer({
-      host: '127.0.0.1',
-      port,
-      hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-      capabilities: new CapabilityRegistry(engine),
-      scenes: [...engine.scenes.values()],
-      stateProvider: () => engine.state,
+    const { origin } = await startDisplayServer(engine, {
       stateStream: engine.stream,
     });
-    await server.start();
-    cleanups.push(async () => {
-      releaseDispatch?.();
-      await server.stop();
-      engine.dispose();
-    });
-    const origin = `http://127.0.0.1:${port}`;
+    cleanups.push(() => releaseDispatch?.());
     const sceneUrl = `${origin}/k/${token}/display-api/scene`;
 
     // Without the snapshot header, the response keeps its compact shape and

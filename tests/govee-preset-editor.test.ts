@@ -179,10 +179,31 @@ function setup(
     if (!label?.children[1]) throw new Error(`Missing preset field: ${name}`);
     return label.children[1];
   };
+  /** Sets a field the way a person does: value, then its event. */
+  const set = async (name: string, value: string, event = 'change') => {
+    field(name).value = value;
+    await field(name).fire(event);
+  };
+  const include = async (checked: boolean) => {
+    const box = row.children[0]!.children[0]!;
+    box.checked = checked;
+    await box.fire('change');
+  };
+  const slide = async (value: string) => {
+    const slider = row.children[1]!.children[0]!;
+    slider.value = value;
+    await slider.fire('input');
+  };
+  /** The body of the first save request. */
+  const saved = () => JSON.parse(String(fetch.mock.calls[0]![1].body));
   return {
     run,
     row,
     field,
+    set,
+    include,
+    slide,
+    saved,
     fetch,
     changed,
     invoke,
@@ -192,27 +213,26 @@ function setup(
   };
 }
 
+const loop = 'Animationer i loopen (2–16)';
+const interval = 'Byt animation efter (sekunder)';
+const kelvinOf = `presetDraft.lighting['${target}'].colorTemperature`;
+
 it('edits catalog animations and ceiling masks without sending a light command', async () => {
   const s = setup();
-  s.field('Ljustyp').value = 'effect';
-  await s.field('Ljustyp').fire('change');
-  s.field('Appanimation').value = 'Forest B';
-  await s.field('Appanimation').fire('change');
-  s.field('Taklampans delar').value = 'ring';
-  await s.field('Taklampans delar').fire('change');
+  await s.set('Ljustyp', 'effect');
+  await s.set('Appanimation', 'Forest B');
+  await s.set('Taklampans delar', 'ring');
   expect(s.run('presetDraft')).toMatchObject({
     lighting: { [target]: { power: true, brightness: 30 } },
     govee: {
       [target]: { effect: 'Forest B', zones: { main: false, ring: true } },
     },
   });
-  expect(
-    s.run(`presetDraft.lighting['${target}'].colorTemperature`),
-  ).toBeUndefined();
+  expect(s.run(kelvinOf)).toBeUndefined();
   expect(s.fetch).not.toHaveBeenCalled();
   expect(s.invoke).not.toHaveBeenCalled();
   await s.run('savePreset(false)');
-  const saved = JSON.parse(String(s.fetch.mock.calls[0]![1].body));
+  const saved = s.saved();
   expect(saved.govee[target]).toEqual({
     effect: 'Forest B',
     zones: { main: false, ring: true },
@@ -225,26 +245,17 @@ it('edits catalog animations and ceiling masks without sending a light command',
 it('keeps target Kelvin limits and changes between animation, white and RGB', async () => {
   const s = setup();
   expect(s.field('Färgtemperatur (K)').min).toBe('2000');
-  s.field('Ljustyp').value = 'effect';
-  await s.field('Ljustyp').fire('change');
-  s.field('Ljustyp').value = 'white';
-  await s.field('Ljustyp').fire('change');
-  s.field('Färgtemperatur (K)').value = '2200';
-  await s.field('Färgtemperatur (K)').fire('input');
-  expect(s.run(`presetDraft.lighting['${target}'].colorTemperature`)).toBe(
-    2200,
-  );
+  await s.set('Ljustyp', 'effect');
+  await s.set('Ljustyp', 'white');
+  await s.set('Färgtemperatur (K)', '2200', 'input');
+  expect(s.run(kelvinOf)).toBe(2200);
   expect(s.run(`presetDraft.govee['${target}'].effect`)).toBeUndefined();
-  s.field('Ljustyp').value = 'rgb';
-  await s.field('Ljustyp').fire('change');
-  s.field('Färg').value = '#10a0ff';
-  await s.field('Färg').fire('input');
+  await s.set('Ljustyp', 'rgb');
+  await s.set('Färg', '#10a0ff', 'input');
   expect(s.run(`presetDraft.lighting['${target}'].rgb`)).toEqual([
     16, 160, 255,
   ]);
-  expect(
-    s.run(`presetDraft.lighting['${target}'].colorTemperature`),
-  ).toBeUndefined();
+  expect(s.run(kelvinOf)).toBeUndefined();
   s.overview.goveeCapabilities[target]!.effects = ['Different'];
   expect(s.run(`presetDraft.lighting['${target}'].rgb`)).toEqual([
     16, 160, 255,
@@ -254,28 +265,20 @@ it('keeps target Kelvin limits and changes between animation, white and RGB', as
 
 it('retains excluded animation settings and removes animation intent for whole OFF', async () => {
   const s = setup();
-  s.field('Ljustyp').value = 'effect';
-  await s.field('Ljustyp').fire('change');
-  s.field('Taklampans delar').value = 'ring';
-  await s.field('Taklampans delar').fire('change');
-  const include = s.row.children[0]!.children[0]!;
-  include.checked = false;
-  await include.fire('change');
+  await s.set('Ljustyp', 'effect');
+  await s.set('Taklampans delar', 'ring');
+  await s.include(false);
   expect(s.run(`presetDraft.lighting['${target}']`)).toBeUndefined();
   expect(s.run('presetDraft.govee')).toBeUndefined();
-  include.checked = true;
-  await include.fire('change');
+  await s.include(true);
   expect(s.run(`presetDraft.govee['${target}']`)).toEqual({
     effect: 'Aurora',
     zones: { main: false, ring: true },
   });
-  const slider = s.row.children[1]!.children[0]!;
-  slider.value = '0';
-  await slider.fire('input');
+  await s.slide('0');
   expect(s.run(`presetDraft.lighting['${target}'].power`)).toBe(false);
   expect(s.run('presetDraft.govee')).toBeUndefined();
-  slider.value = '20';
-  await slider.fire('input');
+  await s.slide('20');
   expect(s.run(`presetDraft.govee['${target}'].zones.ring`)).toBe(true);
 });
 
@@ -291,8 +294,7 @@ it('offers static controls without inventing an animation catalog or ceiling zon
 
 it('keeps the draft on failed Save and re-enters animation after saving whole OFF', async () => {
   const s = setup();
-  s.field('Ljustyp').value = 'effect';
-  await s.field('Ljustyp').fire('change');
+  await s.set('Ljustyp', 'effect');
   const beforeFailure = structuredClone(s.run('presetDraft'));
   s.fetch.mockImplementationOnce(
     async () =>
@@ -302,22 +304,14 @@ it('keeps the draft on failed Save and re-enters animation after saving whole OF
   );
   await s.run('savePreset(false)');
   expect(s.run('presetDraft')).toEqual(beforeFailure);
-  const slider = s.row.children[1]!.children[0]!;
-  slider.value = '0';
-  await slider.fire('input');
-  const include = s.row.children[0]!.children[0]!;
-  include.checked = false;
-  await include.fire('change');
-  include.checked = true;
-  await include.fire('change');
+  await s.slide('0');
+  await s.include(false);
+  await s.include(true);
   expect(s.run('presetDraft.govee')).toBeUndefined();
   // The server fills remembered white intent for OFF definitions on save.
-  s.run(`presetDraft.lighting['${target}'].colorTemperature = 2700`);
-  slider.value = '30';
-  await slider.fire('input');
-  expect(
-    s.run(`presetDraft.lighting['${target}'].colorTemperature`),
-  ).toBeUndefined();
+  s.run(`${kelvinOf} = 2700`);
+  await s.slide('30');
+  expect(s.run(kelvinOf)).toBeUndefined();
   expect(s.run(`presetDraft.govee['${target}'].effect`)).toBe('Aurora');
   expect(s.invoke).not.toHaveBeenCalled();
 });
@@ -335,101 +329,69 @@ it('creates and saves an ordered animation loop with its interval and ceiling ma
   const s = setup();
   const mode = s.field('Ljustyp');
   expect(mode.children.map((option) => option.value)).toContain('rotation');
-  mode.value = 'rotation';
-  await mode.fire('change');
-  const rotations = s.field('Animationer i loopen (2–16)');
-  for (const option of rotations.options)
+  await s.set('Ljustyp', 'rotation');
+  for (const option of s.field(loop).options)
     option.selected = ['Aurora', 'Forest B'].includes(option.value);
-  await rotations.fire('change');
-  s.field('Byt animation efter (sekunder)').value = '25';
-  await s.field('Byt animation efter (sekunder)').fire('input');
-  s.field('Taklampans delar').value = 'ring';
-  await s.field('Taklampans delar').fire('change');
-  expect(s.run('presetDraft')).toMatchObject({
-    lighting: { [target]: { power: true, brightness: 30 } },
-    govee: {
-      [target]: {
-        rotation: { effects: ['Aurora', 'Forest B'], intervalSeconds: 25 },
-        zones: { main: false, ring: true },
-      },
-    },
-  });
-  expect(
-    s.run(`presetDraft.lighting['${target}'].colorTemperature`),
-  ).toBeUndefined();
-  await s.run('savePreset(false)');
-  const saved = JSON.parse(String(s.fetch.mock.calls[0]![1].body));
-  expect(saved.govee[target]).toEqual({
+  await s.field(loop).fire('change');
+  await s.set(interval, '25', 'input');
+  await s.set('Taklampans delar', 'ring');
+  const intent = {
     rotation: { effects: ['Aurora', 'Forest B'], intervalSeconds: 25 },
     zones: { main: false, ring: true },
+  };
+  expect(s.run('presetDraft')).toMatchObject({
+    lighting: { [target]: { power: true, brightness: 30 } },
+    govee: { [target]: intent },
   });
+  expect(s.run(kelvinOf)).toBeUndefined();
+  await s.run('savePreset(false)');
+  const saved = s.saved();
+  expect(saved.govee[target]).toEqual(intent);
   expect(s.run('sceneSnapshot(presetDraft).govee')).toEqual(saved.govee);
 });
 
 it('round-trips a saved loop order and interval when catalog capabilities are absent', async () => {
-  const rotation = {
-    effects: ['Forest B', 'Aurora'],
-    intervalSeconds: 45,
-  };
-  const s = setup(false, 3000, {
-    rotation,
+  const intent = {
+    rotation: { effects: ['Forest B', 'Aurora'], intervalSeconds: 45 },
     zones: { main: false, ring: true },
-  });
+  };
+  const s = setup(false, 3000, intent);
   expect(s.field('Ljustyp').value).toBe('rotation');
-  expect(
-    s
-      .field('Animationer i loopen (2–16)')
-      .options.map((option) => option.value),
-  ).toEqual(['Forest B', 'Aurora']);
-  expect(
-    s
-      .field('Animationer i loopen (2–16)')
-      .selectedOptions.map((option) => option.value),
-  ).toEqual(rotation.effects);
-  expect(s.field('Byt animation efter (sekunder)').value).toBe('45');
-  expect(s.field('Animationer i loopen (2–16)').disabled).toBe(true);
-  expect(
-    s.field('Animationer i loopen (2–16)').getAttribute('aria-invalid'),
-  ).toBe('false');
+  const effects = s.field(loop);
+  expect(effects.options.map((option) => option.value)).toEqual([
+    'Forest B',
+    'Aurora',
+  ]);
+  expect(effects.selectedOptions.map((option) => option.value)).toEqual(
+    intent.rotation.effects,
+  );
+  expect(s.field(interval).value).toBe('45');
+  expect(effects.disabled).toBe(true);
+  expect(effects.getAttribute('aria-invalid')).toBe('false');
   expect(s.setStatus).not.toHaveBeenCalled();
   // The status stays in the editor even though the current catalog is absent.
   expect(s.row.children[2]!.children[7]!.textContent).toContain(
     'Katalogen saknas',
   );
   await s.run('savePreset(false)');
-  const saved = JSON.parse(String(s.fetch.mock.calls[0]![1].body));
-  expect(saved.govee[target]).toEqual({
-    rotation,
-    zones: { main: false, ring: true },
-  });
+  expect(s.saved().govee[target]).toEqual(intent);
 });
 
 it('preserves the loop across exclusion and OFF, then restores it on re-entry', async () => {
-  const s = setup(true, 3000, {
+  const intent = {
     rotation: { effects: ['Forest B', 'Aurora'], intervalSeconds: 30 },
     zones: { main: false, ring: true },
-  });
-  const include = s.row.children[0]!.children[0]!;
-  include.checked = false;
-  await include.fire('change');
+  };
+  const s = setup(true, 3000, intent);
+  await s.include(false);
   expect(s.run('presetDraft.govee')).toBeUndefined();
-  include.checked = true;
-  await include.fire('change');
-  expect(s.run(`presetDraft.govee['${target}']`)).toEqual({
-    rotation: { effects: ['Forest B', 'Aurora'], intervalSeconds: 30 },
-    zones: { main: false, ring: true },
-  });
-  const slider = s.row.children[1]!.children[0]!;
-  slider.value = '0';
-  await slider.fire('input');
+  await s.include(true);
+  expect(s.run(`presetDraft.govee['${target}']`)).toEqual(intent);
+  await s.slide('0');
   expect(s.run(`presetDraft.lighting['${target}'].power`)).toBe(false);
   expect(s.run('presetDraft.govee')).toBeUndefined();
-  slider.value = '30';
-  await slider.fire('input');
-  expect(s.run(`presetDraft.govee['${target}']`)).toEqual({
-    rotation: { effects: ['Forest B', 'Aurora'], intervalSeconds: 30 },
-    zones: { main: false, ring: true },
-  });
+  await s.slide('30');
+  expect(s.run(`presetDraft.govee['${target}']`)).toEqual(intent);
 });
 
 it.each([
@@ -459,28 +421,22 @@ it('accepts the 16-effect and 15/3600-second boundaries and rejects 17 effects',
     { length: 17 },
     (_, index) => `Effect ${index + 1}`,
   );
-  const s = setup(true, 3000, undefined, labels);
-  s.field('Ljustyp').value = 'rotation';
-  await s.field('Ljustyp').fire('change');
-  const effects = s.field('Animationer i loopen (2–16)');
-  for (const option of effects.options) option.selected = true;
-  await effects.fire('change');
+  const loopOfAll = async (effects: string[]) => {
+    const s = setup(true, 3000, undefined, effects);
+    await s.set('Ljustyp', 'rotation');
+    for (const option of s.field(loop).options) option.selected = true;
+    await s.field(loop).fire('change');
+    return s;
+  };
+  const s = await loopOfAll(labels);
   await s.run('savePreset(false)');
   expect(s.fetch).not.toHaveBeenCalled();
   expect(s.setStatus.mock.calls.at(-1)?.[0]).toContain('2–16');
 
-  const boundary = setup(true, 3000, undefined, labels.slice(0, 16));
-  boundary.field('Ljustyp').value = 'rotation';
-  await boundary.field('Ljustyp').fire('change');
-  const boundaryEffects = boundary.field('Animationer i loopen (2–16)');
-  for (const option of boundaryEffects.options) option.selected = true;
-  await boundaryEffects.fire('change');
-  const interval = boundary.field('Byt animation efter (sekunder)');
-  interval.value = '15';
-  await interval.fire('input');
+  const boundary = await loopOfAll(labels.slice(0, 16));
+  await boundary.set(interval, '15', 'input');
   expect(boundary.run('presetRotationValidationMessage()')).toBe('');
-  interval.value = '3600';
-  await interval.fire('input');
+  await boundary.set(interval, '3600', 'input');
   expect(boundary.run('presetRotationValidationMessage()')).toBe('');
 });
 
@@ -488,12 +444,9 @@ it('clears a saved loop from the draft when changing to static white', async () 
   const s = setup(true, 3000, {
     rotation: { effects: ['Forest B', 'Aurora'], intervalSeconds: 30 },
   });
-  s.field('Ljustyp').value = 'white';
-  await s.field('Ljustyp').fire('change');
+  await s.set('Ljustyp', 'white');
   expect(s.run('presetDraft.govee')).toBeUndefined();
-  expect(s.run(`presetDraft.lighting['${target}'].colorTemperature`)).toBe(
-    2000,
-  );
+  expect(s.run(kelvinOf)).toBe(2000);
 });
 
 it('labels the latest animation as sent rather than physically confirmed', () => {

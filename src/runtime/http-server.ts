@@ -616,6 +616,10 @@ export class LugnHttpServer {
         name: 'optical-switch.js',
         contentType: 'text/javascript; charset=utf-8',
       },
+      '/ui/duolingo.js': {
+        name: 'duolingo.js',
+        contentType: 'text/javascript; charset=utf-8',
+      },
       '/ui/device-info.js': {
         name: 'device-info.js',
         contentType: 'text/javascript; charset=utf-8',

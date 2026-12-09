@@ -1,32 +1,21 @@
 import { expect, it } from 'vitest';
-import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
+import { haMusicAdapter, musicRoom, ROOM as target } from './support/music.js';
 
 // A Pause hold makes the Hub offer Spela even while the player reports
 // playing, so a resume that goes unnoticed leaves the Hub showing "paused".
 // A player resumes through `buffering`, which reports no playback of its own.
 
 const user = { actor: { type: 'user' as const }, source: 'dashboard' };
-const target = 'music.room';
 
 type State = 'playing' | 'paused' | 'buffering' | 'on' | 'unavailable';
+/** A player report, or a Pause asked for on the Hub. */
+type Step = State | 'Hub Pause';
 
 async function setup() {
-  const clock = new FakeClock(Date.parse('2026-10-04T12:00:00+02:00'));
-  const adapter = new HomeAssistantMusicAdapter(
-    {
-      baseUrl: 'http://home-assistant.test:8123',
-      token: 'test-token',
-      entities: { [target]: { entityId: 'media_player.wiim_room' } },
-    },
-    async () => new Response(null, { status: 200 }),
-    clock,
-  );
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { [target]: [] }, adapter, feedbackTimeoutMs: 10_000 },
+  const { clock, adapter, engine, presence } = musicRoom({
+    music: { feedbackTimeoutMs: 10_000 },
+    adapter: (clock) =>
+      haMusicAdapter(clock, { entity: { entityId: 'media_player.wiim_room' } }),
   });
   // As Home Assistant sends it: `last_changed` moves with the state alone.
   let state: State | undefined;
@@ -46,101 +35,73 @@ async function setup() {
   const held = () =>
     engine.getMusicPlaybackPolicySnapshots()[target]!.manualPause !== null;
   report('playing');
-  await engine.handlePresence({
-    type: 'presence.changed',
-    presence: 'occupied',
-  });
-  const pause = async () => {
-    clock.advanceBy(1_000);
-    await engine.requestMusic(
-      target,
-      { property: 'playback', value: 'paused' },
-      user,
-    );
+  await presence('occupied', null);
+  const run = async (steps: Step[]) => {
+    for (const step of steps) {
+      if (step !== 'Hub Pause') report(step);
+      else {
+        clock.advanceBy(1_000);
+        await engine.requestMusic(
+          target,
+          { property: 'playback', value: 'paused' },
+          user,
+        );
+      }
+    }
   };
-  return { engine, report, held, pause };
+  return { engine, held, run };
 }
 
-it.each(['buffering', 'on'] as const)(
-  'releases a Pause made on the Hub when the player resumes through %s',
-  async (between) => {
-    const { engine, report, held, pause } = await setup();
-    try {
-      await pause();
-      report('paused');
-      expect(held()).toBe(true);
-      report(between);
-      report('playing');
-      expect(held()).toBe(false);
-    } finally {
-      engine.dispose();
-    }
+it.each([
+  [
+    'a Pause made on the Hub',
+    'buffering',
+    ['Hub Pause', 'paused'],
+    ['buffering', 'playing'],
+  ],
+  ['a Pause made on the Hub', 'on', ['Hub Pause', 'paused'], ['on', 'playing']],
+  [
+    'a Pause made at the player',
+    'buffering',
+    ['paused'],
+    ['buffering', 'buffering', 'playing'],
+  ],
+] as [string, State, Step[], Step[]][])(
+  'releases %s when the player resumes through %s',
+  async (_who, _through, pause, resume) => {
+    const { held, run } = await setup();
+    await run(pause);
+    expect(held()).toBe(true);
+    await run(resume);
+    expect(held()).toBe(false);
   },
 );
 
-it('releases a Pause made at the player when it resumes through buffering', async () => {
-  const { engine, report, held } = await setup();
-  try {
-    report('paused');
-    expect(held()).toBe(true);
-    report('buffering');
-    report('buffering');
-    report('playing');
-    expect(held()).toBe(false);
-  } finally {
-    engine.dispose();
-  }
-});
-
-it('keeps a pending Pause through buffering between two Playing reports', async () => {
-  const { engine, report, held, pause } = await setup();
-  try {
-    await pause();
-    report('buffering');
-    report('playing');
-    expect(held()).toBe(true);
+it.each([
+  [
+    'a pending Pause through buffering between two Playing reports',
+    ['Hub Pause', 'buffering', 'playing'],
+    true,
+  ],
+  [
+    'Pause when the player was unavailable before it buffered',
+    ['Hub Pause', 'paused', 'unavailable', 'buffering', 'playing'],
+    false,
+  ],
+  [
+    'Pause when buffering ends paused again',
+    ['Hub Pause', 'paused', 'buffering', 'paused'],
+    false,
+  ],
+  [
+    'a Pause made while the player was already buffering',
+    ['paused', 'buffering', 'Hub Pause', 'playing'],
+    false,
+  ],
+] as [string, Step[], boolean][])('keeps %s', async (_name, steps, pending) => {
+  const { engine, held, run } = await setup();
+  await run(steps);
+  expect(held()).toBe(true);
+  if (pending)
     expect(engine.getMusicState(target).requested.playback).toBe('paused');
-  } finally {
-    engine.dispose();
-  }
-});
-
-it('keeps Pause when the player was unavailable before it buffered', async () => {
-  const { engine, report, held, pause } = await setup();
-  try {
-    await pause();
-    report('paused');
-    report('unavailable');
-    report('buffering');
-    report('playing');
-    expect(held()).toBe(true);
-  } finally {
-    engine.dispose();
-  }
-});
-
-it('keeps Pause when buffering ends paused again', async () => {
-  const { engine, report, held, pause } = await setup();
-  try {
-    await pause();
-    report('paused');
-    report('buffering');
-    report('paused');
-    expect(held()).toBe(true);
-  } finally {
-    engine.dispose();
-  }
-});
-
-it('keeps a Pause made while the player was already buffering', async () => {
-  const { engine, report, held, pause } = await setup();
-  try {
-    report('paused');
-    report('buffering');
-    await pause();
-    report('playing');
-    expect(held()).toBe(true);
-  } finally {
-    engine.dispose();
-  }
 });

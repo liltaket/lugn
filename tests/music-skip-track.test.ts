@@ -7,20 +7,14 @@ import {
   CapabilityInputError,
   CapabilityRegistry,
 } from '../src/application/capabilities.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
-import { FakeClock } from '../src/core/clock.js';
+import { flush } from './support/async.js';
+import { musicRoom, ROOM as target } from './support/music.js';
 
-const target = 'music.room';
 const human = {
   actor: { type: 'user' as const },
   source: 'dashboard',
   requestId: 'skip-1',
 };
-const start = Date.parse('2026-10-04T12:00:00+02:00');
-
-async function flush() {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
-}
 
 /** A player with a status read, so recovery verifies as it does with HA. */
 function setup({
@@ -30,28 +24,24 @@ function setup({
   source?: string;
   computerAudioInputs?: Record<string, { source: string }>;
 } = {}) {
-  const clock = new FakeClock(start);
   let title = 'First song';
   let playback: 'playing' | 'paused' = 'playing';
-  class Adapter extends SimulatedMusicAdapter {
-    readStatus = vi.fn(async (): Promise<MusicObservation> => ({
-      target,
-      observedAt: clock.now(),
-      available: true,
-      values: { volume: 0.3, playback, source, title },
-    }));
-  }
-  const adapter = new Adapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: {
-      targets: { [target]: ['Spotify', 'Optical'] },
-      adapter,
-      feedbackTimeoutMs: 1_000,
-    },
+  const { clock, adapter, engine } = musicRoom({
+    targets: { [target]: ['Spotify', 'Optical'] },
+    music: { feedbackTimeoutMs: 1_000 },
     musicAutomaticFades: false,
     computerAudioInputs,
+    adapter: (clock) => {
+      class Adapter extends SimulatedMusicAdapter {
+        readStatus = vi.fn(async (): Promise<MusicObservation> => ({
+          target,
+          observedAt: clock.now(),
+          available: true,
+          values: { volume: 0.3, playback, source, title },
+        }));
+      }
+      return new Adapter(clock);
+    },
   });
   const observe = () =>
     adapter.observe(target, { volume: 0.3, playback, source, title });
@@ -59,15 +49,39 @@ function setup({
   const advance = async (ms: number) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 250) {
       clock.advanceBy(250);
-      await flush();
+      await flush(30);
     }
   };
+  const registry = new CapabilityRegistry(engine);
   return {
     clock,
     adapter,
     engine,
-    registry: new CapabilityRegistry(engine),
+    registry,
     advance,
+    skip: (requestId = 'skip-1') =>
+      registry.invoke(
+        'music.skipTrack',
+        { target, step: 'next' },
+        { ...human, requestId },
+      ),
+    /** A Spotify report whose playback changed at `changedAt`. */
+    report(
+      playback: 'playing' | 'paused',
+      title: string,
+      changedAt = clock.now(),
+    ) {
+      adapter.observe(
+        target,
+        { volume: 0.3, playback, source: 'Spotify', title },
+        true,
+        undefined,
+        undefined,
+        changedAt,
+      );
+    },
+    pauseHeld: () =>
+      engine.state.intent.holds.some((hold) => hold.scope === 'music.playback'),
     setTitle(next: string) {
       title = next;
       observe();
@@ -87,11 +101,7 @@ function setup({
 describe('music.skipTrack', () => {
   it('sends one step, verifies without confirming it, and never sends it again', async () => {
     const s = setup();
-    const result = (await s.registry.invoke(
-      'music.skipTrack',
-      { target, step: 'next' },
-      human,
-    )) as { accepted: true; commandId: string };
+    const result = (await s.skip()) as { accepted: true; commandId: string };
     expect(s.tracks().map((command) => command.requested)).toEqual([
       { property: 'track', value: 'next' },
     ]);
@@ -121,11 +131,7 @@ describe('music.skipTrack', () => {
       { property: 'playback', value: 'playing' },
       { ...human, requestId: 'play-1' },
     );
-    await s.registry.invoke(
-      'music.skipTrack',
-      { target, step: 'next' },
-      { ...human, requestId: 'skip-2' },
-    );
+    await s.skip('skip-2');
     const record = s.record(play.id);
     expect(record.status).toBe('pending');
     expect(record.recovery?.stopReason ?? null).not.toBe('superseded');
@@ -135,94 +141,44 @@ describe('music.skipTrack', () => {
   });
 
   it('does not take a brief pause during a track change for an external Pause', async () => {
-    const pausedHold = (s: ReturnType<typeof setup>) =>
-      s.engine.state.intent.holds.some(
-        (hold) => hold.scope === 'music.playback',
-      );
-    const brief = (s: ReturnType<typeof setup>) =>
-      s.adapter.observe(
-        target,
-        {
-          volume: 0.3,
-          playback: 'paused',
-          source: 'Spotify',
-          title: 'First song',
-        },
-        true,
-        undefined,
-        undefined,
-        s.clock.now(),
-      );
     // Without a track step, the same report is someone pausing.
     const control = setup();
     await control.advance(1_000);
-    brief(control);
-    expect(pausedHold(control)).toBe(true);
+    control.report('paused', 'First song');
+    expect(control.pauseHeld()).toBe(true);
 
     const s = setup();
     await s.advance(1_000);
-    await s.registry.invoke('music.skipTrack', { target, step: 'next' }, human);
+    await s.skip();
     await s.advance(500);
-    brief(s);
-    expect(pausedHold(s)).toBe(false);
+    s.report('paused', 'First song');
+    expect(s.pauseHeld()).toBe(false);
     // The next track starts: the pass-through never becomes a Pause.
-    s.adapter.observe(
-      target,
-      { volume: 0.3, playback: 'playing', source: 'Spotify', title: 'Next' },
-      true,
-      undefined,
-      undefined,
-      s.clock.now(),
-    );
+    s.report('playing', 'Next');
     await s.advance(5_000);
-    expect(pausedHold(s)).toBe(false);
+    expect(s.pauseHeld()).toBe(false);
   });
 
   it('still takes a real Pause during a track step, when the window ends', async () => {
     const s = setup();
     await s.advance(1_000);
-    await s.registry.invoke('music.skipTrack', { target, step: 'next' }, human);
+    await s.skip();
     await s.advance(2_000);
-    s.adapter.observe(
-      target,
-      { volume: 0.3, playback: 'paused', source: 'Spotify', title: 'Next' },
-      true,
-      undefined,
-      undefined,
-      s.clock.now(),
-    );
-    expect(
-      s.engine.state.intent.holds.some((h) => h.scope === 'music.playback'),
-    ).toBe(false);
+    s.report('paused', 'Next');
+    expect(s.pauseHeld()).toBe(false);
     // Still paused when the window ends: someone paused it.
     await s.advance(2_500);
-    expect(
-      s.engine.state.intent.holds.some((h) => h.scope === 'music.playback'),
-    ).toBe(true);
+    expect(s.pauseHeld()).toBe(true);
   });
 
   it('takes a Pause that happened before the step at once', async () => {
     const s = setup();
     await s.advance(1_000);
     const pausedAt = s.clock.now() - 200;
-    await s.registry.invoke('music.skipTrack', { target, step: 'next' }, human);
+    await s.skip();
     await s.advance(250);
-    s.adapter.observe(
-      target,
-      {
-        volume: 0.3,
-        playback: 'paused',
-        source: 'Spotify',
-        title: 'First song',
-      },
-      true,
-      undefined,
-      undefined,
-      pausedAt,
-    );
-    expect(
-      s.engine.state.intent.holds.some((h) => h.scope === 'music.playback'),
-    ).toBe(true);
+    s.report('paused', 'First song', pausedAt);
+    expect(s.pauseHeld()).toBe(true);
   });
 
   it('refuses a player on a computer input before sending or noting anything', async () => {
@@ -231,9 +187,7 @@ describe('music.skipTrack', () => {
       computerAudioInputs: { [target]: { source: 'Optical' } },
     });
     const before = structuredClone(s.engine.state.music.devices[target]);
-    const error = await s.registry
-      .invoke('music.skipTrack', { target, step: 'next' }, human)
-      .catch((caught: unknown) => caught);
+    const error = await s.skip().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(CapabilityInputError);
     expect((error as CapabilityInputError).code).toBe(
       'music_track_unavailable',

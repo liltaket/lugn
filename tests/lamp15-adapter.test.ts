@@ -26,11 +26,12 @@ async function run(clock: FakeClock, ms: number): Promise<void> {
 
 function setup(
   lamp15: Record<string, unknown> = {},
-  options: { alive?: boolean } = {},
+  options: { alive?: boolean; prepare?: (lamp: FakeLamp15) => void } = {},
 ) {
   const clock = new FakeClock(1_000);
   const lamp = new FakeLamp15();
   lamp.alive = options.alive ?? true;
+  options.prepare?.(lamp);
   const haCalls: Array<{ url: string; body: unknown }> = [];
   const logs: string[] = [];
   const adapter = new HomeAssistantLightingAdapter(
@@ -106,6 +107,14 @@ describe('lamp15 native lighting', () => {
     const dim = Buffer.from(s.lamp.sent(0x01).at(-1)!);
     expect(dim.readUInt16LE(5)).toBe(1);
     expect(dim.readUInt16LE(9)).toBe(0);
+    // A command's own fade (the dial's turns) replaces the configured one.
+    await s.adapter.dispatch({
+      id: 'c3',
+      target: front,
+      values: { brightness: 30 },
+      transitionMs: 100,
+    });
+    expect(Buffer.from(s.lamp.sent(0x01).at(-1)!).readUInt16LE(9)).toBe(100);
     expect(s.haCalls).toEqual([]);
   });
 
@@ -527,6 +536,131 @@ describe('lamp15 native lighting', () => {
       expect(s.adapter.lamp15?.link).toBe('native');
       expect(s.adapter.lamp15?.host).toBe('192.0.2.50');
     });
+  });
+});
+
+describe('lamp15 wireless dial and operating information', () => {
+  function dialSetup(operating = true, dialSeq = 0) {
+    const s = setup(
+      {},
+      {
+        prepare: (lamp) => {
+          if (operating) {
+            lamp.version = [1, 2, 0];
+            lamp.operating = { resetReason: 1, adc: 115, heap: 31_000 };
+          }
+          lamp.rssi = -63;
+          lamp.dialSeq = dialSeq;
+        },
+      },
+    );
+    const lamp15 = s.adapter.lamp15!;
+    const events: Array<{ gesture: string; seq: number; step: number }> = [];
+    lamp15.onDial((event) =>
+      events.push({ gesture: event.gesture, seq: event.seq, step: event.step }),
+    );
+    return { ...s, lamp15, events };
+  }
+
+  it('keeps a 30-byte status working and reports no dial', async () => {
+    const s = dialSetup(false);
+    await flush();
+    expect(s.lamp15.link).toBe('native');
+    expect(s.lamp15.lastStatus).toMatchObject({
+      firmware: '0.3.1',
+      rssiDbm: -63,
+      resetReason: null,
+      dialSeq: null,
+    });
+    expect(s.lamp15.dial).toBeNull();
+  });
+
+  it('hands on each dial event once, from the lamp in use only', async () => {
+    const s = dialSetup(true, 40);
+    await flush();
+    expect(s.lamp15.lastStatus).toMatchObject({
+      resetReason: 1,
+      boardAdcRaw: 115,
+      freeHeap: 31_000,
+      dialSeq: 40,
+    });
+    expect(s.lamp15.dial).toEqual({
+      events: 0,
+      missed: 0,
+      last: null,
+      lastAt: null,
+    });
+    s.clock.advanceBy(50);
+    s.lamp.dial(4, 1);
+    s.lamp.dial(5, -1);
+    s.lamp.dial(6, -1);
+    expect(s.events).toEqual([
+      { gesture: 'right', seq: 41, step: 1 },
+      { gesture: 'left', seq: 42, step: -1 },
+      { gesture: 'long_press', seq: 43, step: -1 },
+    ]);
+    // Another device on the LAN cannot turn the room.
+    s.lamp.dial(1, 0, { from: '192.168.10.50' });
+    expect(s.events).toHaveLength(3);
+    expect(s.lamp15.dial).toEqual({
+      events: 3,
+      missed: 0,
+      last: 'long_press',
+      lastAt: 1_050,
+    });
+  });
+
+  it('counts missed events, never replaying them', async () => {
+    const s = dialSetup();
+    await flush();
+    // A jump in the event counter: two events were lost on the way.
+    s.lamp.dial(4, 1, { lost: true });
+    s.lamp.dial(4, 1, { lost: true });
+    s.lamp.dial(4, 1);
+    expect(s.events.map((event) => event.seq)).toEqual([3]);
+    expect(s.lamp15.dial).toMatchObject({ events: 1, missed: 2 });
+    // The last event of a turn lost: the status counter shows it. It is
+    // counted once it stays ahead past the grace (the datagram may still be
+    // on its way).
+    s.lamp.dial(5, -1, { lost: true });
+    s.clock.advanceBy(5_000);
+    await flush();
+    expect(s.lamp15.dial).toMatchObject({ events: 1, missed: 2 });
+    s.clock.advanceBy(5_000);
+    await flush();
+    expect(s.lamp15.dial).toMatchObject({ events: 1, missed: 3 });
+    // A late copy of the counted event is not replayed.
+    s.lamp.dialSeq -= 1;
+    s.lamp.dial(5, -1);
+    expect(s.events).toHaveLength(1);
+    // After a reboot the counter starts again without counting misses.
+    s.lamp.uptimeS = 5_000;
+    s.clock.advanceBy(5_000);
+    await flush();
+    s.lamp.uptimeS = 3;
+    s.lamp.dialSeq = 0;
+    s.clock.advanceBy(5_000);
+    await flush();
+    s.lamp.dial(1, 0);
+    expect(s.events.at(-1)).toMatchObject({ gesture: 'press', seq: 1 });
+    expect(s.lamp15.dial).toMatchObject({ events: 2, missed: 3 });
+  });
+
+  it('a failing dial listener never disturbs the lamp', async () => {
+    const s = dialSetup();
+    await flush();
+    s.lamp15.onDial(() => {
+      throw new Error('boom');
+    });
+    s.lamp.dial(4, 1);
+    expect(s.events).toHaveLength(1);
+    expect(s.logs.at(-1)).toContain('dial listener failed: boom');
+    await s.adapter.dispatch({
+      id: 'c1',
+      target: front,
+      values: { power: true, brightness: 50 },
+    });
+    expect(latest(s.observations, front)?.values.brightness).toBe(50);
   });
 });
 

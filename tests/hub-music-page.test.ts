@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { createContext, runInContext } from 'node:vm';
+import { createContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const script = readFileSync(
-  new URL('../src/ui/page-views.js', import.meta.url),
-  'utf8',
-);
+import { runBrowserScript } from './support/browser-script.js';
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -165,7 +160,7 @@ function setup({
     }),
   });
   context['globalThis'] = context;
-  runInContext(script, context);
+  runBrowserScript(context, 'src/ui/page-views.js');
   pages.get('music')!['enter']!();
   const tick = () => vi.advanceTimersByTimeAsync(1_000);
   // The image the cover shows: the last one asked for that is not hidden.

@@ -8,6 +8,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -21,15 +22,9 @@ afterEach(async () => {
 });
 
 it('installs a separate LAN-only Caddy user service with a validated exact origin', async () => {
-  const { home, existingLugnUnit, reloadMarker, path } = await createSandbox();
-  const result = spawnInstaller(
-    home,
-    path,
-    'brunocam.local',
-    '192.168.10.132',
-    '192.168.10.0/24',
-    reloadMarker,
-  );
+  const sandbox = await createSandbox();
+  const { home, existingLugnUnit, reloadMarker } = sandbox;
+  const result = spawnInstaller(sandbox);
 
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain(
@@ -84,43 +79,31 @@ it.each([
 ])(
   'rejects unsafe proxy input before writing files (%s)',
   async (_case, host, bind, cidr) => {
-    const { home, path, reloadMarker } = await createSandbox();
-    const result = spawnInstaller(home, path, host, bind, cidr, reloadMarker);
+    const sandbox = await createSandbox();
+    const result = spawnInstaller(sandbox, host, bind, cidr);
 
     expect(result.status).not.toBe(0);
-    expect(await exists(join(home, '.config/lugn-lan-proxy/Caddyfile'))).toBe(
-      false,
-    );
-    expect(await exists(reloadMarker)).toBe(false);
+    expect(
+      existsSync(join(sandbox.home, '.config/lugn-lan-proxy/Caddyfile')),
+    ).toBe(false);
+    expect(existsSync(sandbox.reloadMarker)).toBe(false);
   },
 );
 
 it('refuses to replace an unrelated existing Caddyfile', async () => {
-  const { home, path, reloadMarker } = await createSandbox();
-  const configRoot = join(home, '.config/lugn-lan-proxy');
+  const sandbox = await createSandbox();
+  const configRoot = join(sandbox.home, '.config/lugn-lan-proxy');
   await mkdir(configRoot, { recursive: true });
   const caddyfile = join(configRoot, 'Caddyfile');
   await writeFile(caddyfile, 'user-owned config\n');
 
-  const result = spawnInstaller(
-    home,
-    path,
-    'brunocam.local',
-    '192.168.10.132',
-    '192.168.10.0/24',
-    reloadMarker,
-  );
+  const result = spawnInstaller(sandbox);
 
   expect(result.status).not.toBe(0);
   expect(await readFile(caddyfile, 'utf8')).toBe('user-owned config\n');
 });
 
-async function createSandbox(): Promise<{
-  home: string;
-  existingLugnUnit: string;
-  reloadMarker: string;
-  path: string;
-}> {
+async function createSandbox() {
   temporaryRoot = await mkdtemp(join(tmpdir(), 'lugn-lan-proxy-'));
   const home = join(temporaryRoot, 'home');
   const fakeBin = join(temporaryRoot, 'bin');
@@ -173,12 +156,10 @@ esac
 }
 
 function spawnInstaller(
-  home: string,
-  path: string,
-  host: string,
-  bind: string,
-  cidr: string,
-  reloadMarker: string,
+  { home, path, reloadMarker }: Awaited<ReturnType<typeof createSandbox>>,
+  host = 'brunocam.local',
+  bind = '192.168.10.132',
+  cidr = '192.168.10.0/24',
 ) {
   return spawnSync('bash', [installer, host, bind, cidr], {
     cwd: resolve('.'),
@@ -190,13 +171,4 @@ function spawnInstaller(
     },
     encoding: 'utf8',
   });
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
 }

@@ -1,13 +1,12 @@
 import type * as FileSystem from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import { request, type IncomingHttpHeaders } from 'node:http';
-import { createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CapabilityRegistry } from '../src/application/capabilities.js';
+import { describe, expect, it, vi } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import { LugnDisplayServer } from '../src/runtime/display-server.js';
+import { bedToken, startDisplayServer } from './support/hub-server.js';
 
 // Stands in for an edited file without touching the working tree.
 const reads = vi.hoisted(() => ({
@@ -25,35 +24,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-const token = 'a'.repeat(32);
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
 async function setup() {
-  const portFinder = createServer();
-  await new Promise<void>((resolve) =>
-    portFinder.listen(0, '127.0.0.1', resolve),
+  const { port } = await startDisplayServer(
+    new LugnEngine(new FakeClock(1_000_000)),
   );
-  const address = portFinder.address();
-  if (!address || typeof address === 'string') throw new Error('No test port');
-  const port = address.port;
-  await new Promise<void>((resolve) => portFinder.close(() => resolve()));
-  const engine = new LugnEngine(new FakeClock(1_000_000));
-  const server = new LugnDisplayServer({
-    host: '127.0.0.1',
-    port,
-    hubs: [{ id: 'bed', role: 'bed', token, castHost: '127.0.0.1' }],
-    capabilities: new CapabilityRegistry(engine),
-    scenes: [...engine.scenes.values()],
-    stateProvider: () => engine.state,
-  });
-  await server.start();
-  cleanups.push(async () => {
-    await server.stop();
-    engine.dispose();
-  });
   // node:http, which leaves the body as it came over the wire.
   return (
     path: string,
@@ -66,7 +40,7 @@ async function setup() {
           {
             host: '127.0.0.1',
             port,
-            path: `/k/${token}${path}`,
+            path: `/k/${bedToken}${path}`,
             headers: {
               ...(acceptEncoding ? { 'accept-encoding': acceptEncoding } : {}),
               ...extra,

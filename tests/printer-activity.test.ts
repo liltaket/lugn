@@ -1,5 +1,5 @@
-import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { freePort } from './support/net.js';
 import {
   HomeAssistantPrinterAdapter,
   taskTitle,
@@ -33,6 +33,16 @@ function state(
   };
 }
 
+const printerAdapter = (clock = new FakeClock(at), name?: string) =>
+  new HomeAssistantPrinterAdapter(
+    {
+      entityPrefix: prefix,
+      ...(name === undefined ? {} : { name }),
+      resultVisibleMinutes: 20,
+    },
+    clock,
+  );
+
 /** The shape ha-bambulab v2.2 reports for an A1 mid-print. */
 function printing(adapter: HomeAssistantPrinterAdapter) {
   for (const item of [
@@ -58,10 +68,7 @@ function printing(adapter: HomeAssistantPrinterAdapter) {
 describe('Home Assistant printer adapter', () => {
   it('turns a running Bambu print into one live activity', () => {
     const clock = new FakeClock(at);
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      clock,
-    );
+    const adapter = printerAdapter(clock);
     expect(adapter.activity()).toBeNull();
     printing(adapter);
     expect(adapter.activity()).toEqual({
@@ -84,10 +91,7 @@ describe('Home Assistant printer adapter', () => {
   });
 
   it('ignores other entities and uses the configured name', () => {
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, name: 'Skrivaren', resultVisibleMinutes: 20 },
-      new FakeClock(at),
-    );
+    const adapter = printerAdapter(undefined, 'Skrivaren');
     expect(adapter.acceptState(state('print_status', 'running'))).toBe(true);
     expect(
       adapter.acceptState({
@@ -100,10 +104,7 @@ describe('Home Assistant printer adapter', () => {
 
   it('shows a finished print for the result window, then hides it', () => {
     const clock = new FakeClock(at);
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      clock,
-    );
+    const adapter = printerAdapter(clock);
     printing(adapter);
     adapter.acceptStateChangedEvent({
       type: 'event',
@@ -133,10 +134,7 @@ describe('Home Assistant printer adapter', () => {
   });
 
   it('hides an idle, offline or unavailable printer', () => {
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      new FakeClock(at),
-    );
+    const adapter = printerAdapter();
     for (const value of ['idle', 'offline', 'unavailable', 'unknown']) {
       adapter.acceptState(state('print_status', value));
       expect(adapter.activity()).toBeNull();
@@ -149,10 +147,7 @@ describe('Home Assistant printer adapter', () => {
   });
 
   it('reads older minute-based remaining time', () => {
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      new FakeClock(at),
-    );
+    const adapter = printerAdapter();
     adapter.acceptState(state('print_status', 'pause'));
     adapter.acceptState(
       state('remaining_time', '95', { unit_of_measurement: 'min' }),
@@ -188,10 +183,7 @@ describe('Home Assistant printer adapter', () => {
   });
 
   it('reports the chamber light only when Home Assistant knows it', () => {
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      new FakeClock(at),
-    );
+    const adapter = printerAdapter();
     printing(adapter);
     expect(adapter.activity()?.light).toBeNull();
     adapter.acceptState({
@@ -214,19 +206,9 @@ describe('printer live activity on the Hub', () => {
   });
 
   async function setup() {
-    const finder = createServer();
-    await new Promise<void>((resolve) =>
-      finder.listen(0, '127.0.0.1', resolve),
-    );
-    const address = finder.address();
-    if (!address || typeof address === 'string') throw new Error('no port');
-    const port = address.port;
-    await new Promise<void>((resolve) => finder.close(() => resolve()));
+    const port = await freePort();
     const clock = new FakeClock(at);
-    const adapter = new HomeAssistantPrinterAdapter(
-      { entityPrefix: prefix, resultVisibleMinutes: 20 },
-      clock,
-    );
+    const adapter = printerAdapter(clock);
     // ha-bambulab labels its PNG cover image/jpeg; the bytes decide.
     const upstream = vi.fn<typeof fetch>(
       async () =>
