@@ -136,6 +136,18 @@ class FollowLogic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 follow.parse_answer(bad)
 
+    def test_under_field(self):
+        self.assertEqual(follow.parse_full(b'{"ambilight":"cinema"}')[2], follow.UNSAID)
+        self.assertIsNone(follow.parse_full(b'{"ambilight":"cinema","under":null}')[2])
+        self.assertEqual(
+            follow.parse_full(b'{"ambilight":"cinema","under":{"mode":"bottom","host":"192.0.2.7"}}')[2],
+            ("bottom", "192.0.2.7"))
+        for bad in (b'{"ambilight":"cinema","under":{"mode":"side","host":"192.0.2.7"}}',
+                    b'{"ambilight":"cinema","under":{"mode":"bottom","host":"lamp"}}',
+                    b'{"ambilight":"cinema","under":"bottom"}'):
+            with self.assertRaises(ValueError):
+                follow.parse_full(bad)
+
     def test_state_machine(self):
         f = follow.FollowState(stale_s=20)
         self.assertIsNone(f.wanted(0)[0])  # nothing heard yet: off
@@ -236,11 +248,13 @@ class AppTests(unittest.TestCase):
         self.app._known = set(lamp_ui.OVERRIDABLE)
         self.app.caps = lambda: True
         self.starts = []
+        self.unders = []
 
-        def start(preset):
+        def start(preset, under=None):
             self.starts.append((preset, self.app.lamp.ip))
+            self.unders.append(under)
             self.app.proc = FakeProc()
-            self.app.running = (preset, self.app.lamp.ip)
+            self.app.running = (preset, self.app.lamp.ip, under)
             self.app.started_t = lamp_ui.time.monotonic()
         self.app._start_ambilight = start
 
@@ -248,8 +262,8 @@ class AppTests(unittest.TestCase):
         lamp_ui.SETTINGS_FILE = self.old_settings
         self.tmp.cleanup()
 
-    def answer(self, a, reason="r"):
-        self.app.follow.on_answer(lamp_ui.time.monotonic(), a, reason)
+    def answer(self, a, reason="r", under=lamp_ui.follow.UNSAID):
+        self.app.follow.on_answer(lamp_ui.time.monotonic(), a, reason, under)
         self.app.auto_tick()
 
     def test_auto_follows_lugn(self):
@@ -307,6 +321,44 @@ class AppTests(unittest.TestCase):
             settings, overrides, _, _ = lamp_ui.load_settings(json.load(fh))
         self.assertEqual(overrides["cinema"], {"sat": 1.7})
         self.assertEqual(overrides["gaming"], {"contrast": 0.5})
+
+    def test_under_desk_strip_is_passed_only_when_set(self):
+        app = self.app
+        app.mode = "ambilight"  # manual: the UI's own setting
+        self.assertNotIn("--under-ip", app.ambi_cmd("cinema"))
+        app.save_settings({"under_ip": "10.0.0.9", "under": "average", "under_level": 0.4})
+        app._known.add("under")
+        cmd = app.ambi_cmd("gaming")
+        self.assertEqual(cmd[cmd.index("--under-ip") + 1], "10.0.0.9")
+        self.assertIn("under=average", cmd)
+        self.assertIn("under_level=0.4", cmd)
+        # An older client without the option gets none of it.
+        app._known.discard("under")
+        self.assertNotIn("--under-ip", app.ambi_cmd("gaming"))
+        for bad in ("10.0.0", "300.1.1.1", "host", 5):
+            with self.assertRaises(lamp_ui.BadInput):
+                app.save_settings({"under_ip": bad})
+        with self.assertRaises(lamp_ui.BadInput):
+            app.save_settings({"under": "sideways"})
+        app.save_settings({"under_ip": ""})
+        app._known.add("under")
+        self.assertNotIn("--under-ip", app.ambi_cmd("gaming"))
+
+    def test_auto_mode_takes_the_under_desk_strip_from_lugn(self):
+        app = self.app
+        app.save_settings({"under_ip": "10.0.0.9", "under": "top"})
+        # An older Lugn says nothing: the UI's own setting.
+        self.answer("cinema")
+        self.assertEqual(self.unders[-1], ("top", "10.0.0.9"))
+        # Lugn decides: its mode and address win, and a change restarts the client.
+        self.answer("cinema", under=("bottom", "10.0.0.20"))
+        self.assertEqual(self.unders[-1], ("bottom", "10.0.0.20"))
+        n = len(self.starts)
+        self.answer("cinema", under=("bottom", "10.0.0.20"))
+        self.assertEqual(len(self.starts), n)  # same answer: no restart
+        self.answer("cinema", under=None)
+        self.assertIsNone(self.unders[-1])
+        self.assertEqual(len(self.starts), n + 1)
 
     def test_old_settings_migrate_to_their_preset(self):
         settings, overrides, rear, _ = lamp_ui.load_settings(

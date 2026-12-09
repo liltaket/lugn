@@ -5,6 +5,38 @@
 
 export type AmbilightPreset = 'off' | 'cinema' | 'gaming';
 
+/**
+ * Where the LB100 under the desk takes its one colour from while the screen
+ * ambilight runs (the client's `under` modes), or `off`.
+ */
+export const UNDER_DESK_MODES = [
+  'off',
+  'bottom',
+  'average',
+  'weighted',
+  'top',
+] as const;
+export type UnderDeskMode = (typeof UNDER_DESK_MODES)[number];
+
+/**
+ * The strip under the desk in the ambilight answer: the mode configured for
+ * the answered preset, with the strip's address, while Lugn has the strip on,
+ * nobody set it by hand and its address is known; else null.
+ */
+export function underDeskAnswer(inputs: {
+  preset: AmbilightPreset;
+  modes: { cinema: UnderDeskMode; gaming: UnderDeskMode };
+  stripOn: boolean;
+  stripHeldByHand: boolean;
+  host: string | null;
+}): { mode: Exclude<UnderDeskMode, 'off'>; host: string } | null {
+  if (inputs.preset === 'off') return null;
+  const mode = inputs.modes[inputs.preset];
+  if (mode === 'off' || !inputs.stripOn || inputs.stripHeldByHand) return null;
+  if (!inputs.host) return null;
+  return { mode, host: inputs.host };
+}
+
 /** What Dynamisk sees on the screen; `null` fields when it sees neither. */
 export type AmbilightScreenCue = {
   kind: 'film' | 'game';

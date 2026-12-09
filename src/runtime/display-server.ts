@@ -264,7 +264,12 @@ export type LugnDisplayServerOptions = {
    */
   ambilight?: {
     token: string;
-    current(): { ambilight: 'off' | 'cinema' | 'gaming'; reason: string };
+    current(): {
+      ambilight: 'off' | 'cinema' | 'gaming';
+      reason: string;
+      /** The LB100 under the desk; absent when it is not configured for it. */
+      under?: { mode: string; host: string } | null;
+    };
   };
 };
 
@@ -556,6 +561,7 @@ export class LugnDisplayServer {
     sendJson(response, 200, {
       ambilight: answer.ambilight,
       reason: answer.reason,
+      ...(answer.under === undefined ? {} : { under: answer.under }),
     });
   }
 

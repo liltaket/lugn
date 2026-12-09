@@ -9,6 +9,11 @@ import { FakeClock } from '../src/core/clock.js';
 import { rearSolidBytes, solidByteToLinear } from '../src/core/lamp15.js';
 import { rgbToOklab } from '../src/core/rear-light.js';
 import type { Ownership, RoomState } from '../src/core/schemas.js';
+import {
+  MusicFeed,
+  type MusicModeName,
+} from '../src/core/music-light/index.js';
+import { deliver, simulate } from './support/music-light-sim.js';
 
 const rear = 'lighting.yeelight_monitor_back';
 
@@ -32,6 +37,7 @@ function setup(
     config?: Partial<RearLightConfig['music']>;
     multiColour?: RearLightConfig['multiColour'];
     ambilight?: { preset: 'off' | 'cinema' | 'gaming' };
+    beat?: { profile: MusicModeName };
   } = {},
 ) {
   const clock = new FakeClock(0);
@@ -87,6 +93,8 @@ function setup(
     for (const listener of musicListeners) listener();
   };
   let ready = true;
+  const feed = new MusicFeed();
+  const datagramListeners = new Set<() => void>();
   const frames: Array<{ at: number; frame: Float32Array }> = [];
   const decisions: string[] = [];
   const controller = new Lamp15RearLightController({
@@ -95,6 +103,19 @@ function setup(
     music,
     ...(options.ambilight
       ? { ambilight: () => options.ambilight!.preset }
+      : {}),
+    ...(options.beat
+      ? {
+          reactive: {
+            feed,
+            subscribe(listener: () => void) {
+              datagramListeners.add(listener);
+              return () => datagramListeners.delete(listener);
+            },
+            profile: () => options.beat!.profile,
+            tuning: { delayMs: 80 },
+          },
+        }
       : {}),
     output: {
       streamReady: () =>
@@ -133,6 +154,18 @@ function setup(
     setReady: (value: boolean) => {
       ready = value;
     },
+    /** A 120 BPM groove for `ms` from now; returns the beat times. */
+    groove: (ms: number) => {
+      const start = clock.monotonicNow();
+      const sim = simulate({ startAt: start, durationMs: ms });
+      deliver(clock, feed, sim.datagrams, () => {
+        for (const listener of datagramListeners) listener();
+      });
+      const end = start + ms;
+      if (clock.monotonicNow() < end)
+        clock.advanceBy(end - clock.monotonicNow());
+      return sim.beats;
+    },
   };
 }
 
@@ -145,6 +178,55 @@ const play = (key = 'track-1') => ({
 const peak = (frame: Float32Array) => Math.max(...frame);
 const solidPeak = (rgb: [number, number, number], brightness: number) =>
   Math.max(...rearSolidBytes(rgb, brightness, 100).map(solidByteToLinear));
+
+describe('lamp15 rear light following the beat', () => {
+  it('swells the music look on the beat, at the lamp delay, 16 ms frames', () => {
+    const s = setup({ beat: { profile: 'puls' } });
+    s.setMusic(play());
+    s.clock.advanceBy(3_000);
+    const start = s.clock.monotonicNow();
+    const beats = s.groove(3_000);
+    const frames = s.frames.filter((f) => f.at > start + 1_500);
+    // The reactive rate: about 60 frames a second.
+    expect(frames.length).toBeGreaterThan(80);
+    for (const beat of beats.filter(
+      (b) => b > start + 1_600 && b < start + 2_600,
+    )) {
+      const near = frames.filter((f) => Math.abs(f.at - beat - 80) < 200);
+      const top = near.reduce((a, f) =>
+        peak(f.frame) > peak(a.frame) ? f : a,
+      );
+      // Within one 16 ms frame of the beat (the engine test pins it to
+      // ±10 ms at 10 ms frames).
+      expect(Math.abs(top.at - beat - 80)).toBeLessThanOrEqual(16);
+    }
+    expect(s.controller.reactiveProfile()).toBe('puls');
+  });
+
+  it('album leaves the calm look as it is', () => {
+    const calm = setup();
+    const album = setup({ beat: { profile: 'album' } });
+    for (const s of [calm, album]) {
+      s.setMusic(play());
+      s.clock.advanceBy(3_000);
+    }
+    album.groove(1_000);
+    calm.clock.advanceBy(1_000);
+    expect(Array.from(album.frames.at(-1)!.frame)).toEqual(
+      Array.from(calm.frames.at(-1)!.frame),
+    );
+  });
+
+  it('does not follow the beat while paused', () => {
+    const s = setup({ beat: { profile: 'puls' } });
+    s.setMusic({ ...play(), playback: 'paused' });
+    s.clock.advanceBy(3_000);
+    const count = s.frames.length;
+    s.groove(1_000);
+    // Only the still look's refresh (twice a second), no reactive frames.
+    expect(s.frames.length - count).toBeLessThanOrEqual(3);
+  });
+});
 
 describe('lamp15 rear light', () => {
   it('stays off the stream while nothing is playing and the colour is plain', () => {

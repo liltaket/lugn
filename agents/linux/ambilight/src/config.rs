@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub use crate::geometry::Mapping;
+pub use crate::under::UnderMode;
 
 /// Largest wall spread (LED pitches) a profile can set; wider smears the whole bar.
 pub const PSF_MAX: f32 = 6.0;
@@ -136,6 +137,19 @@ pub struct Params {
     pub static_s: f32,
     /// Detect the picture box (false: always the whole screen minus the crop).
     pub box_auto: bool,
+    /// Single-zone light (`--under-ip`, the strip under the desk): where its one
+    /// colour comes from (see `under`).
+    pub under: UnderMode,
+    /// `bottom`: the lowest share of the picture read.
+    pub under_band: f32,
+    /// Light at full picture brightness, 0..1 of the strip's stream range.
+    pub under_level: f32,
+    /// Oklab chroma factor.
+    pub under_sat: f32,
+    /// Attack, release and rest times are this many times the bar's.
+    pub under_slow: f32,
+    /// Summed linear level where the strip's supply steps up (0 = no guard).
+    pub under_step: f32,
 }
 
 impl Default for Params {
@@ -190,6 +204,12 @@ impl Default for Params {
             probe_slow_s: 8.0,
             static_s: 60.0,
             box_auto: true,
+            under: UnderMode::Bottom,
+            under_band: 0.25,
+            under_level: 0.6,
+            under_sat: 1.15,
+            under_slow: 2.0,
+            under_step: 0.135,
         };
         p.apply_preset("cinema").expect("built-in preset");
         p
@@ -330,6 +350,17 @@ impl Params {
                     _ => bail!("box is auto or full"),
                 }
             }
+            "under" => {
+                self.under = val
+                    .as_str()
+                    .and_then(UnderMode::parse)
+                    .with_context(|| format!("under is {}", UnderMode::NAMES.join(", ")))?
+            }
+            "under_band" => self.under_band = ranged(0.02, 1.0)?,
+            "under_level" => self.under_level = ranged(0.0, 1.0)?,
+            "under_sat" => self.under_sat = ranged(0.0, 3.0)?,
+            "under_slow" => self.under_slow = ranged(0.1, 20.0)?,
+            "under_step" => self.under_step = ranged(0.0, 1.0)?,
             other => bail!("unknown setting {other}"),
         }
         Ok(())
@@ -362,6 +393,9 @@ impl Params {
             "spark_gain": r4(self.spark_gain), "spark_share": r4(self.spark_share),
             "spark_dark": r4(self.spark_dark), "vibrance": r4(self.vibrance),
             "pastel_dim": r4(self.pastel_dim),
+            "under": self.under.name(), "under_band": r4(self.under_band),
+            "under_level": r4(self.under_level), "under_sat": r4(self.under_sat),
+            "under_slow": r4(self.under_slow), "under_step": r4(self.under_step),
         });
         if let (Some(o), Value::Object(d)) = (v.as_object_mut(), deep) {
             o.extend(d);

@@ -48,6 +48,16 @@ import {
 import { HomeAssistantLightingAdapter } from '../adapters/home-assistant-lighting.js';
 import { AmbilightRequest } from '../application/lamp15-ambilight.js';
 import { Lamp15RearLightController } from '../application/lamp15-rear-light.js';
+import { Lb100MusicLightController } from '../application/lb100-music-light.js';
+import { AudioFeaturesReceiver } from '../adapters/audio-features.js';
+import { createAudioFeaturesTransport } from './audio-features-transport.js';
+import {
+  resolveMusicProfile,
+  type MusicModeName,
+} from '../core/music-light/index.js';
+import { beatSettingProfile } from '../core/hub-settings.js';
+import { underDeskAnswer } from '../core/lamp15-ambilight.js';
+import { isHumanActor } from '../core/automation-holds.js';
 import {
   RoomDialService,
   dialExcludedTargets,
@@ -137,6 +147,7 @@ import {
 } from './mqttjs-subscriber.js';
 import {
   loadRuntimeConfig,
+  musicLampTuning,
   RuntimeConfigError,
   type RuntimeConfig,
 } from './config.js';
@@ -887,6 +898,51 @@ export async function startRuntime(
             ),
         )
       : undefined;
+  // Music-reactive light: the computer's measurements of the music it plays,
+  // shown by the lamps that can follow the beat with the profile the Hub,
+  // the Dynamisk situation, the scene or the lamp's default picks.
+  const musicReactive = config.musicReactive;
+  const audioFeatures = musicReactive
+    ? new AudioFeaturesReceiver({
+        clock: systemClock,
+        transport: createAudioFeaturesTransport((message) =>
+          console.warn(`[lugn] ${message}`),
+        ),
+        port: musicReactive.port,
+        senders: musicReactive.senders,
+      })
+    : undefined;
+  const beatOverride: { rear: number; under: number } = { rear: 0, under: 0 };
+  const profileCache = new Map<
+    string,
+    { at: number; profile: MusicModeName }
+  >();
+  const profileLog = new Map<string, string>();
+  const beatProfile = (target: string, override: number): MusicModeName => {
+    if (!musicReactive) return 'album';
+    const now = systemClock.monotonicNow();
+    const cached = profileCache.get(target);
+    if (cached && now - cached.at < 250) return cached.profile;
+    const dynamic = dynamicLighting?.snapshot();
+    const situation =
+      dynamic?.mode === 'music'
+        ? 'music'
+        : dynamic?.mode === 'adaptive'
+          ? (dynamic.situation ?? null)
+          : null;
+    const chosen = resolveMusicProfile(musicReactive, target, {
+      scene: engine.state.lighting.currentScene,
+      situation,
+      override: beatSettingProfile(override),
+    });
+    profileCache.set(target, { at: now, profile: chosen.profile });
+    const line = `${chosen.profile} (${chosen.from})`;
+    if (profileLog.get(target) !== line) {
+      profileLog.set(target, line);
+      console.info(`[lugn] beat profile ${target}: ${line}`);
+    }
+    return chosen.profile;
+  };
   const rearLight =
     config.lamp15 && lamp15
       ? new Lamp15RearLightController({
@@ -895,6 +951,20 @@ export async function startRuntime(
           output: lamp15,
           ...(rearArtwork ? { music: rearArtwork } : {}),
           ambilight: () => ambilight.request?.preset ?? 'off',
+          ...(audioFeatures
+            ? {
+                reactive: {
+                  feed: audioFeatures.feed,
+                  subscribe: (listener) => audioFeatures.subscribe(listener),
+                  profile: () =>
+                    beatProfile(config.lamp15!.rear.target, beatOverride.rear),
+                  tuning: musicLampTuning(
+                    musicReactive!,
+                    config.lamp15.rear.target,
+                  ),
+                },
+              }
+            : {}),
           config: {
             rearTarget: config.lamp15.rear.target,
             rearTransitionMs: config.lamp15.rear.transitionMs,
@@ -963,6 +1033,50 @@ export async function startRuntime(
       })
     : undefined;
   if (ambilightRequest) ambilight.request = ambilightRequest;
+  const lb100 = homeAssistantLighting.lb100;
+  const underMusic =
+    audioFeatures && config.lb100 && lb100
+      ? new Lb100MusicLightController({
+          clock: systemClock,
+          engine,
+          output: lb100,
+          target: config.lb100.target,
+          ...(rearArtwork ? { music: rearArtwork } : {}),
+          reactive: {
+            feed: audioFeatures.feed,
+            subscribe: (listener) => audioFeatures.subscribe(listener),
+            profile: () =>
+              beatProfile(config.lb100!.target, beatOverride.under),
+            tuning: musicLampTuning(musicReactive!, config.lb100.target),
+          },
+          supplyStep: musicReactive!.supplyStep,
+          screenAmbilight: () =>
+            underDesk(ambilight.request?.preset ?? 'off') !== null,
+          onDecision: (message) => console.info(`[lugn] ${message}`),
+        })
+      : undefined;
+  audioFeatures?.start();
+  // The LB100 under the desk in the screen ambilight's answer.
+  const underDesk = (preset: 'off' | 'cinema' | 'gaming') => {
+    const modes = config.lb100?.ambilight;
+    if (!modes || !lb100) return null;
+    const strip = engine.state.lighting.devices[config.lb100!.target];
+    return underDeskAnswer({
+      preset,
+      modes,
+      stripOn:
+        strip !== undefined &&
+        strip.availability !== 'unavailable' &&
+        strip.observed.power === true &&
+        strip.effectiveDesired.power !== false,
+      stripHeldByHand:
+        strip !== undefined &&
+        Object.values(strip.ownership).some(
+          (entry) => entry?.kind === 'override' && isHumanActor(entry.actor),
+        ),
+      host: lb100.deviceInfo().host,
+    });
+  };
   const cameraStore = config.cameraDashboard
     ? new CameraSettingsStore(
         `${lightingIntentPath}.cameras.json`,
@@ -1503,15 +1617,24 @@ export async function startRuntime(
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
     musicLight: rearArtwork !== undefined,
+    beat: {
+      rear: audioFeatures !== undefined && rearLight !== undefined,
+      under: underMusic !== undefined,
+    },
     duolingo: duolingoReminder !== undefined,
     onOwnChange: (settings) => {
       rearLight?.setMusicEnabled(settings.musicLight);
+      beatOverride.rear = settings.rearBeat;
+      beatOverride.under = settings.underBeat;
+      profileCache.clear();
       duolingoReminder?.settingsChanged();
     },
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
   });
   rearLight?.setMusicEnabled(hubSettings.own().musicLight);
+  beatOverride.rear = hubSettings.own().rearBeat;
+  beatOverride.under = hubSettings.own().underBeat;
   duolingoSettings.current = hubSettings;
   const covers = new SpotifyCovers();
   const displayServer = config.display
@@ -1573,7 +1696,12 @@ export async function startRuntime(
           ? {
               ambilight: {
                 token: config.lamp15.ambilight.token,
-                current: () => ambilightRequest!.current(),
+                current: () => {
+                  const answer = ambilightRequest!.current();
+                  return config.lb100?.ambilight
+                    ? { ...answer, under: underDesk(answer.ambilight) }
+                    : answer;
+                },
               },
             }
           : {}),
@@ -1774,6 +1902,8 @@ export async function startRuntime(
     stopRoomDial?.();
     roomDial?.dispose();
     ambilightRequest?.dispose();
+    underMusic?.dispose();
+    audioFeatures?.dispose();
     rearArtwork?.dispose();
     artworkPalette?.dispose();
     gameCoverPalette?.dispose();
@@ -1836,6 +1966,8 @@ export async function startRuntime(
       stopRoomDial?.();
       roomDial?.dispose();
       ambilightRequest?.dispose();
+      underMusic?.dispose();
+      audioFeatures?.dispose();
       rearArtwork?.dispose();
       artworkPalette?.dispose();
       gameCoverPalette?.dispose();

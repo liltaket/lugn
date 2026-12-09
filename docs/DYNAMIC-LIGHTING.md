@@ -365,6 +365,17 @@ a cinema (including a viewing hold). The monitor light bar's screen ambilight
 request follows that cue, and while it runs Dynamisk keeps the bar's rear at a
 dim underlay instead of its own accent. The decision table, timing and
 endpoint are in [LIGHTING § lamp15](LIGHTING.md#rear-light-the-screen-ambilight-decided-by-dynamisk).
+The same answer can also put the LB100 under the desk on the screen
+(`lb100.ambilight`, per preset).
+
+## Following the beat per situation
+
+How the rear and the LB100 follow the beat (`musicReactive`, modes
+`album`, `andas`, `puls`, `trummor`, `snurr`, `fest`) can be chosen per Dynamisk
+situation: `situations.desk`, `lounge`, `cinema`, `unknown`, and `music` for
+the Musik mode. A situation's choice beats the scene's and the default; the
+Hub setting beats them all. Details in
+[LIGHTING § Music-reactive light](LIGHTING.md#music-reactive-light).
 
 ## Evidence
 
