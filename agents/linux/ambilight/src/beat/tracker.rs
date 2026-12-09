@@ -368,6 +368,7 @@ pub struct Tracker {
     last_beat: Option<f64>,
     pub next_beat: Option<f64>,
     beats: Vec<f64>,
+    beat_bpms: Vec<f32>,
     pub number: u32,
     pub confidence: f32,
 }
@@ -391,6 +392,7 @@ impl Tracker {
             last_beat: None,
             next_beat: None,
             beats: Vec::new(),
+            beat_bpms: Vec::new(),
             number: 0,
             confidence: 0.0,
         }
@@ -451,6 +453,10 @@ impl Tracker {
         if self.beats.len() > 16 {
             self.beats.remove(0);
         }
+        self.beat_bpms.push(self.bpm);
+        if self.beat_bpms.len() > 8 {
+            self.beat_bpms.remove(0);
+        }
         self.number = self.number.wrapping_add(1);
         self.update_confidence(now, tau);
         Some(Beat {
@@ -460,8 +466,9 @@ impl Tracker {
         })
     }
 
-    /// How much of the onset energy sits on the beats: against the mean, and
-    /// against the off-beats (a grid half a beat wrong is not trusted).
+    /// Confidence in the current beat grid (0..1): requires clear peaks on the
+    /// beats above both the mean and off-beats, beat-to-beat consistency,
+    /// concentrated HMM tempo and phase posteriors, and a steady recent tempo.
     fn update_confidence(&mut self, now: f64, tau: f64) {
         // Beats at least 3 frames old, so their window is complete.
         let ready: Vec<f64> = self
@@ -481,7 +488,10 @@ impl Tracker {
                 .map(|f| self.op_at(f as usize))
                 .fold(0.0f32, f32::max)
         };
-        let on: f32 = recent.iter().map(|b| window_max(*b)).sum::<f32>() / recent.len() as f32;
+        let mut on_vals: Vec<f32> = recent.iter().map(|b| window_max(*b)).collect();
+        let on: f32 = on_vals.iter().sum::<f32>() / on_vals.len() as f32;
+        on_vals.sort_by(f32::total_cmp);
+        let on_med = on_vals[on_vals.len() / 2];
         let off: f32 = recent
             .iter()
             .map(|b| window_max(*b + tau * 0.5))
@@ -491,13 +501,31 @@ impl Tracker {
         let end = now as usize - 2;
         let n = end.saturating_sub(start).max(1);
         let mean = (start..end).map(|f| self.op_at(f)).sum::<f32>() / n as f32;
+
         let raw = ((on / (mean + 1e-4) - 1.6) / 2.4).clamp(0.0, 1.0);
-        let stable = (self.stability * 1.5).clamp(0.0, 1.0);
         // Clear peaks on the beats are needed too, not only a good ratio
         // (a quiet pad's tiny ripples can line up by chance).
         let peaks = ((on - 0.05) / 0.15).clamp(0.0, 1.0);
         let clear = ((on / (off + 1e-4) - 1.0) / CLEAR_RATIO).clamp(0.0, 1.0);
-        let target = raw * (0.5 + 0.5 * stable) * peaks * clear;
-        self.confidence += (target - self.confidence) * 0.3;
+        // HMM tempo and phase posteriors must both be concentrated.
+        let stable = ((self.stability - 0.15) / 0.37).clamp(0.0, 1.0);
+        let phase = ((self.hmm.phase_conc - 0.22) / 0.36).clamp(0.0, 1.0);
+        // Median beat height guards against 1-2 lucky hits lifting the mean.
+        let med_r = ((on_med / (mean + 1e-4) - 1.0) / 1.8).clamp(0.0, 1.0);
+        let consistent = 0.6 + 0.4 * med_r;
+        // Tempo steadiness over the last 5 beats drops trust on rubato/drift.
+        let steady = if self.beat_bpms.len() >= 5 {
+            let tail = &self.beat_bpms[self.beat_bpms.len() - 5..];
+            let lo = tail.iter().copied().fold(f32::INFINITY, f32::min).max(1.0);
+            let hi = tail.iter().copied().fold(0.0f32, f32::max);
+            let span = (hi - lo) / lo;
+            (1.0 - (span - 0.025) / 0.07).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let target = raw * peaks * clear * stable * phase * consistent * steady;
+        // Drop quickly when the beat disappears; rise steadily once confirmed.
+        let k = if target < self.confidence { 0.60 } else { 0.35 };
+        self.confidence += (target - self.confidence) * k;
     }
 }

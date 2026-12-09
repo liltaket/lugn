@@ -351,6 +351,106 @@ fn a_pad_alone_has_no_trusted_beat() {
 }
 
 #[test]
+fn slow_ballad_stays_at_true_tempo() {
+    let (hits, beats) = song(72.0, 28.0, false);
+    let run = analyse(&render(&hits, 28.0, true));
+    let late = run.states.last().unwrap();
+    assert!(
+        (late.bpm - 72.0).abs() < 3.0,
+        "slow 72 BPM ballad drifted/doubled to {:.1} BPM",
+        late.bpm
+    );
+    let from = 8_000.0;
+    let truth: Vec<f64> = beats
+        .iter()
+        .map(|b| b.0 * 1_000.0)
+        .filter(|t| *t >= from)
+        .collect();
+    let det: Vec<f64> = run
+        .beats
+        .iter()
+        .map(|b| b.0)
+        .filter(|t| *t >= from)
+        .collect();
+    let f = f_measure(&det, &truth, 70.0);
+    assert!(f > 0.9, "72 BPM ballad beat F {f:.2}");
+    assert!(late.beat_confidence > 0.4, "conf {}", late.beat_confidence);
+}
+
+#[test]
+fn syncopated_offbeat_bass_does_not_flip_the_grid() {
+    // Modern dark-pop groove: 107 BPM, snare on 2 and 4, kick on 1, strong
+    // syncopated low hit on the off-beat after 1.
+    let bpm = 107.0;
+    let beat = 60.0 / bpm;
+    let mut hits = Vec::new();
+    let mut beats = Vec::new();
+    let mut t = 0.5;
+    let mut i = 0u32;
+    while t < 24.0 - 0.3 {
+        let pos = i % 4;
+        beats.push((t, pos));
+        if pos == 0 {
+            hits.push((t, Hit::Kick));
+            hits.push((t + beat / 2.0, Hit::Kick));
+            hits.push((t + beat / 2.0, Hit::Bass(55.0)));
+        } else if pos == 1 || pos == 3 {
+            hits.push((t, Hit::Snare));
+        } else {
+            hits.push((t, Hit::Bass(65.4)));
+        }
+        hits.push((t, Hit::Hat));
+        i += 1;
+        t += beat;
+    }
+    let run = analyse(&render(&hits, 24.0, true));
+    let from = 8_000.0;
+    let truth: Vec<f64> = beats
+        .iter()
+        .map(|b| b.0 * 1_000.0)
+        .filter(|t| *t >= from)
+        .collect();
+    let det: Vec<f64> = run
+        .beats
+        .iter()
+        .map(|b| b.0)
+        .filter(|t| *t >= from)
+        .collect();
+    let f = f_measure(&det, &truth, 70.0);
+    assert!(f > 0.9, "syncopated pop beat F {f:.2}");
+}
+
+#[test]
+fn rubato_tempo_drift_drops_confidence() {
+    // Chords and sparse hits whose spacing wanders irregularly between 0.35 s and 0.95 s.
+    let mut hits = Vec::new();
+    let mut t = 0.5;
+    let mut i = 0usize;
+    let intervals = [0.42, 0.78, 0.36, 0.91, 0.53, 0.84, 0.39, 0.72, 0.61, 0.95];
+    while t < 22.0 {
+        hits.push((t, Hit::Chord(i % 4)));
+        if i.is_multiple_of(2) {
+            hits.push((t, Hit::Bass(65.0)));
+        }
+        t += intervals[i % intervals.len()];
+        i += 1;
+    }
+    let run = analyse(&render(&hits, 22.0, true));
+    let trusted_after_6s = run
+        .states
+        .iter()
+        .filter(|s| s.now_ms >= 6_000.0 && s.beat_confidence >= 0.35)
+        .count();
+    let total_after_6s = run.states.iter().filter(|s| s.now_ms >= 6_000.0).count();
+    let share = trusted_after_6s as f64 / total_after_6s.max(1) as f64;
+    assert!(
+        share < 0.25,
+        "rubato sequence trusted {:.0} % of the time",
+        share * 100.0
+    );
+}
+
+#[test]
 fn silence_from_the_start() {
     let mut a = Analyser::new();
     a.feed(&vec![0.0; 9_600], |_| {});
@@ -447,7 +547,10 @@ fn the_example_datagram_is_current() {
     a.feed(&samples, |_| {});
     let p = a.packet(7);
     let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/lgau-v2.example.hex");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../protocol/lgau-v2.example.hex"
+    );
     if std::env::var_os("LGAU_WRITE").is_some() {
         std::fs::write(path, format!("{hex}\n")).unwrap();
     }
