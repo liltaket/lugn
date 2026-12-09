@@ -171,6 +171,8 @@ export type LugnRuntimeDependencies = {
 const homeAssistantSyncDeadlineMs = 15_000;
 /** How long startup waits for the WebSocket subscription before seeding over REST. */
 const homeAssistantSubscribeWaitMs = 2_000;
+/** Lamp reports in quick succession share one state publication. */
+const lampReportPublicationIntervalMs = 100;
 
 /** Starts the local Lugn host and its configured Home Assistant/MQTT links. */
 export async function startRuntime(
@@ -449,6 +451,10 @@ export async function startRuntime(
       : { musicVolumeSettingsGeneration: volumeSettingsStore.generation }),
     prelight: config.prelight,
     ...(config.lamp15 ? { dialTurnFadeMs: config.lamp15.dial.turnFadeMs } : {}),
+    // A burst of lamp reports (a dial turn, a scene) publishes about once per
+    // interval instead of once per report: on the Pi each publication costs
+    // more CPU than a lamp's round trip (docs/LIGHTING.md#fast-path).
+    reportPublicationIntervalMs: lampReportPublicationIntervalMs,
     ...(config.windowLighting === undefined
       ? {}
       : { windowLighting: config.windowLighting }),

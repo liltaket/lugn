@@ -70,9 +70,21 @@ const WledStateSchema = z.object({
   ),
 });
 
+/**
+ * A state the strip returned (a write's answer or a read) stands in for the
+ * read before the next write this long: a dial turn's steps each cost one
+ * request instead of two.
+ */
+export const WLED_STATE_REUSE_MS = 2_000;
+
 /** Opt-in control for a dedicated, single-segment PWM CCT white strip. */
 export class WledCctController {
   private readonly generations = new Map<string, number>();
+  /** The strip's last returned state, with its monotonic time. */
+  private readonly known = new Map<
+    string,
+    { state: z.output<typeof WledStateSchema>; at: number }
+  >();
   private readonly writes = new Map<string, Promise<void>>();
   private readonly requestedTemperatures = new Map<
     string,
@@ -92,16 +104,20 @@ export class WledCctController {
 
   invalidate(target: string): void {
     this.nextGeneration(target);
+    this.known.delete(target);
   }
 
   async refresh(target: string): Promise<void> {
     // Poll/event reads must not invalidate the feedback from an active write.
     if (this.writes.has(target)) return;
     const generation = this.nextGeneration(target);
+    this.known.delete(target);
     try {
       const state = await this.readState(target);
-      if (this.generations.get(target) === generation)
+      if (this.generations.get(target) === generation) {
+        this.remember(target, state);
         this.publishState(target, state);
+      }
     } catch {
       if (this.generations.get(target) === generation)
         this.publishUnavailable(target);
@@ -134,8 +150,13 @@ export class WledCctController {
   ): Promise<void> {
     const target = command.target;
     const device = this.devices[target]!;
-    // Read first: never create a missing segment or alter other outputs.
-    const state = await this.readState(target);
+    // Read first: never create a missing segment or alter other outputs. A
+    // state the strip returned moments ago is as good as a new read.
+    const known = this.known.get(target);
+    const state =
+      known && this.clock.monotonicNow() - known.at <= WLED_STATE_REUSE_MS
+        ? known.state
+        : await this.readState(target);
     if (this.generations.get(target) !== generation) return;
     const off =
       command.values.power === false || command.values.brightness === 0;
@@ -193,6 +214,8 @@ export class WledCctController {
           : Math.max(1, Math.round((command.values.brightness * 255) / 100));
     }
 
+    // Until this write answers, the strip's state is not known.
+    this.known.delete(target);
     let response: Response;
     try {
       response = await this.transport(
@@ -235,8 +258,16 @@ export class WledCctController {
     if (this.generations.get(target) === generation) {
       if (requestedTemperature)
         this.requestedTemperatures.set(target, requestedTemperature);
+      this.remember(target, observed);
       this.publishState(target, observed);
     }
+  }
+
+  private remember(
+    target: string,
+    state: z.output<typeof WledStateSchema>,
+  ): void {
+    this.known.set(target, { state, at: this.clock.monotonicNow() });
   }
 
   private nextGeneration(target: string): number {

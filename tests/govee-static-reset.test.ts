@@ -220,3 +220,52 @@ it.each(['off', 'exit'] as const)(
     expect(f.ordinary.observed.get(target)?.power).toBe(false);
   },
 );
+
+it('sends the vendor reset once per colour, not with every brightness change', async () => {
+  const f = await fixture();
+  const resets = () =>
+    f.requests.filter((request) =>
+      Object.hasOwn(request as object, 'staticColor'),
+    ).length;
+  await f.engine.activateScene('scene.focus', user);
+  expect(resets()).toBe(1);
+  // A dial turn: brightness only, the delivered white stays.
+  for (const brightness of [90, 80, 70])
+    await f.engine.setLighting(target, { brightness }, { actor: user });
+  expect(resets()).toBe(1);
+  expect(f.ordinary.observed.get(target)?.brightness).toBe(70);
+  // A new colour resets the vendor mode again.
+  await f.engine.setLighting(
+    target,
+    { colorTemperature: 3000 },
+    { actor: user },
+  );
+  expect(resets()).toBe(2);
+  expect(f.physical.mode).toBe('white:3000');
+  // An explicit scene always resets, even with the same white.
+  f.physical.mode = 'Party';
+  await f.engine.activateScene('scene.focus', user);
+  expect(resets()).toBe(3);
+  expect(f.physical.mode).toBe('white:4000');
+});
+
+it('resets again after a report shows another colour', async () => {
+  const f = await fixture();
+  await f.engine.activateScene('scene.focus', user);
+  await f.engine.setLighting(target, { brightness: 80 }, { actor: user });
+  const before = f.requests.length;
+  // Another app changes the colour and leaves a vendor scene running.
+  f.ordinary.externalChange(target, { colorTemperature: 6000 });
+  f.physical.mode = 'Party';
+  await f.engine.setLighting(
+    target,
+    { colorTemperature: 4000 },
+    { actor: user },
+  );
+  expect(f.requests.length).toBe(before + 1);
+  expect(f.physical.mode).toBe('white:4000');
+  // Reports of the delivered white itself keep it.
+  f.ordinary.externalChange(target, { colorTemperature: 4020 });
+  await f.engine.setLighting(target, { brightness: 60 }, { actor: user });
+  expect(f.requests.length).toBe(before + 1);
+});
