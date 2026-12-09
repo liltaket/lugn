@@ -4,7 +4,6 @@ import {
   ruleMatches,
   stockholmClock,
   type ComputerFact,
-  type DuolingoFact,
   type HubFacts,
   type HubPolicy,
   type HubRole,
@@ -105,7 +104,6 @@ export function hubFacts(
   now: number,
   firstLightsOnToday: number | null = null,
   airStuffy: boolean | null = null,
-  duolingo: DuolingoFact = 'off',
 ): HubFacts {
   const computers: Record<string, ComputerFact> = {};
   for (const [id, observation] of Object.entries(state.computer.devices))
@@ -131,7 +129,6 @@ export function hubFacts(
     musicPlaying: musicFact(state),
     watching: watchingFact(state),
     airStuffy,
-    duolingo,
   };
 }
 
@@ -229,7 +226,6 @@ export class HubPolicyEngine {
     state: RoomState,
     now: number,
     air?: AirReading,
-    duolingo: DuolingoFact = 'off',
   ): HubPolicy {
     if (!this.hasRules) return NEUTRAL_HUB_POLICY;
     const facts = hubFacts(
@@ -238,7 +234,6 @@ export class HubPolicyEngine {
       now,
       this.observeLights(state, now),
       this.observeAir(air, now),
-      duolingo,
     );
     const settings = this.settings();
     let hubActivations = this.activations.get(hub.id);

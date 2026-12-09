@@ -29,9 +29,9 @@
 //          read them (`[data-hub-tags~='night'] .thing { ... }`).
 //
 // To look at a scene without waiting for its rule, tap its button on the Info
-// page, or open the Hub page with `#scene=godnatt` (also godmorgon, hem, natt,
-// duo), optionally `&skin=jul`, `&name=Alva&age=32`, or `#show=dator`. The
-// server's policy is then ignored, until "Av" or a reload.
+// page, or open the Hub page with `#scene=godnatt` (also godmorgon, hem, natt),
+// optionally `&skin=jul`, `&name=Alva&age=32`, or `#show=dator`. The server's
+// policy is then ignored, until "Av" or a reload.
 (() => {
   'use strict';
 
@@ -461,7 +461,6 @@
     ['Godnatt', { scene: 'godnatt' }],
     ['Välkommen hem', { scene: 'hem' }],
     ['Natt', { scene: 'natt' }],
-    ['Duo', { scene: 'duo' }],
     ['God jul', { scene: 'godmorgon', skin: { id: 'jul' } }],
     [
       'Födelsedag',

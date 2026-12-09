@@ -16,24 +16,18 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
 import {
   DUO_LINES,
-  duoCopy,
-  duolingoHubRule,
   DuolingoConfigSchema,
   inReminderWindow,
+  peekIntervalMinutes,
+  pickDuoLine,
   readDuolingoProfile,
   readLessonEntityState,
   reminderGate,
   reminderStage,
+  stageStarts,
   type LessonReading,
   type ReminderGateInput,
 } from '../src/core/duolingo.js';
-import {
-  composeHubPolicy,
-  evaluateCondition,
-  HubRulesSchema,
-  stockholmClock,
-  type HubFacts,
-} from '../src/core/hub-rules.js';
 import type { LightingScene } from '../src/core/schemas.js';
 import { validateRuntimeFileConfig } from '../src/runtime/config.js';
 
@@ -46,7 +40,8 @@ const flush = async () => {
   for (let i = 0; i < 80; i++) await Promise.resolve();
 };
 
-const window = { from: '18:00', until: '22:30' };
+const window = { from: '18:00', until: '24:00' };
+const evening = { window };
 
 describe('reading the lesson status', () => {
   const profile = (currentStreak: unknown, extra: object = {}) => ({
@@ -188,13 +183,44 @@ describe('reading the lesson status', () => {
 });
 
 describe('the evening and the gate', () => {
-  it('splits the window into four stages', () => {
-    expect(reminderStage(minutes('18:00'), window)).toBe(1);
-    expect(reminderStage(minutes('19:10'), window)).toBe(2);
-    expect(reminderStage(minutes('20:20'), window)).toBe(3);
-    expect(reminderStage(minutes('22:29'), window)).toBe(4);
+  it('turns from friendly to furious, half an hour before midnight', () => {
+    expect(stageStarts(evening)).toEqual(
+      ['18:00', '20:00', '21:30', '22:45', '23:30'].map(minutes),
+    );
+    expect(reminderStage(minutes('18:00'), evening)).toBe(1);
+    expect(reminderStage(minutes('19:59'), evening)).toBe(1);
+    expect(reminderStage(minutes('20:00'), evening)).toBe(2);
+    expect(reminderStage(minutes('21:30'), evening)).toBe(3);
+    expect(reminderStage(minutes('22:45'), evening)).toBe(4);
+    expect(reminderStage(minutes('23:29'), evening)).toBe(4);
+    expect(reminderStage(minutes('23:30'), evening)).toBe(5);
+    expect(reminderStage(minutes('23:59'), evening)).toBe(5);
     expect(inReminderWindow(minutes('17:59'), window)).toBe(false);
-    expect(inReminderWindow(minutes('22:30'), window)).toBe(false);
+    // The window runs to midnight itself.
+    expect(inReminderWindow(minutes('23:59'), window)).toBe(true);
+    // Stage times of one's own; a shorter window is split the same way.
+    const own = {
+      window: { from: '19:00', until: '23:00' },
+      stages: {
+        wondering: '20:00',
+        disappointed: '21:00',
+        angry: '22:00',
+        furious: '22:40',
+      },
+    };
+    expect(reminderStage(minutes('22:39'), own)).toBe(4);
+    expect(reminderStage(minutes('22:40'), own)).toBe(5);
+    expect(stageStarts({ window: { from: '18:00', until: '21:00' } })).toEqual(
+      ['18:00', '19:00', '19:45', '20:23', '20:45'].map(minutes),
+    );
+  });
+
+  it('comes more often once Duo is angry', () => {
+    expect(peekIntervalMinutes(1, 40)).toBe(40);
+    expect(peekIntervalMinutes(3, 40)).toBe(40);
+    expect(peekIntervalMinutes(4, 40)).toBe(20);
+    expect(peekIntervalMinutes(5, 40)).toBe(10);
+    expect(peekIntervalMinutes(5, 12)).toBe(5);
   });
 
   const ready: ReminderGateInput = {
@@ -219,7 +245,7 @@ describe('the evening and the gate', () => {
       [{ enabled: false }, 'off'],
       [{ status: 'unknown' }, 'unknown'],
       [{ status: 'done' }, 'done'],
-      [{ minutes: minutes('22:45') }, 'outside'],
+      [{ minutes: minutes('17:30') }, 'outside'],
       [{ dismissedToday: true }, 'dismissed'],
       [{ snoozed: true }, 'snoozed'],
       [{ home: 'away' }, 'away'],
@@ -233,39 +259,74 @@ describe('the evening and the gate', () => {
       expect(reminderGate({ ...ready, ...change })).toBe(gate);
   });
 
-  it('gets more disappointed and leaves out the streak it does not know', () => {
-    expect(duoCopy(1, 0, 10).title).toBe(DUO_LINES[1].title);
-    expect(duoCopy(4, 0, 10).title).toBe('Sista chansen ikväll');
-    for (let turn = 0; turn < 8; turn++) {
-      expect(duoCopy(3, turn, null).message).not.toContain('{streak}');
-      expect(duoCopy(3, turn, 0).message).not.toMatch(/\d+ dagar/);
+  it('draws lines at random, without repeats, and leaves out an unknown streak', () => {
+    expect(pickDuoLine(1, 10, () => 0).title).toBe(DUO_LINES[1].title);
+    expect(pickDuoLine(4, 10, () => 0).title).toBe('Duo är arg');
+    expect(pickDuoLine(5, 10, () => 0.999).title).toBe('Duo ser dig');
+    for (let draw = 0; draw < 20; draw++) {
+      const random = () => draw / 20;
+      expect(pickDuoLine(5, null, random).message).not.toContain('{streak}');
+      expect(pickDuoLine(5, 0, random).message).not.toMatch(/\d+ dagar/);
     }
-    expect(duoCopy(3, 2, 41).message).toBe('41 dagar i rad. Än så länge.');
-    // Consecutive reminders say something new.
-    expect(duoCopy(2, 0, 5).message).not.toBe(duoCopy(2, 1, 5).message);
+    expect(
+      pickDuoLine(3, 41, () => 0, new Set(DUO_LINES[3].lines.slice(0, 2)))
+        .message,
+    ).toBe('41 dagar i rad. Än så länge.');
+    // One evening says each line once before any comes back.
+    const used = new Set<string>();
+    const { lines } = DUO_LINES[5];
+    for (let draw = 0; draw < lines.length; draw++)
+      used.add(pickDuoLine(5, 7, Math.random, used).line);
+    expect(used.size).toBe(lines.length);
+    expect(lines).toContain(pickDuoLine(5, 7, Math.random, used).line);
+    // Every stage has plenty to say.
+    for (const stage of [1, 2, 3, 4, 5] as const)
+      expect(DUO_LINES[stage].lines.length).toBeGreaterThanOrEqual(8);
   });
 });
 
-describe('configuration and the Hub rule', () => {
-  it('fills in quiet defaults and refuses a window past midnight', () => {
+describe('configuration', () => {
+  it('fills in quiet defaults and refuses an evening that does not add up', () => {
     const config = DuolingoConfigSchema.parse({
       source: { type: 'duolingo', username: 'someone' },
     });
     expect(config).toMatchObject({
       enabled: true,
       pollMinutes: 5,
-      window: { from: '18:00', until: '22:30' },
-      everyMinutes: 45,
-      showMinutes: 3,
+      window: { from: '18:00', until: '24:00' },
+      everyMinutes: 40,
       pauseDuringScenes: ['scene.all_off', 'scene.movie_light'],
-      hub: { enabled: true, priority: 0, idleSeconds: 60 },
+      hub: { enabled: true, peekSeconds: 20 },
     });
+    expect(config.stages).toBeUndefined();
     expect(config.lighting).toBeUndefined();
-    expect(
+    const bad = (extra: object) =>
       DuolingoConfigSchema.safeParse({
         source: { type: 'duolingo', username: 'someone' },
-        window: { from: '21:00', until: '01:00' },
-      }).success,
+        ...extra,
+      }).success;
+    expect(bad({ window: { from: '21:00', until: '01:00' } })).toBe(false);
+    expect(bad({ window: { from: '24:00', until: '24:00' } })).toBe(false);
+    expect(
+      bad({
+        stages: {
+          wondering: '20:00',
+          disappointed: '22:00',
+          angry: '21:00',
+          furious: '23:30',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      bad({
+        window: { from: '18:00', until: '23:00' },
+        stages: {
+          wondering: '20:00',
+          disappointed: '21:00',
+          angry: '22:00',
+          furious: '23:30',
+        },
+      }),
     ).toBe(false);
     expect(
       DuolingoConfigSchema.safeParse({
@@ -297,80 +358,29 @@ describe('configuration and the Hub rule', () => {
         withDuolingo({ lighting: { target: 'lighting.nowhere' } }),
       ),
     ).toThrow(/duolingo\.lighting\.target/);
+    const display = {
+      display: {
+        publicUrl: 'http://192.168.1.10:8788/',
+        hubs: [
+          {
+            id: 'bed',
+            role: 'bed',
+            castHost: '192.168.1.20',
+            tokenEnv: 'LUGN_HUB_BED_TOKEN',
+          },
+        ],
+      },
+    };
     expect(() =>
       validateRuntimeFileConfig(
-        withDuolingo(
-          {},
-          {
-            display: {
-              publicUrl: 'http://192.168.1.10:8788/',
-              hubs: [
-                {
-                  id: 'bed',
-                  role: 'bed',
-                  castHost: '192.168.1.20',
-                  tokenEnv: 'LUGN_HUB_BED_TOKEN',
-                },
-              ],
-              rules: [
-                {
-                  id: 'duolingo',
-                  when: { home: 'home' },
-                  then: { tags: ['x'] },
-                },
-              ],
-            },
-          },
-        ),
+        withDuolingo({ hub: { hubs: ['bed'] } }, display),
       ),
-    ).toThrow(/display\.rules\.0\.id/);
-  });
-
-  const facts = (duolingo: HubFacts['duolingo']): HubFacts => ({
-    now: at('20:00'),
-    hub: { id: 'bed', role: 'bed' },
-    clock: stockholmClock(at('20:00')),
-    home: 'home',
-    arrivedAt: null,
-    room: { presence: 'occupied', people: 1 },
-    computers: {},
-    lights: { anyOn: true, firstOnToday: null },
-    musicPlaying: false,
-    watching: false,
-    airStuffy: false,
-    duolingo,
-  });
-
-  it('reads the reminder as a three-valued fact', () => {
-    const nudge = { duolingo: 'nudge' } as const;
-    const pending = { duolingo: 'pending' } as const;
-    expect(evaluateCondition(nudge, facts('nudge'))).toBe(true);
-    expect(evaluateCondition(pending, facts('nudge'))).toBe(true);
-    expect(evaluateCondition(nudge, facts('pending'))).toBe(false);
-    expect(evaluateCondition({ duolingo: 'done' }, facts('done'))).toBe(true);
-    expect(evaluateCondition(nudge, facts('off'))).toBe(false);
-    expect(evaluateCondition(nudge, facts('unknown'))).toBe(null);
-  });
-
-  it('brings Duo up gently: from a resting page nobody just touched', () => {
-    const config = DuolingoConfigSchema.parse({
-      source: { type: 'duolingo', username: 'someone' },
-      hub: { hubs: { role: 'desk' }, priority: 5 },
-    });
-    const rule = duolingoHubRule(config);
-    // The rule is valid configuration in its own right.
-    expect(HubRulesSchema.parse([rule])[0]).toEqual(rule);
-    const policy = composeHubPolicy([rule], new Map([['duolingo', 1000]]));
-    expect(policy.scene).toEqual({ kind: 'duo', skin: null, rule: 'duolingo' });
-    expect(policy.pages).toContain('halsning');
-    expect(policy.focus).toEqual({
-      page: 'halsning',
-      returnTo: 'home',
-      fromPages: ['home', 'clock', 'foto'],
-      idleSeconds: 60,
-      rule: 'duolingo',
-      token: 'duolingo@1000',
-    });
+    ).not.toThrow();
+    expect(() =>
+      validateRuntimeFileConfig(
+        withDuolingo({ hub: { hubs: ['bed', 'attic'] } }, display),
+      ),
+    ).toThrow(/duolingo\.hub\.hubs\.1/);
   });
 });
 
@@ -456,6 +466,8 @@ async function room(
       switchState.enabled = value;
     },
     log: (message) => logs.push(message),
+    // The first line that is left; tests that look at the words say so.
+    random: () => 0,
   });
   cleanups.push(() => reminder.dispose());
   reminder.start();
@@ -468,7 +480,11 @@ async function room(
       await flush();
     }
   };
+  const on = () => reminder.snapshot().nudge !== null;
+  const status = () => reminder.snapshot().status;
   return {
+    on,
+    status,
     clock,
     adapter,
     engine,
@@ -482,12 +498,12 @@ async function room(
 }
 
 describe('the reminder in the room', () => {
-  it('shows Duo, tints the lamp for a moment and hands it back to the scene', async () => {
-    const { reminder, strip, advance, engine } = await room();
-    expect(reminder.fact()).toBe('nudge');
+  it('lets Duo peek in, tints the lamp for a moment and hands it back to the scene', async () => {
+    const { reminder, strip, advance, engine, on } = await room();
     const nudge = reminder.snapshot().nudge!;
     expect(nudge).toMatchObject({ stage: 2, test: false });
     expect(nudge.title).toBe(DUO_LINES[2].title);
+    expect(nudge.until - nudge.startedAt).toBe(20_000);
     expect(strip()).toMatchObject({ power: true, rgb: [255, 40, 24] });
     expect(reminder.snapshot().light?.state).toBe('tinted');
     // The ceiling keeps its white.
@@ -495,7 +511,9 @@ describe('the reminder in the room', () => {
       engine.state.lighting.devices['lighting.ceiling']!.effectiveDesired,
     ).toMatchObject({ colorTemperature: 2700 });
 
+    // After twenty seconds Duo is gone and the lamp is the scene's again.
     await advance(20_000);
+    expect(on()).toBe(false);
     expect(strip()).toMatchObject({ power: true, colorTemperature: 2700 });
     expect(strip()?.rgb).toBeUndefined();
     const device = engine.state.lighting.devices['lighting.strip']!;
@@ -503,35 +521,81 @@ describe('the reminder in the room', () => {
       Object.values(device.ownership).every((owner) => owner?.kind === 'scene'),
     ).toBe(true);
     expect(reminder.snapshot().light?.state).toBe('idle');
-
-    // Duo stays for three minutes, then the Hub goes back.
-    expect(reminder.fact()).toBe('nudge');
-    await advance(3 * 60_000);
-    expect(reminder.fact()).toBe('pending');
-    expect(reminder.snapshot().nextAt).toBe(nudge.startedAt + 45 * 60_000);
+    expect(reminder.snapshot().nextAt).toBe(nudge.startedAt + 40 * 60_000);
   });
 
-  it('comes back now and then, and only from the second stage with light', async () => {
-    const { reminder, strip, advance } = await room({ at: at('18:10') });
+  it('keeps the red its own length when the peek is shorter', async () => {
+    const { on, strip, advance } = await room({
+      config: {
+        hub: { peekSeconds: 8 },
+        lighting: { target: 'lighting.strip', seconds: 20 },
+      },
+    });
+    await advance(10_000);
+    expect(on()).toBe(false);
+    expect(strip()?.rgb).toEqual([255, 40, 24]);
+    await advance(10_000);
+    expect(strip()?.rgb).toBeUndefined();
+  });
+
+  it('comes back now and then, at every new mood, and often at the end', async () => {
+    const { reminder, strip, advance, on } = await room({ at: at('19:30') });
     expect(reminder.snapshot().nudge?.stage).toBe(1);
     // Stage 1 leaves the lamp alone.
     expect(strip()?.rgb).toBeUndefined();
+    await advance(29 * 60_000);
+    expect(on()).toBe(false);
+    // 20:00: wondering Duo is shown when his stage starts, not at 20:10.
+    await advance(60_000);
+    expect(reminder.snapshot().nudge?.stage).toBe(2);
+    await advance(39 * 60_000);
+    expect(on()).toBe(false);
+    await advance(60_000);
+    expect(on()).toBe(true);
+
+    // Furious Duo, every ten minutes until midnight.
+    const late = await room({ at: at('23:30') });
+    expect(late.reminder.snapshot().nudge?.stage).toBe(5);
+    const starts: number[] = [late.reminder.snapshot().nudge!.startedAt];
+    for (let step = 0; step < 29; step++) {
+      await late.advance(60_000);
+      const nudge = late.reminder.snapshot().nudge;
+      if (nudge && nudge.startedAt !== starts.at(-1))
+        starts.push(nudge.startedAt);
+    }
+    expect(starts.map((start) => (start - starts[0]!) / 60_000)).toEqual([
+      0, 10, 20,
+    ]);
+  });
+
+  it('never shows a new mood within five minutes of the last peek', async () => {
+    const { reminder, advance, on } = await room({ at: at('19:58') });
+    expect(reminder.snapshot().nudge?.stage).toBe(1);
+    await advance(2 * 60_000);
+    expect(on()).toBe(false);
     await advance(3 * 60_000);
-    expect(reminder.fact()).toBe('pending');
-    await advance(40 * 60_000);
-    expect(reminder.fact()).toBe('pending');
-    await advance(3 * 60_000);
-    expect(reminder.fact()).toBe('nudge');
+    expect(reminder.snapshot().nudge?.stage).toBe(2);
+  });
+
+  it('says something new each time in an evening', async () => {
+    const { reminder, advance } = await room({ at: at('23:30') });
+    const said = new Set<string>();
+    for (let step = 0; step < 3; step++) {
+      said.add(reminder.snapshot().nudge!.message);
+      await advance(10 * 60_000);
+    }
+    expect(said.size).toBe(3);
   });
 
   it('stops at once and restores the lamp when the lesson is done', async () => {
-    const { reminder, lesson, strip, advance, logs } = await room();
+    const { reminder, lesson, strip, advance, logs, on, status } = await room();
     expect(strip()?.rgb).toEqual([255, 40, 24]);
     lesson.reading = { status: 'done', streak: 42 };
-    // While Duo is on screen, the profile is read every minute.
-    await advance(60_000);
-    expect(reminder.fact()).toBe('done');
-    expect(reminder.snapshot().nudge).toBeNull();
+    // "Klart!" asks Duolingo at once.
+    const snapshot = await reminder.act({ action: 'check' });
+    expect(snapshot).toMatchObject({ status: 'done', nudge: null, streak: 42 });
+    await flush();
+    expect(on()).toBe(false);
     expect(strip()?.rgb).toBeUndefined();
     expect(strip()?.colorTemperature).toBe(2700);
     expect(logs).toContain('duolingo: reminder 1 ended: lesson done');
@@ -539,14 +603,8 @@ describe('the reminder in the room', () => {
     const reads = lesson.reads;
     await advance(60 * 60_000);
     expect(lesson.reads).toBe(reads);
-    expect(reminder.fact()).toBe('done');
-  });
-
-  it('"Klart!" asks Duolingo at once', async () => {
-    const { reminder, lesson } = await room();
-    lesson.reading = { status: 'done', streak: 42 };
-    const snapshot = await reminder.act({ action: 'check' });
-    expect(snapshot).toMatchObject({ status: 'done', nudge: null, streak: 42 });
+    expect(status()).toBe('done');
+    expect(on()).toBe(false);
   });
 
   it('keeps to normal when Duolingo cannot be read', async () => {
@@ -560,8 +618,8 @@ describe('the reminder in the room', () => {
         }),
       },
     });
-    expect(reminder.fact()).toBe('unknown');
     expect(reminder.snapshot()).toMatchObject({
+      status: 'unknown',
       gate: 'unknown',
       error: 'unreachable',
       nudge: null,
@@ -571,17 +629,18 @@ describe('the reminder in the room', () => {
     expect(lesson.reads).toBe(0);
   });
 
-  it('ends a reminder that was showing when Duolingo stops answering', async () => {
-    const { reminder, lesson, strip, advance } = await room();
-    expect(reminder.fact()).toBe('nudge');
+  it('goes quiet when Duolingo stops answering', async () => {
+    const { reminder, lesson, advance } = await room();
     lesson.reading = { status: 'unknown', streak: null, error: 'timeout' };
-    await advance(60_000);
-    expect(reminder.fact()).toBe('unknown');
-    expect(strip()?.rgb).toBeUndefined();
+    await advance(45 * 60_000);
+    expect(reminder.snapshot()).toMatchObject({
+      status: 'unknown',
+      nudge: null,
+    });
   });
 
   it('waits for someone in the room, and leaves with them', async () => {
-    const { reminder, engine, advance } = await room({ occupied: false });
+    const { reminder, engine, advance, on } = await room({ occupied: false });
     expect(reminder.snapshot()).toMatchObject({ gate: 'room', nudge: null });
     await engine.handlePresence({
       type: 'presence.changed',
@@ -589,7 +648,7 @@ describe('the reminder in the room', () => {
       personCount: 1,
     });
     await flush();
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(true);
     await engine.handlePresence({
       type: 'presence.changed',
       presence: 'confirmed_empty',
@@ -600,18 +659,18 @@ describe('the reminder in the room', () => {
   });
 
   it('keeps quiet during a film scene and outside the evening', async () => {
-    const { reminder, engine, advance } = await room({ at: at('17:00') });
+    const { reminder, engine, advance, on } = await room({ at: at('17:00') });
     expect(reminder.snapshot().gate).toBe('outside');
     await engine.activateScene('scene.movie_light');
     await advance(70 * 60_000);
     expect(reminder.snapshot()).toMatchObject({ gate: 'scene', nudge: null });
     await engine.activateScene('scene.soft_light');
     await flush();
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(true);
 
-    // The window closes: Duo goes, and nothing comes until tomorrow.
-    const late = await room({ at: at('22:28') });
-    expect(late.reminder.fact()).toBe('nudge');
+    // Midnight: Duo goes, and nothing comes until tomorrow evening.
+    const late = await room({ at: at('23:59') });
+    expect(late.on()).toBe(true);
     await late.advance(2 * 60_000);
     expect(late.reminder.snapshot()).toMatchObject({
       gate: 'outside',
@@ -620,30 +679,30 @@ describe('the reminder in the room', () => {
   });
 
   it('respects a snooze, a "not tonight" and the switch', async () => {
-    const { reminder, advance, switchState } = await room();
+    const { reminder, advance, switchState, on } = await room();
     await reminder.act({ action: 'snooze', minutes: 60 });
     expect(reminder.snapshot()).toMatchObject({ gate: 'snoozed', nudge: null });
     await advance(59 * 60_000);
-    expect(reminder.snapshot().nudge).toBeNull();
-    await advance(2 * 60_000);
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(false);
+    await advance(60_000);
+    expect(on()).toBe(true);
 
-    // 21:01: Duo looks in again. "Not tonight" sends him away.
+    // 21:00: Duo looks in again. "Not tonight" sends him away.
     await reminder.act({ action: 'dismiss' });
     expect(reminder.snapshot()).toMatchObject({
       gate: 'dismissed',
       dismissedToday: true,
+      nudge: null,
     });
     await advance(50 * 60_000);
-    expect(reminder.snapshot().nudge).toBeNull();
+    expect(on()).toBe(false);
     // Taken back on the panel: the next one comes when it is due.
     await reminder.act({ action: 'resume' });
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(true);
 
     await reminder.act({ action: 'enable', value: false });
     expect(switchState.enabled).toBe(false);
-    expect(reminder.fact()).toBe('off');
-    expect(reminder.snapshot().nudge).toBeNull();
+    expect(reminder.snapshot()).toMatchObject({ gate: 'off', nudge: null });
   });
 
   it('never tints a lamp somebody set, and a hand during the tint wins', async () => {
@@ -654,8 +713,8 @@ describe('the reminder in the room', () => {
       { brightness: 70 },
       { actor: { type: 'user', id: 'test' } },
     );
-    await early.advance(6 * 60_000);
-    expect(early.reminder.fact()).toBe('nudge');
+    await early.advance(5 * 60_000);
+    expect(early.on()).toBe(true);
     expect(early.strip()?.rgb).toBeUndefined();
     // Stage 1 does not tint; try a test, which does.
     await early.reminder.act({ action: 'test', stage: 3 });
@@ -708,21 +767,19 @@ describe('the reminder in the room', () => {
   });
 
   it('tests both effects on demand, whatever the evening says', async () => {
-    const { reminder, strip, advance, switchState } = await room({
+    const { reminder, strip, advance, switchState, on } = await room({
       at: at('12:00'),
     });
     switchState.enabled = false;
-    expect(reminder.fact()).toBe('off');
-    const snapshot = await reminder.act({ action: 'test', stage: 4 });
+    const snapshot = await reminder.act({ action: 'test', stage: 5 });
     expect(snapshot.nudge).toMatchObject({
       test: true,
-      stage: 4,
-      title: 'Sista chansen ikväll',
+      stage: 5,
+      title: 'Duo ser dig',
     });
-    expect(reminder.fact()).toBe('nudge');
     expect(strip()?.rgb).toEqual([255, 40, 24]);
-    await advance(2 * 60_000);
-    expect(reminder.fact()).toBe('off');
+    await advance(20_000);
+    expect(on()).toBe(false);
     expect(strip()?.rgb).toBeUndefined();
     // A test does not push back the real reminders.
     expect(reminder.snapshot().nextAt).toBeNull();
@@ -753,31 +810,36 @@ describe('the reminder in the room', () => {
   it('follows a Home Assistant entity without polling', async () => {
     const entity = new HomeAssistantLessonSource('binary_sensor.duo');
     entity.acceptState({ entity_id: 'binary_sensor.duo', state: 'off' });
-    const { reminder } = await room({
+    const { reminder, on, status, strip } = await room({
       source: {
         kind: 'push',
         current: () => entity.current(),
         subscribe: (listener) => entity.subscribe(listener),
       },
     });
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(true);
     entity.acceptState({ entity_id: 'binary_sensor.duo', state: 'on' });
-    expect(reminder.fact()).toBe('done');
+    await flush();
+    expect(status()).toBe('done');
+    expect(on()).toBe(false);
+    expect(strip()?.rgb).toBeUndefined();
     entity.invalidate();
-    expect(reminder.fact()).toBe('unknown');
+    expect(reminder.snapshot().status).toBe('unknown');
   });
 
   it('starts a new day afresh', async () => {
-    const { reminder, lesson, advance } = await room({ at: at('21:00') });
+    const { reminder, lesson, advance, on, status } = await room({
+      at: at('21:00'),
+    });
     lesson.reading = { status: 'done', streak: 42 };
     await reminder.act({ action: 'check' });
     await reminder.act({ action: 'dismiss' });
-    expect(reminder.fact()).toBe('done');
+    expect(status()).toBe('done');
     lesson.reading = { status: 'pending', streak: 42 };
     // Yesterday's answer and "not tonight" do not carry over.
     await advance(21 * 60 * 60_000);
     expect(reminder.snapshot().dismissedToday).toBe(false);
-    expect(reminder.fact()).toBe('nudge');
+    expect(on()).toBe(true);
   });
 });
 
@@ -801,10 +863,10 @@ describe('the panel, the Hubs and the settings page', () => {
     expect(
       await api.request(
         'duolingo/action',
-        { action: 'test', stage: 2 },
+        { action: 'test', stage: 5 },
         invocation,
       ),
-    ).toMatchObject({ duolingo: { nudge: { test: true, stage: 2 } } });
+    ).toMatchObject({ duolingo: { nudge: { test: true, stage: 5 } } });
     await expect(
       api.request('duolingo/action', { action: 'test', stage: 9 }, invocation),
     ).rejects.toThrow();

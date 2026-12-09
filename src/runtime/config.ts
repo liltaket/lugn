@@ -26,16 +26,8 @@ import {
   GreetingsConfigSchema,
   type GreetingsConfig,
 } from '../core/greetings.js';
-import {
-  conditionMentions,
-  HubRulesSchema,
-  type HubRule,
-} from '../core/hub-rules.js';
-import {
-  DUOLINGO_HUB_RULE_ID,
-  DuolingoConfigSchema,
-  type DuolingoConfig,
-} from '../core/duolingo.js';
+import { HubRulesSchema, type HubRule } from '../core/hub-rules.js';
+import { DuolingoConfigSchema, type DuolingoConfig } from '../core/duolingo.js';
 import { PresenceControlConfigSchema } from '../adapters/stl27l-presence-control.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -869,32 +861,13 @@ const FileConfigSchema = z
             'The Duolingo light must be an RGB room light, not the window light or a WLED CCT strip',
         });
     }
-    if (duolingo?.enabled && duolingo.hub.enabled) {
-      const rules = config.display?.rules ?? [];
-      const reserved = rules.findIndex(
-        (rule) => rule.id === DUOLINGO_HUB_RULE_ID,
-      );
-      if (
-        reserved !== -1 &&
-        !rules.some((rule) => conditionMentions(rule.when, 'duolingo'))
-      )
+    for (const [index, hubId] of (duolingo?.hub.hubs ?? []).entries())
+      if (!config.display?.hubs.some((hub) => hub.id === hubId))
         context.addIssue({
           code: 'custom',
-          path: ['display', 'rules', reserved, 'id'],
-          message: `Hub rule id ${DUOLINGO_HUB_RULE_ID} is the Duolingo reminder's own rule`,
-        });
-      const hubId = duolingo.hub.hubs?.id;
-      if (
-        hubId !== undefined &&
-        config.display &&
-        !config.display.hubs.some((hub) => hub.id === hubId)
-      )
-        context.addIssue({
-          code: 'custom',
-          path: ['duolingo', 'hub', 'hubs', 'id'],
+          path: ['duolingo', 'hub', 'hubs', index],
           message: `Hub ${hubId} is not in display.hubs`,
         });
-    }
     for (const target of config.windowLighting?.seasonal?.switches ?? [])
       if (!(target in config.homeAssistant.switches))
         context.addIssue({

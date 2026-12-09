@@ -1,8 +1,9 @@
 import { isHumanActor } from '../core/automation-holds.js';
 import type { Clock, TimerHandle } from '../core/clock.js';
 import {
-  duoCopy,
   inReminderWindow,
+  peekIntervalMinutes,
+  pickDuoLine,
   reminderGate,
   reminderStage,
   type DuolingoConfig,
@@ -12,7 +13,7 @@ import {
   type ReminderStage,
 } from '../core/duolingo.js';
 import { stockholmDate } from '../core/greetings.js';
-import { stockholmClock, type DuolingoFact } from '../core/hub-rules.js';
+import { stockholmClock } from '../core/hub-rules.js';
 import type { Actor, LightingValues } from '../core/schemas.js';
 import { watchingFact } from './hub-policy.js';
 import type { LugnEngine } from './lugn-engine.js';
@@ -85,9 +86,8 @@ export type DuolingoAction =
   | { action: 'enable'; value: boolean };
 
 const TICK_MS = 30_000;
-const TEST_MS = 2 * 60_000;
-/** While Duo is on the Hub, the profile is read every minute. */
-const NUDGE_POLL_MS = 60_000;
+/** A new stage is shown at once, but never this soon after the last peek. */
+const MIN_GAP_MS = 5 * 60_000;
 /** The profile is read from shortly before the window opens. */
 const POLL_LEAD_MINUTES = 10;
 /** "Klart!" asks Duolingo at most this often. */
@@ -107,8 +107,9 @@ function minutesOf(time: string): number {
  * room (presence, home, a film, the scene, the quiet hours and the person's
  * own snooze) whether Duo may look in, and then:
  *
- *  - the Hub: the `duolingo` fact is `nudge` for a few minutes, which the Hub
- *    rule turns into the Duo scene on the greeting page;
+ *  - the Hub: for a few seconds the snapshot carries a `nudge`, and Duo peeks
+ *    in with its line over whatever page the Hub shows, then slips away
+ *    (src/ui/duo-peek.js);
  *  - the light: later in the evening, one lamp that is on and follows its
  *    scene is tinted red for a few seconds and then handed back to the scene.
  *    A lamp somebody has set by hand is never tinted, and a hand on it during
@@ -127,8 +128,11 @@ export class DuolingoReminder {
   private nudge: DuolingoNudge | null = null;
   private nudgeTimer: TimerHandle | undefined;
   private nudgeIds = 0;
-  /** Reminders shown today, which picks the next line. */
-  private turn = 0;
+  /** Lines shown today, so the evening does not repeat itself. */
+  private readonly usedLines = new Set<string>();
+  /** The stage of today's last peek, so a new stage is shown when it starts. */
+  private lastStage = 0;
+  private lastPeekAt = -Infinity;
   private nextAt: number | null = null;
   private snoozedUntil: number | null = null;
   private dismissedDay: string | null = null;
@@ -136,8 +140,14 @@ export class DuolingoReminder {
   private lastCheckAt = -Infinity;
   private polling: Promise<void> | null = null;
   private tickTimer: TimerHandle | undefined;
-  private tint: { target: string; timer: TimerHandle | undefined } | null =
-    null;
+  private tint: {
+    target: string;
+    timer: TimerHandle | undefined;
+    /** The red is still on its way to the lamp. */
+    pending: boolean;
+    /** Taken back before it arrived: it goes back as soon as it lands. */
+    cancelled: boolean;
+  } | null = null;
   private light: DuolingoLight | null;
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribe: Array<() => void> = [];
@@ -156,6 +166,8 @@ export class DuolingoReminder {
       enabled?: () => boolean;
       setEnabled?: (value: boolean) => Promise<unknown>;
       log?: (message: string) => void;
+      /** Picks Duo's lines; Math.random without it. */
+      random?: () => number;
     },
   ) {
     const target = options.config.lighting?.target;
@@ -172,7 +184,12 @@ export class DuolingoReminder {
     // A tint a restart interrupted goes back to the scene.
     const target = this.options.config.lighting?.target;
     if (target && this.ownsLamp(target)) {
-      this.tint = { target, timer: undefined };
+      this.tint = {
+        target,
+        timer: undefined,
+        pending: false,
+        cancelled: false,
+      };
       void this.untint();
     }
     this.tick();
@@ -200,13 +217,6 @@ export class DuolingoReminder {
     return () => this.listeners.delete(listener);
   }
 
-  /** What the Hub rules see. */
-  fact(): DuolingoFact {
-    if (this.nudge) return 'nudge';
-    if (!this.enabled()) return 'off';
-    return this.status().status;
-  }
-
   snapshot(): DuolingoSnapshot {
     const now = this.options.clock.now();
     const { config } = this.options;
@@ -222,7 +232,7 @@ export class DuolingoReminder {
       error: status.error ?? null,
       gate: this.gate(now),
       stage: inReminderWindow(minutes, config.window)
-        ? reminderStage(minutes, config.window)
+        ? reminderStage(minutes, config)
         : null,
       nudge: this.nudge ? { ...this.nudge } : null,
       nextAt: this.nextAt,
@@ -264,7 +274,7 @@ export class DuolingoReminder {
         this.startNudge(
           now,
           true,
-          input.stage ?? reminderStage(minutes, this.options.config.window),
+          input.stage ?? reminderStage(minutes, this.options.config),
         );
         break;
       }
@@ -313,8 +323,7 @@ export class DuolingoReminder {
       return false;
     // Done stays done for the day.
     if (this.status().status === 'done') return false;
-    const interval = this.nudge ? NUDGE_POLL_MS : config.pollMinutes * 60_000;
-    return now - this.lastAttemptAt >= interval;
+    return now - this.lastAttemptAt >= config.pollMinutes * 60_000;
   }
 
   private refresh(): Promise<void> {
@@ -369,7 +378,8 @@ export class DuolingoReminder {
     const today = dayKey(now);
     if (today !== this.day) {
       this.day = today;
-      this.turn = 0;
+      this.usedLines.clear();
+      this.lastStage = 0;
       this.nextAt = null;
     }
     const status = this.status().status;
@@ -382,25 +392,32 @@ export class DuolingoReminder {
     // the lesson being done first of all. A test runs its course.
     if (this.nudge && !this.nudge.test && gate !== 'ready')
       this.endNudge(gate === 'done' ? 'lesson done' : gate);
-    if (
-      !this.nudge &&
-      gate === 'ready' &&
-      (this.nextAt === null || now >= this.nextAt)
-    ) {
+    if (!this.nudge && gate === 'ready') {
       const stage = reminderStage(
         stockholmClock(now).minutes,
-        this.options.config.window,
+        this.options.config,
       );
-      this.startNudge(now, false, stage);
+      // Due, or a new mood that has not been shown yet.
+      const due =
+        this.nextAt === null ||
+        now >= this.nextAt ||
+        (stage > this.lastStage && now - this.lastPeekAt >= MIN_GAP_MS);
+      if (due) this.startNudge(now, false, stage);
     }
     this.notify();
   }
 
   private startNudge(now: number, test: boolean, stage: ReminderStage): void {
     const { config, clock } = this.options;
-    const copy = duoCopy(stage, this.turn++, this.status().streak);
+    const { line, ...copy } = pickDuoLine(
+      stage,
+      this.status().streak,
+      this.options.random ?? Math.random,
+      this.usedLines,
+    );
+    this.usedLines.add(line);
     const id = ++this.nudgeIds;
-    const length = test ? TEST_MS : config.showMinutes * 60_000;
+    const length = config.hub.peekSeconds * 1000;
     this.nudge = {
       id,
       stage,
@@ -409,7 +426,12 @@ export class DuolingoReminder {
       until: now + length,
       test,
     };
-    if (!test) this.nextAt = now + config.everyMinutes * 60_000;
+    if (!test) {
+      this.lastStage = stage;
+      this.lastPeekAt = now;
+      this.nextAt =
+        now + peekIntervalMinutes(stage, config.everyMinutes) * 60_000;
+    }
     this.nudgeTimer = clock.setTimeout(() => {
       this.nudgeTimer = undefined;
       if (this.nudge?.id !== id) return;
@@ -420,7 +442,7 @@ export class DuolingoReminder {
       `${test ? 'test reminder' : 'reminder'} ${id} (stage ${stage}): ${copy.message}`,
     );
     if (config.lighting && (test || stage >= config.lighting.fromStage))
-      void this.tintLamp(id);
+      void this.tintLamp();
     this.notify();
   }
 
@@ -432,7 +454,9 @@ export class DuolingoReminder {
       this.options.clock.clearTimeout(this.nudgeTimer);
     this.nudgeTimer = undefined;
     this.log(`reminder ${nudge.id} ended: ${reason}`);
-    void this.untint();
+    // A peek that simply ran its time leaves the red to its own timer; any
+    // other end (the lesson done, a snooze, a stop) takes it back at once.
+    if (reason !== 'shown') void this.untint();
     this.notify();
   }
 
@@ -475,7 +499,7 @@ export class DuolingoReminder {
     );
   }
 
-  private async tintLamp(nudgeId: number): Promise<void> {
+  private async tintLamp(): Promise<void> {
     const lighting = this.options.config.lighting;
     if (!lighting || this.tint) return;
     const { target } = lighting;
@@ -486,7 +510,10 @@ export class DuolingoReminder {
       this.notify();
       return;
     }
-    this.tint = { target, timer: undefined };
+    const tint = { target, timer: undefined, pending: true, cancelled: false };
+    this.tint = tint;
+    // The red lasts its time from the moment it was asked for.
+    const endsAt = this.options.clock.now() + lighting.seconds * 1000;
     try {
       await this.options.engine.setLighting(
         target,
@@ -514,13 +541,14 @@ export class DuolingoReminder {
     if (this.disposed) return;
     this.light = { target, state: 'tinted', reason: null };
     this.notify();
-    if (this.nudge?.id !== nudgeId) {
+    tint.pending = false;
+    if (tint.cancelled) {
       await this.untint();
       return;
     }
     const timer = this.options.clock.setTimeout(
       () => void this.untint(),
-      lighting.seconds * 1000,
+      Math.max(0, endsAt - this.options.clock.now()),
     );
     if (this.tint) this.tint.timer = timer;
   }
@@ -532,6 +560,10 @@ export class DuolingoReminder {
   private async untint(): Promise<void> {
     const tint = this.tint;
     if (!tint) return;
+    if (tint.pending) {
+      tint.cancelled = true;
+      return;
+    }
     this.tint = null;
     if (tint.timer !== undefined) this.options.clock.clearTimeout(tint.timer);
     const { engine } = this.options;

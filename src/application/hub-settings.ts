@@ -11,7 +11,7 @@ import {
   type HubSettingItem,
   type HubSettings,
 } from '../core/hub-settings.js';
-import { conditionMentions, type HubRule } from '../core/hub-rules.js';
+import type { Condition, HubRule } from '../core/hub-rules.js';
 import type { DisplayPowerSettingsService } from './display-power-settings-service.js';
 import type { PresenceFeedback } from './presence-feedback.js';
 
@@ -63,6 +63,13 @@ function choices(
   return [...new Set([...offered, value])]
     .sort((a, b) => a - b)
     .map((choice) => ({ value: choice, label: label(choice) }));
+}
+
+function usesAir(condition: Condition): boolean {
+  if ('air' in condition) return true;
+  if ('all' in condition) return condition.all.some(usesAir);
+  if ('any' in condition) return condition.any.some(usesAir);
+  return 'not' in condition && usesAir(condition.not);
 }
 
 export class HubSettingsService {
@@ -159,9 +166,7 @@ export class HubSettingsService {
         },
       });
     }
-    if (
-      rules.some((rule) => rule.enabled && conditionMentions(rule.when, 'air'))
-    )
+    if (rules.some((rule) => rule.enabled && usesAir(rule.when)))
       entries.push({
         item: {
           id: 'airPpm',

@@ -177,7 +177,7 @@ export function webFixtureSnapshot() {
       nextAt: now + 30 * 60_000,
       snoozedUntil: null,
       dismissedToday: false,
-      window: { from: '18:00', until: '22:30' },
+      window: { from: '18:00', until: '24:00' },
       light: {
         target: 'lighting.cleverio_bar',
         state: 'skipped',
@@ -518,7 +518,7 @@ export function createWebFixture() {
           title: 'Duo undrar lite',
           message: 'Fem minuter. Kortare än att välja en film.',
           startedAt: at,
-          until: at + 120_000,
+          until: at + 20_000,
           test: true,
         };
       else if (body.action === 'stop') duo.nudge = null;

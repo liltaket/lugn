@@ -29,7 +29,7 @@ import type { LightingScene, RoomState } from '../core/schemas.js';
 import type { WeatherSnapshot } from '../adapters/home-assistant-weather.js';
 import type { ComputerStats } from '../adapters/computer-stats-mqtt.js';
 import type { GreetingsConfig } from '../core/greetings.js';
-import type { DuolingoFact, HubRule } from '../core/hub-rules.js';
+import type { HubRule } from '../core/hub-rules.js';
 import { HubPolicyEngine } from '../application/hub-policy.js';
 import {
   HubSettingError,
@@ -193,8 +193,11 @@ export type LugnDisplayServerOptions = {
   /** What each Hub shows, decided from the situation (docs/HUB-RULES.md). */
   hubRules?: readonly HubRule[];
   hubGreetings?: GreetingsConfig;
-  /** The Duolingo reminder's fact for the Hub rules (docs/DUOLINGO.md). */
-  duolingoFact?: () => DuolingoFact;
+  /**
+   * The Hubs Duo peeks in on (docs/DUOLINGO.md): null for all of them. A Hub
+   * outside the list gets no `duolingo` in its payload.
+   */
+  duolingoHubs?: readonly string[] | null;
   /** Home Assistant's weather and sun; omitted when none is configured. */
   weatherProvider?: () => WeatherSnapshot;
   /** Resource statistics from each desktop that is reporting them. */
@@ -301,6 +304,8 @@ function displayResourceCategory(
     case '/hub-policy.js':
     case '/presence-chip.css':
     case '/presence-chip.js':
+    case '/duo-peek.css':
+    case '/duo-peek.js':
     case '/greeting-page.css':
     case '/greeting-page.js':
     case '/computer-page.css':
@@ -1378,6 +1383,17 @@ export class LugnDisplayServer {
     void this.options.lyrics.lookup(track).catch(() => undefined);
   }
 
+  /** The experience snapshot, without Duo for a Hub he does not visit. */
+  private experienceFor(hub: LugnDisplayHub) {
+    const snapshot = this.options.experience?.snapshot();
+    const hubs = this.options.duolingoHubs;
+    if (!snapshot || !('duolingo' in snapshot) || !hubs) return snapshot;
+    if (hubs.includes(hub.id)) return snapshot;
+    const rest = { ...snapshot };
+    delete rest.duolingo;
+    return rest;
+  }
+
   private snapshot(hub: LugnDisplayHub) {
     const state = this.options.stateProvider();
     const computers = this.computerNowPlaying.snapshot(state);
@@ -1386,7 +1402,7 @@ export class LugnDisplayServer {
       ...(this.options.cameraMedia
         ? { cameraDashboard: this.cameraSnapshot(hub) }
         : {}),
-      ...this.options.experience?.snapshot(),
+      ...this.experienceFor(hub),
       computerNowPlaying: computers,
       nowPlaying: this.nowPlaying(
         state,
@@ -1424,7 +1440,6 @@ export class LugnDisplayServer {
               state,
               Date.now(),
               this.options.environmentProvider?.().co2,
-              this.options.duolingoFact?.(),
             ),
           }
         : {}),
@@ -2166,6 +2181,8 @@ type UiAssetName =
   | 'hub-policy.js'
   | 'presence-chip.css'
   | 'presence-chip.js'
+  | 'duo-peek.css'
+  | 'duo-peek.js'
   | 'greeting-page.css'
   | 'greeting-page.js'
   | 'computer-page.css'
@@ -2204,6 +2221,11 @@ const PAGE_ASSETS: ReadonlyMap<
   [
     '/presence-chip.js',
     { file: 'presence-chip.js', type: 'text/javascript; charset=utf-8' },
+  ],
+  ['/duo-peek.css', { file: 'duo-peek.css', type: 'text/css; charset=utf-8' }],
+  [
+    '/duo-peek.js',
+    { file: 'duo-peek.js', type: 'text/javascript; charset=utf-8' },
   ],
   [
     '/greeting-page.css',

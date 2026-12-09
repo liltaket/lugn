@@ -1,14 +1,12 @@
-// Hälsning (halsning): one page for Godmorgon, Godnatt, Välkommen hem, the
-// dimmed night and Duo (the Duolingo reminder, docs/DUOLINGO.md), with a
-// change of words and light on special days.
+// Hälsning (halsning): one page for Godmorgon, Godnatt, Välkommen hem and the
+// dimmed night, with a change of words and light on special days.
 // It shows a greeting, one fact, up to four actions and the weather. Only real
 // data is read from latestPayload; what is missing is left out.
 (() => {
   'use strict';
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const KINDS = new Set(['godmorgon', 'godnatt', 'hem', 'natt', 'duo']);
-  const DUO_URL = `${typeof BASE_PATH === 'string' ? BASE_PATH : './'}display-api/duolingo`;
+  const KINDS = new Set(['godmorgon', 'godnatt', 'hem', 'natt']);
   const SKINS = new Set([
     'jul',
     'nyar',
@@ -29,7 +27,6 @@
     allahelgon: '217, 155, 94',
     day: '231, 188, 120',
     night: '184, 149, 94',
-    duo: '120, 200, 80',
   };
 
   const timeFmt = new Intl.DateTimeFormat('sv-SE', {
@@ -88,9 +85,6 @@
     film: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 21h8m-4-4v4M10 8l5 2.500-5 2.500Z',
     play: 'M8 5.500v13l10.500-6.500Z',
     pause: 'M9 5.500v13M15 5.500v13',
-    check: 'M5 12.500l4.500 4.500L19 7',
-    clock: 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z',
-    stop: 'M7.500 7.500h9v9h-9Z',
   };
 
   function conditionIcon(condition) {
@@ -121,8 +115,6 @@
   let timer = 0;
   let quickMenuAttached = false;
   let tilesKey = '';
-  let duoBusy = ''; // the Duo action on its way to Lugn
-  let duoShown = null; // the reminder Duo last peeked in for
 
   // ── Helpers ──
 
@@ -278,14 +270,6 @@
 
   function words({ kind, skin, time, data }) {
     const seed = `${time.key}:${kind}`;
-    if (kind === 'duo') {
-      // The server picks the words; a preview without a reminder gets these.
-      const nudge = data?.duolingo?.nudge;
-      return {
-        title: nudge?.title || 'Hej, det är Duo',
-        sub: nudge?.message || 'Dagens lektion är inte gjord än.',
-      };
-    }
     const lights = lightsSentence(readLights(data?.state));
     if (skin) {
       const age = skin.age ? `Du fyller ${skin.age} idag.` : 'Ha en fin dag.';
@@ -339,61 +323,8 @@
     window.setTimeout(draw, 0);
   }
 
-  // ── Duo's answers: Lugn's Duolingo reminder, not the room ──
-
-  async function duoAct(key, body) {
-    if (duoBusy || typeof postJson !== 'function') return;
-    duoBusy = key;
-    draw();
-    try {
-      const result = await postJson(DUO_URL, body, true);
-      if (result?.snapshot?.state && typeof acceptPayload === 'function')
-        acceptPayload(result.snapshot);
-      if (
-        key === 'check' &&
-        result?.duolingo?.status !== 'done' &&
-        typeof showToast === 'function'
-      )
-        showToast(
-          result?.duolingo?.status === 'unknown'
-            ? 'Duo kan inte se Duolingo just nu.'
-            : 'Duo ser ingen lektion idag än.',
-          'pending',
-        );
-    } catch {
-      if (typeof showToast === 'function')
-        showToast('Duo nådde inte Lugn. Försök igen.', 'error');
-    } finally {
-      duoBusy = '';
-      draw();
-    }
-  }
-
-  function duoActions(data, offline) {
-    const tile = (key, label, symbol, body, main = false) => ({
-      key: `duo:${key}`,
-      label,
-      symbol,
-      main,
-      pressed: false,
-      disabled: offline || Boolean(duoBusy),
-      run: () => void duoAct(key, body),
-    });
-    if (data?.duolingo?.nudge?.test)
-      return [tile('stop', 'Avsluta test', 'stop', { action: 'stop' }, true)];
-    return [
-      tile('check', 'Klart!', 'check', { action: 'check' }, true),
-      tile('snooze', 'Om en timme', 'clock', {
-        action: 'snooze',
-        minutes: 60,
-      }),
-      tile('dismiss', 'Inte ikväll', 'moon', { action: 'dismiss' }),
-    ];
-  }
-
   function actions(kind, data) {
     const offline = typeof isUnavailable === 'function' && isUnavailable();
-    if (kind === 'duo') return duoActions(data, offline);
     const known = new Set(
       (typeof getSceneList === 'function'
         ? getSceneList(data)
@@ -492,12 +423,6 @@
   // ── Weather panel ──
 
   function drawWeather(kind, weather, time) {
-    // Duo has the panel to itself.
-    if (kind === 'duo') {
-      dom.weather.hidden = true;
-      root.dataset.weather = 'true';
-      return;
-    }
     // Coming home needs no forecast; the room's side takes the whole width.
     if (kind === 'hem') {
       dom.weather.hidden = true;
@@ -567,143 +492,6 @@
     }
   }
 
-  // ── Duo's panel ──
-
-  const owlFmt = new Intl.DateTimeFormat('sv-SE', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-    timeZone: 'Europe/Stockholm',
-  });
-
-  function drawDuo(kind, data) {
-    const on = kind === 'duo';
-    dom.duo.hidden = !on;
-    if (!on) {
-      duoShown = null;
-      setData(root, 'stage', null);
-      return;
-    }
-    const info = data?.duolingo;
-    const nudge = info?.nudge;
-    const stage = [1, 2, 3, 4].includes(nudge?.stage)
-      ? nudge.stage
-      : [1, 2, 3, 4].includes(info?.stage)
-        ? info.stage
-        : 1;
-    setData(root, 'stage', String(stage));
-    // Duo peeks in once per reminder, not on every redraw.
-    const shown = nudge ? `${nudge.id}` : 'preview';
-    if (duoShown !== shown) {
-      duoShown = shown;
-      dom.duo.classList.remove('gp-duo-peek');
-      window.requestAnimationFrame?.(() =>
-        dom.duo.classList.add('gp-duo-peek'),
-      );
-    }
-    const streak = info?.streak;
-    const hasStreak = isNum(streak) && streak > 0;
-    setText(dom.duoStreak, hasStreak ? String(streak) : '');
-    dom.duoStreak.hidden = !hasStreak;
-    setText(
-      dom.duoStreakLabel,
-      hasStreak
-        ? streak === 1
-          ? 'dag i rad'
-          : 'dagar i rad'
-        : 'Dagens lektion väntar',
-    );
-    const facts = [];
-    if (nudge?.test) facts.push(['Test', 'Två minuter']);
-    else if (isNum(info?.nextAt) && info.nextAt > serverNow())
-      facts.push(['Nästa titt', owlFmt.format(info.nextAt)]);
-    if (isNum(info?.checkedAt))
-      facts.push(['Kollat', owlFmt.format(info.checkedAt)]);
-    const key = JSON.stringify(facts);
-    if (dom.duoFacts.dataset.key !== key) {
-      dom.duoFacts.dataset.key = key;
-      dom.duoFacts.replaceChildren(
-        ...facts.map(([label, value]) => {
-          const row = el('div');
-          row.append(el('dt', '', label), el('dd', '', value));
-          return row;
-        }),
-      );
-    }
-  }
-
-  /**
-   * Duo, Lugn's own drawing: a round green owl whose lids sink and brows tilt
-   * as the evening goes on (data-stage on the page).
-   */
-  function owl() {
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 200 200');
-    svg.setAttribute('class', 'gp-duo-owl');
-    svg.setAttribute('aria-hidden', 'true');
-    const add = (parent, tag, attributes) => {
-      const node = document.createElementNS(SVG_NS, tag);
-      for (const [key, value] of Object.entries(attributes))
-        node.setAttribute(key, value);
-      parent.append(node);
-      return node;
-    };
-    const defs = add(svg, 'defs', {});
-    for (const [id, cx] of [
-      ['gp-owl-left', 68],
-      ['gp-owl-right', 132],
-    ])
-      add(add(defs, 'clipPath', { id }), 'circle', { cx, cy: 92, r: 27 });
-    add(svg, 'path', { class: 'owl-body', d: 'M44 58 36 22l34 24Z' });
-    add(svg, 'path', { class: 'owl-body', d: 'm156 58 8-36-34 24Z' });
-    add(svg, 'path', {
-      class: 'owl-body',
-      d: 'M100 34c46 0 74 30 74 78v22c0 32-30 52-74 52s-74-20-74-52v-22c0-48 28-78 74-78Z',
-    });
-    add(svg, 'path', {
-      class: 'owl-wing',
-      d: 'M28 118c-10 10-12 30-2 42 6-10 14-18 18-30Z',
-    });
-    add(svg, 'path', {
-      class: 'owl-wing',
-      d: 'M172 118c10 10 12 30 2 42-6-10-14-18-18-30Z',
-    });
-    add(svg, 'ellipse', {
-      class: 'owl-belly',
-      cx: 100,
-      cy: 146,
-      rx: 46,
-      ry: 34,
-    });
-    for (const [side, cx] of [
-      ['left', 68],
-      ['right', 132],
-    ]) {
-      const eye = add(svg, 'g', { 'clip-path': `url(#gp-owl-${side})` });
-      add(eye, 'circle', { class: 'owl-white', cx, cy: 92, r: 27 });
-      add(eye, 'circle', {
-        class: 'owl-pupil',
-        cx: cx + (side === 'left' ? 4 : -4),
-        cy: 96,
-        r: 12,
-      });
-      add(eye, 'rect', {
-        class: 'owl-lid',
-        x: cx - 30,
-        y: 34,
-        width: 60,
-        height: 38,
-      });
-      add(svg, 'path', {
-        class: `owl-brow owl-brow-${side}`,
-        d: `M${cx - 22} 58h44`,
-      });
-    }
-    add(svg, 'path', { class: 'owl-beak', d: 'M88 114h24l-12 16Z' });
-    add(svg, 'path', { class: 'owl-feet', d: 'M80 184v8m8-8v8m24-8v8m8-8v8' });
-    return svg;
-  }
-
   // ── Page ──
 
   function ensureDom() {
@@ -728,14 +516,7 @@
     const nightDate = el('span');
     night.append(nightClock, nightDate);
 
-    const duo = el('aside', 'gp-duo');
-    duo.hidden = true;
-    const duoStreak = el('strong', 'gp-duo-streak');
-    const duoStreakLabel = el('span', 'gp-duo-streak-label');
-    const duoFacts = el('dl', 'gp-duo-facts');
-    duo.append(owl(), duoStreak, duoStreakLabel, duoFacts);
-
-    root.replaceChildren(date, clock, title, sub, tiles, weather, duo, night);
+    root.replaceChildren(date, clock, title, sub, tiles, weather, night);
     dom = {
       date,
       clock,
@@ -751,10 +532,6 @@
       facts,
       nightClock,
       nightDate,
-      duo,
-      duoStreak,
-      duoStreakLabel,
-      duoFacts,
     };
   }
 
@@ -783,10 +560,7 @@
     setData(root, 'scene', kind);
     setData(root, 'skin', skin?.id ?? null);
     setData(root, 'tone', night ? 'night' : 'day');
-    const rgb =
-      kind === 'duo'
-        ? NB_RGB.duo
-        : (NB_RGB[skin?.id] ?? NB_RGB[night ? 'night' : 'day']);
+    const rgb = NB_RGB[skin?.id] ?? NB_RGB[night ? 'night' : 'day'];
     if (root.style.getPropertyValue('--nb-rgb') !== rgb)
       root.style.setProperty('--nb-rgb', rgb);
 
@@ -805,7 +579,6 @@
     setText(dom.sub, copy.sub);
     drawTiles(actions(kind, data));
     drawWeather(kind, data?.weather, time);
-    drawDuo(kind, data);
   }
 
   // ── Public API (hub-policy.js) ──

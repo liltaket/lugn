@@ -4,11 +4,9 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
 import type { ExperienceApi } from '../src/application/experience-api.js';
 import { FakeClock } from '../src/core/clock.js';
-import { duolingoHubRule, DuolingoConfigSchema } from '../src/core/duolingo.js';
-import type { DuolingoFact } from '../src/core/hub-rules.js';
 import { LugnDisplayServer } from '../src/runtime/display-server.js';
 
-it('routes Duo’s answers from a Hub and shows Duo while a reminder is on', async () => {
+it('routes Duo’s answers from a Hub and shows him only on his Hubs', async () => {
   const finder = createServer();
   await new Promise<void>((resolve) => finder.listen(0, '127.0.0.1', resolve));
   const address = finder.address();
@@ -20,24 +18,25 @@ it('routes Duo’s answers from a Hub and shows Duo while a reminder is on', asy
   const request = vi.fn<ExperienceApi['request']>(async () => ({
     duolingo: { status: 'done' },
   }));
-  let fact: DuolingoFact = 'pending';
-  const config = DuolingoConfigSchema.parse({
-    source: { type: 'duolingo', username: 'someone' },
-  });
   const server = new LugnDisplayServer({
     host: '127.0.0.1',
     port,
     hubs: [
       { id: 'bed', role: 'bed', token: 'b'.repeat(32), castHost: '127.0.0.1' },
+      {
+        id: 'desk',
+        role: 'desk',
+        token: 'd'.repeat(32),
+        castHost: '127.0.0.1',
+      },
     ],
     capabilities: new CapabilityRegistry(engine),
     scenes: [...engine.scenes.values()],
     stateProvider: () => engine.state,
     stateStream: engine.stream,
-    hubRules: [duolingoHubRule(config)],
-    duolingoFact: () => fact,
+    duolingoHubs: ['bed'],
     experience: {
-      snapshot: () => ({ duolingo: { version: 1 } }),
+      snapshot: () => ({ routines: { ok: true }, duolingo: { version: 1 } }),
       subscribe: () => () => undefined,
       request,
     },
@@ -45,16 +44,15 @@ it('routes Duo’s answers from a Hub and shows Duo while a reminder is on', asy
   try {
     await server.start();
     const base = `${origin}${server.pathForHub('bed')}`;
-    const state = async () =>
-      (await (await fetch(`${base}display-api/state`)).json()) as {
-        hubPolicy?: { scene: { kind: string } | null };
-        duolingo?: unknown;
-      };
-    const quiet = await state();
-    expect(quiet.duolingo).toEqual({ version: 1 });
-    expect(quiet.hubPolicy?.scene).toBeNull();
-    fact = 'nudge';
-    expect((await state()).hubPolicy?.scene).toMatchObject({ kind: 'duo' });
+    const state = async (hub: string) =>
+      (await (
+        await fetch(`${origin}${server.pathForHub(hub)}display-api/state`)
+      ).json()) as { routines?: unknown; duolingo?: unknown };
+    expect((await state('bed')).duolingo).toEqual({ version: 1 });
+    // The desk Hub gets the rest of the experience, but no Duo.
+    const desk = await state('desk');
+    expect(desk.routines).toEqual({ ok: true });
+    expect(desk.duolingo).toBeUndefined();
 
     const body = { action: 'check' };
     expect(

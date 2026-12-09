@@ -11,6 +11,7 @@ The sections to open instead of the whole file:
 - [Hub pages](#hub-pages) — the pager (`src/ui/pages.js`) and the whole-screen pages Hem, Musik, Foto, Kameror, Klocka, Väckning, Info
 - [Greeting, computer and settings pages](#greeting-computer-and-settings-pages) — the Hälsning, Datorer and Inställningar pages
 - [The presence chip](#the-presence-chip) — presence capsule on pages other than Hem
+- [Duo peeking in](#duo-peeking-in) — the Duolingo reminder over any page
 - [Hub rules on the page](#hub-rules-on-the-page) — how the page applies [Hub rules](HUB-RULES.md): pages, brightness, labels
 - [Leaving a quiet Musik](#leaving-a-quiet-musik) — the five-minute return from an idle Musik page
 - [Musik with lyrics](#musik-with-lyrics) — lyrics layouts and the navbar buttons
@@ -534,8 +535,7 @@ The pager follows the responsiveness rules above:
   the music button. Välkommen hem shows no weather, so its tiles take the whole
   width. The `natt` scene is the time alone on a nearly black
   screen. It can be swiped away from, and an untouched Hub goes back to it
-  after two minutes. The `duo` scene is the [Duolingo reminder](DUOLINGO.md):
-  Duo in the weather's place and Klart!, Om en timme and Inte ikväll.
+  after two minutes.
 - **Dator** (`computer-page.js`) is in the pager only while a rule shows it:
   processor, graphics, memory and swap, the busiest programs, the network and
   the disk, from the [statistics publisher](../agents/linux/stats/README.md).
@@ -580,6 +580,15 @@ The tap is Hem's `presence:one` command: it is attributed to the Hub, reported
 by the same toast (which reaches every page) and held until the sensor answers,
 so a second tap cannot slip through. Only opacity and transform change, and
 nothing blurs; with reduced motion the pill neither breathes nor animates.
+
+### Duo peeking in
+
+The optional [Duolingo reminder](DUOLINGO.md) has no page of its own. While the
+payload carries `duolingo.nudge`, Duo rises over the bottom right corner of
+whatever page is showing (`duo-peek.js`, `duo-peek.css`), says one line in a
+bubble with **Klart!** and **Inte ikväll**, and goes back down when the nudge
+ends, after about twenty seconds. The page under him keeps working; only the
+bubble takes touches, and the Hub's dimming covers him like the rest.
 
 ### Hub rules on the page
 

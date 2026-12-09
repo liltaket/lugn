@@ -73,8 +73,6 @@ import {
   DuolingoProfileSource,
   HomeAssistantLessonSource,
 } from '../adapters/duolingo-profile.js';
-import { duolingoHubRule } from '../core/duolingo.js';
-import { conditionMentions } from '../core/hub-rules.js';
 import {
   Stl27lMqttPresenceAdapter,
   type Stl27lPresenceMqttSubscriber,
@@ -1504,19 +1502,14 @@ export async function startRuntime(
         ...(photoLibrary ? { photoLibrary } : {}),
         experience,
         presenceCountCorrectionAvailable: config.presenceControl !== undefined,
-        hubRules: [
-          ...config.display.rules,
-          // The reminder's own rule, unless the configured rules read it.
-          ...(duolingoConfig?.hub.enabled &&
-          duolingoReminder &&
-          !config.display.rules.some((rule) =>
-            conditionMentions(rule.when, 'duolingo'),
-          )
-            ? [duolingoHubRule(duolingoConfig)]
-            : []),
-        ],
-        ...(duolingoReminder
-          ? { duolingoFact: () => duolingoReminder.fact() }
+        hubRules: config.display.rules,
+        // Duo peeks in only on these Hubs (docs/DUOLINGO.md).
+        ...(duolingoConfig
+          ? {
+              duolingoHubs: duolingoConfig.hub.enabled
+                ? (duolingoConfig.hub.hubs ?? null)
+                : [],
+            }
           : {}),
         hubGreetings: config.display.greetings,
         hubSettings,

@@ -23,6 +23,8 @@
     <script src="./hub-history.js" defer></script>
     <link rel="stylesheet" href="./presence-chip.css" />
     <script src="./presence-chip.js" defer></script>
+    <link rel="stylesheet" href="./duo-peek.css" />
+    <script src="./duo-peek.js" defer></script>
     <link rel="stylesheet" href="./greeting-page.css" />
     <script src="./greeting-page.js" defer></script>
     <link rel="stylesheet" href="./computer-page.css" />
@@ -833,6 +835,14 @@
         <span class="pc-time" aria-hidden="true"></span>
         <i class="pc-bar" aria-hidden="true"></i>
       </button>
+    </div>
+    <div class="duo-peek" id="duo-peek" data-stage="1" hidden>
+      <div class="dp-bubble" role="status" aria-live="polite">
+        <strong class="dp-title"></strong>
+        <span class="dp-line"></span>
+        <div class="dp-actions"></div>
+      </div>
+      <div class="dp-owl"></div>
     </div>
     <div class="pages-notice" id="pages-notice" role="status" aria-live="polite" hidden></div>
     <div class="hub-dim" id="hub-dim" aria-hidden="true" hidden></div>

@@ -171,7 +171,7 @@ function init() {
     void act({ action: 'test', stage }, (info) =>
       info?.light?.state === 'skipped'
         ? `Duo visas. Lampan lämnades ifred: ${LIGHT[info.light.reason] ?? info.light.reason}.`
-        : 'Duo visas på Hubbarna i två minuter.',
+        : 'Duo kikar in på Hubbarna.',
     );
   });
   el('duolingo-stop').addEventListener('click', () => {

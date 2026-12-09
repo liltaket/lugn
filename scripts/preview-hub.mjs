@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { tomorrowStockholm } from '../dist/core/routines.js';
 import { readFile } from 'node:fs/promises';
 import { lightingFeedbackMatches } from '../dist/core/lighting-feedback.js';
+import { pickDuoLine } from '../dist/core/duolingo.js';
 
 const root = new URL('../', import.meta.url);
 const fixture = JSON.parse(
@@ -57,43 +58,6 @@ const previewLines = [
   'Ingen brådska nu när natten ligger stilla',
   'Every distant bell rings softer from the shore',
 ].map((text, index) => ({ at: 6 + index * 9, text }));
-
-function duoPolicy(duolingo) {
-  if (!duolingo.nudge)
-    return {
-      pages: null,
-      focus: null,
-      scene: null,
-      dim: 1,
-      tags: [],
-      rules: [],
-    };
-  return {
-    pages: [
-      'home',
-      'halsning',
-      'music',
-      'foto',
-      'kameror',
-      'clock',
-      'vackning',
-      'info',
-      'installningar',
-    ],
-    focus: {
-      page: 'halsning',
-      returnTo: 'home',
-      fromPages: ['home', 'clock', 'foto'],
-      idleSeconds: 60,
-      rule: 'duolingo',
-      token: `duolingo@${duolingo.nudge.startedAt}`,
-    },
-    scene: { kind: 'duo', skin: null, rule: 'duolingo' },
-    dim: 1,
-    tags: [],
-    rules: ['duolingo'],
-  };
-}
 
 function snapshot(scenario) {
   if (!scenarios.has(scenario)) {
@@ -265,21 +229,11 @@ function snapshot(scenario) {
           : null,
       };
     }
-    // `duo`, `duo-2` … `duo-4`: the Duolingo reminder at that stage.
+    // `duo`, `duo-2` … `duo-5`: Duo peeking in at that stage of the evening,
+    // with a random line of that stage, for ten minutes.
     if (scenario.startsWith('duo')) {
       const stage = Number(scenario.slice(4)) || 1;
-      const lines = {
-        1: ['Hej, det är Duo', 'En liten lektion innan kvällen tar fart?'],
-        2: ['Duo undrar lite', 'Fem minuter. Kortare än att välja en film.'],
-        3: [
-          'Duo är besviken',
-          'Jag har skrivit ner mina känslor. Listan är lång.',
-        ],
-        4: [
-          'Sista chansen ikväll',
-          'Gör lektionen nu, så låtsas vi att det här aldrig hände.',
-        ],
-      }[stage];
+      const copy = pickDuoLine(stage, 312, Math.random);
       data.duolingo = {
         version: 1,
         enabled: true,
@@ -293,19 +247,18 @@ function snapshot(scenario) {
         nudge: {
           id: 1,
           stage,
-          title: lines[0],
-          message: lines[1],
+          title: copy.title,
+          message: copy.message,
           startedAt: data.generatedAt,
-          until: data.generatedAt + 180_000,
+          until: data.generatedAt + 600_000,
           test: false,
         },
-        nextAt: data.generatedAt + 45 * 60_000,
+        nextAt: data.generatedAt + 40 * 60_000,
         snoozedUntil: null,
         dismissedToday: false,
-        window: { from: '18:00', until: '22:30' },
+        window: { from: '18:00', until: '24:00' },
         light: null,
       };
-      data.hubPolicy = duoPolicy(data.duolingo);
     }
     if (scenario === 'many')
       data.scenes.push(
@@ -502,6 +455,7 @@ const server = createServer(async (request, response) => {
         'duo-2',
         'duo-3',
         'duo-4',
+        'duo-5',
         'camera-print-desk',
         'seek',
         'optical',
@@ -655,15 +609,18 @@ const server = createServer(async (request, response) => {
           duo.nudge = null;
         } else if (['snooze', 'dismiss', 'stop'].includes(body.action))
           duo.nudge = null;
-        else if (body.action === 'test')
+        else if (body.action === 'test') {
+          const now = data.generatedAt + Date.now() - startedAt;
+          const stage = body.stage ?? 1;
           duo.nudge = {
-            ...(duo.nudge ?? { title: 'Hej, det är Duo', message: 'Test.' }),
+            ...pickDuoLine(stage, duo.streak, Math.random),
             id: (duo.nudge?.id ?? 0) + 1,
-            stage: body.stage ?? 1,
-            startedAt: data.generatedAt + Date.now() - startedAt,
+            stage,
+            startedAt: now,
+            until: now + 20_000,
             test: true,
           };
-        data.hubPolicy = duoPolicy(duo);
+        }
         data.state.revision++;
         data.deliveryRevision++;
         return sendJson(response, 200, { duolingo: duo });
@@ -804,6 +761,8 @@ const server = createServer(async (request, response) => {
               'hub-policy.js',
               'presence-chip.css',
               'presence-chip.js',
+              'duo-peek.css',
+              'duo-peek.js',
               'greeting-page.css',
               'greeting-page.js',
               'computer-page.css',
@@ -845,6 +804,6 @@ const server = createServer(async (request, response) => {
 });
 server.listen(port, '127.0.0.1', () =>
   console.log(
-    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics, duo, duo-2, duo-3, duo-4)`,
+    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics, duo, duo-2 … duo-5)`,
   ),
 );
