@@ -13,20 +13,6 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
 
-/// The upright picture.
-pub struct Picture {
-    pub rgb: RgbImage,
-}
-
-impl Picture {
-    pub fn width(&self) -> u32 {
-        self.rgb.width()
-    }
-    pub fn height(&self) -> u32 {
-        self.rgb.height()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Heif,
@@ -47,19 +33,20 @@ pub fn sniff(head: &[u8]) -> Format {
     Format::Other
 }
 
-pub fn decode_file(path: &Path) -> Result<Picture> {
+/// The upright picture in `path`.
+pub fn decode_file(path: &Path) -> Result<RgbImage> {
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
     decode_bytes(&bytes).with_context(|| path.display().to_string())
 }
 
-pub fn decode_bytes(bytes: &[u8]) -> Result<Picture> {
+pub fn decode_bytes(bytes: &[u8]) -> Result<RgbImage> {
     match sniff(bytes) {
         Format::Heif => decode_heif(bytes),
         Format::Other => decode_image(bytes),
     }
 }
 
-fn decode_image(bytes: &[u8]) -> Result<Picture> {
+fn decode_image(bytes: &[u8]) -> Result<RgbImage> {
     let reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .context("reading the picture")?;
@@ -71,12 +58,10 @@ fn decode_image(bytes: &[u8]) -> Result<Picture> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut picture = DynamicImage::from_decoder(decoder).context("decoding the picture")?;
     picture.apply_orientation(orientation);
-    Ok(Picture {
-        rgb: picture.into_rgb8(),
-    })
+    Ok(picture.into_rgb8())
 }
 
-fn decode_heif(bytes: &[u8]) -> Result<Picture> {
+fn decode_heif(bytes: &[u8]) -> Result<RgbImage> {
     use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
     let lib = LibHeif::new();
     let context = HeifContext::read_from_bytes(bytes).context("reading the HEIF container")?;
@@ -104,8 +89,7 @@ fn decode_heif(bytes: &[u8]) -> Result<Picture> {
     for y in 0..height as usize {
         rgb.extend_from_slice(&plane.data[y * plane.stride..y * plane.stride + row]);
     }
-    let rgb = RgbImage::from_raw(width, height, rgb).context("HEIF plane size")?;
-    Ok(Picture { rgb })
+    RgbImage::from_raw(width, height, rgb).context("HEIF plane size")
 }
 
 #[cfg(test)]
@@ -134,7 +118,7 @@ mod tests {
             .unwrap();
         let picture = decode_bytes(&png).unwrap();
         assert_eq!((picture.width(), picture.height()), (3, 2));
-        assert_eq!(picture.rgb.get_pixel(2, 1).0, [160, 200, 7]);
+        assert_eq!(picture.get_pixel(2, 1).0, [160, 200, 7]);
     }
 
     /// The picture as stored by a phone held upright: landscape 128 x 64 in
@@ -152,14 +136,14 @@ mod tests {
     }
 
     /// Checks the decoded picture is the stored one rotated exactly once.
-    fn assert_upright_once(picture: &Picture) {
+    fn assert_upright_once(picture: &RgbImage) {
         assert_eq!(
             (picture.width(), picture.height()),
             (64, 128),
             "not rotated, or rotated twice"
         );
         let red = |x: u32, y: u32| {
-            let p = picture.rgb.get_pixel(x, y).0;
+            let p = picture.get_pixel(x, y).0;
             p[0] > 150 && p[2] < 100
         };
         assert!(red(54, 10), "red block not at the top right");

@@ -3,9 +3,11 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connect, type MqttClient } from 'mqtt';
 import { performance } from 'node:perf_hooks';
-import { GoveeLanTransport } from './govee-lan-transport.js';
+import {
+  GoveeLanTransport,
+  type GoveeLanStatus,
+} from './govee-lan-transport.js';
 import { sendGoveeLanEffect } from './govee-lan-playback.js';
-export { GoveeLanTransport } from './govee-lan-transport.js';
 import {
   GoveeWriteCoordinator,
   startGoveeControlServer,
@@ -24,11 +26,14 @@ import {
 import { loadRuntimeConfig, type RuntimeConfig } from './config.js';
 import {
   GoveePlatformConfigSchema,
+  PLATFORM_EXTERNAL_UNKNOWN as EXTERNAL_UNKNOWN,
+  PLATFORM_RESUME_LUGN as RESUME_LUGN,
+  goveeDeviceInfo,
+  goveeMqttOptions,
+  lugnApiRequest,
   startGoveePlatformBridge,
 } from './govee-platform-bridge.js';
 
-export const RESUME_LUGN = 'Lugn';
-export const EXTERNAL_UNKNOWN = 'Extern (okänd effekt)';
 const ColourSchema = z.string().regex(/^[0-9a-f]{6}$/, 'Use rrggbb');
 /** An extra option borrowed from a catalog, optionally in other colours. */
 const ExtraEffectSchema = z
@@ -110,6 +115,28 @@ export const GoveeBridgeConfigSchema = z
   });
 export type GoveeBridgeDevice = z.infer<typeof DeviceSchema>;
 type BridgeConfig = z.infer<typeof GoveeBridgeConfigSchema>;
+const LugnStateSchema = z.object({
+  lighting: z.object({
+    devices: z.record(
+      z.string(),
+      z
+        .object({
+          observed: z.object({ power: z.boolean().optional() }).optional(),
+          effectiveDesired: z
+            .object({ power: z.boolean().optional() })
+            .optional(),
+          govee: z.object({ controlId: z.string().optional() }).optional(),
+          goveeStaticControlId: z.string().optional(),
+          externalControl: z
+            .object({ id: z.string(), canActivate: z.boolean().optional() })
+            .passthrough()
+            .optional(),
+        })
+        .passthrough(),
+    ),
+  }),
+});
+type LugnState = z.infer<typeof LugnStateSchema>;
 
 /** Unknown packet formats stay out of the selectable list. */
 export function playableEffects(effects: GoveeEffect[]): GoveeEffect[] {
@@ -161,14 +188,7 @@ export function selectDiscovery(device: GoveeBridgeDevice, options: string[]) {
     icon: 'mdi:creation',
     retain: false,
     qos: 0,
-    device: {
-      identifiers: [
-        `lugn_govee_${device.device.replaceAll(':', '').toLowerCase()}`,
-      ],
-      name: device.name,
-      manufacturer: 'Govee',
-      model: device.sku,
-    },
+    device: goveeDeviceInfo(device),
   };
 }
 
@@ -189,8 +209,6 @@ export async function loadGoveeEffects(
   } catch {
     // Revalidate the cached records via the same packet encoder below.
     const effects: unknown = JSON.parse(await readFile(cache, 'utf8'));
-    if (!Array.isArray(effects) || effects.length > 4096)
-      throw new Error('Invalid effect cache');
     const parsed = z
       .array(
         z
@@ -208,6 +226,7 @@ export async function loadGoveeEffects(
           })
           .strict(),
       )
+      .max(4096)
       .parse(effects);
     return parsed.map(({ paramId, cmdVersion, ...effect }) => ({
       ...effect,
@@ -333,69 +352,44 @@ export async function startGoveeBridge(
   await addExtraEffects(config.devices, catalogs, config.cacheDirectory);
   const lan = new GoveeLanTransport(config);
   await lan.start();
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(runtime.http.bearerToken
-      ? { Authorization: `Bearer ${runtime.http.bearerToken}` }
-      : {}),
-  };
-  const baseUrl = `http://127.0.0.1:${runtime.http.port}`;
   const request = async (path: string, input?: unknown): Promise<unknown> => {
-    const response = await fetch(`${baseUrl}${path}`, {
-      headers,
-      signal: AbortSignal.timeout(
-        path.endsWith('/lighting.beginExternalControl') ? 35000 : 10000,
+    const response = await fetch(
+      ...lugnApiRequest(
+        runtime.http,
+        path,
+        input,
+        'Home Assistant Govee effect selector',
       ),
-      ...(input === undefined
-        ? {}
-        : {
-            method: 'POST',
-            body: JSON.stringify({
-              input,
-              reason: 'Home Assistant Govee effect selector',
-            }),
-          }),
-    });
+    );
     if (!response.ok) throw new Error('Lugn request failed');
     return response.json();
   };
   const readState = async (target?: string) =>
+    LugnStateSchema.parse(
+      await request(
+        target
+          ? `/state?lightingTarget=${encodeURIComponent(target)}`
+          : '/state?lightingOnly=1',
+      ),
+    );
+  const beginExternalControl = async (input: {
+    target: string;
+    activate?: false;
+  }) =>
     z
-      .object({
-        lighting: z.object({
-          devices: z.record(
-            z.string(),
-            z
-              .object({
-                observed: z
-                  .object({ power: z.boolean().optional() })
-                  .optional(),
-                effectiveDesired: z
-                  .object({ power: z.boolean().optional() })
-                  .optional(),
-                govee: z
-                  .object({ controlId: z.string().optional() })
-                  .optional(),
-                goveeStaticControlId: z.string().optional(),
-                externalControl: z
-                  .object({
-                    id: z.string(),
-                    canActivate: z.boolean().optional(),
-                  })
-                  .passthrough()
-                  .optional(),
-              })
-              .passthrough(),
-          ),
-        }),
-      })
+      .object({ controlId: z.string() })
       .parse(
-        await request(
-          target
-            ? `/state?lightingTarget=${encodeURIComponent(target)}`
-            : '/state?lightingOnly=1',
-        ),
-      );
+        await request('/capabilities/lighting.beginExternalControl', input),
+      ).controlId;
+  const endExternalControl = (target: string, expectedControlId?: string) =>
+    request('/capabilities/lighting.endExternalControl', {
+      target,
+      expectedControlId,
+    });
+  const lanPort = {
+    status: (ip: string) => lan.status(ip),
+    send: (ip: string, command: unknown) => lan.send(ip, command),
+  };
   options.ready?.(
     {
       capabilities: () =>
@@ -425,8 +419,7 @@ export async function startGoveeBridge(
           effect,
           {
             guard,
-            status: (ip) => lan.status(ip),
-            send: (ip, command) => lan.send(ip, command),
+            ...lanPort,
             initialStatus: status,
             ...(command.modeOnly ? { requireOn: true } : {}),
           },
@@ -446,35 +439,22 @@ export async function startGoveeBridge(
       );
     },
   );
-  const client: MqttClient = connect(runtime.mqtt.url, {
-    ...(runtime.mqtt.username === undefined
-      ? {}
-      : { username: runtime.mqtt.username }),
-    ...(runtime.mqtt.password === undefined
-      ? {}
-      : { password: runtime.mqtt.password }),
-    clientId: 'lugn-govee-effects',
-    clean: true,
-    queueQoSZero: false,
-    reconnectPeriod: 2000,
-    connectTimeout: 10000,
-    resubscribe: false,
-    will: {
-      topic: 'lugn/govee/availability',
-      payload: Buffer.from('offline'),
-      qos: 1,
-      retain: true,
-    },
-  });
+  const client: MqttClient = connect(
+    runtime.mqtt.url,
+    goveeMqttOptions(
+      runtime.mqtt,
+      'lugn-govee-effects',
+      'lugn/govee/availability',
+    ),
+  );
   let stopped = false;
   let connectionGeneration = 0;
   let selectionRevision = 0;
-  client.on('close', () => {
+  const disconnected = () => {
     connectionGeneration++;
-  });
-  client.on('offline', () => {
-    connectionGeneration++;
-  });
+  };
+  client.on('close', disconnected);
+  client.on('offline', disconnected);
   const publish = async (topic: string, payload: unknown) => {
     if (!client.connected || stopped) return;
     await client.publishAsync(
@@ -487,15 +467,7 @@ export async function startGoveeBridge(
   const contactChecks = new Set<string>();
   const commandTargets = new Set<string>();
   const feedbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const feedback = (
-    status: {
-      onOff: 0 | 1;
-      brightness: number;
-      color: { r: number; g: number; b: number };
-      colorTemInKelvin: number;
-    },
-    observedAt = Date.now(),
-  ) => ({
+  const feedback = (status: GoveeLanStatus, observedAt = Date.now()) => ({
     observed_at: new Date(observedAt).toISOString(),
     power: status.onOff === 1,
     brightness: status.brightness,
@@ -504,6 +476,15 @@ export async function startGoveeBridge(
     scope: 'fixture_status_only',
     scene_feedback: 'not_available',
   });
+  /** The HA option: Lugn's own, this bridge's last effect, or unknown. */
+  const selectionName = (d: GoveeBridgeDevice, state?: LugnState) => {
+    const ownership = state?.lighting.devices[d.target]?.externalControl;
+    const selection = active.get(d.id);
+    if (!ownership) return state ? RESUME_LUGN : EXTERNAL_UNKNOWN;
+    return selection?.controlId === ownership.id
+      ? selection.name
+      : EXTERNAL_UNKNOWN;
+  };
   const checkContact = async (d: GoveeBridgeDevice) => {
     if (stopped || contactChecks.has(d.id) || commandTargets.has(d.id)) return;
     contactChecks.add(d.id);
@@ -545,20 +526,10 @@ export async function startGoveeBridge(
             json_attributes_topic: `lugn/govee/${d.id}/result`,
             entity_category: 'diagnostic',
             availability_topic: 'lugn/govee/availability',
-            device: selectDiscovery(d, []).device,
+            device: goveeDeviceInfo(d),
           },
         );
-        await publish(
-          `lugn/govee/${d.id}/state`,
-          state?.lighting.devices[d.target]?.externalControl
-            ? active.get(d.id)?.controlId ===
-              state.lighting.devices[d.target]?.externalControl?.id
-              ? active.get(d.id)!.name
-              : EXTERNAL_UNKNOWN
-            : state
-              ? RESUME_LUGN
-              : EXTERNAL_UNKNOWN,
-        );
+        await publish(`lugn/govee/${d.id}/state`, selectionName(d, state));
       }
       for (const d of config.devices) void checkContact(d);
       // A clean subscription never replays old retained device commands.
@@ -602,9 +573,7 @@ export async function startGoveeBridge(
       .then(async () => {
         assertSession();
         if (name === RESUME_LUGN) {
-          await request('/capabilities/lighting.endExternalControl', {
-            target: d.target,
-          });
+          await endExternalControl(d.target);
           active.delete(d.id);
         } else if (effect) {
           const { ip, status: preflightStatus } = await lan.ensureReachable(
@@ -618,12 +587,10 @@ export async function startGoveeBridge(
           const controlId = await applyEffect(d.target, effect, {
             begin: async (target) => {
               assertSession();
-              liveControlId = z.object({ controlId: z.string() }).parse(
-                await request('/capabilities/lighting.beginExternalControl', {
-                  target,
-                  activate: false,
-                }),
-              ).controlId;
+              liveControlId = await beginExternalControl({
+                target,
+                activate: false,
+              });
               try {
                 const stateDevice = (await readState(target)).lighting.devices[
                   target
@@ -640,21 +607,13 @@ export async function startGoveeBridge(
                 nativeActivation = control.canActivate === true;
                 if (!nativeActivation) {
                   // Older Lugn versions lack the revocable native activation grant.
-                  liveControlId = z
-                    .object({ controlId: z.string() })
-                    .parse(
-                      await request(
-                        '/capabilities/lighting.beginExternalControl',
-                        { target },
-                      ),
-                    ).controlId;
+                  liveControlId = await beginExternalControl({ target });
                 }
                 return liveControlId;
               } catch (error) {
-                await request('/capabilities/lighting.endExternalControl', {
-                  target,
-                  expectedControlId: liveControlId,
-                }).catch(() => undefined);
+                await endExternalControl(target, liveControlId).catch(
+                  () => undefined,
+                );
                 throw error;
               }
             },
@@ -665,10 +624,7 @@ export async function startGoveeBridge(
               return liveControlId === id;
             },
             end: async (target, expectedControlId) => {
-              await request('/capabilities/lighting.endExternalControl', {
-                target,
-                expectedControlId,
-              });
+              await endExternalControl(target, expectedControlId);
             },
             send: async (e) => {
               assertSession();
@@ -695,8 +651,7 @@ export async function startGoveeBridge(
                       ...(reusePowerOn && performance.now() - preflightAt < 500
                         ? { initialStatus: preflightStatus }
                         : {}),
-                      status: (ip) => lan.status(ip),
-                      send: (ip, command) => lan.send(ip, command),
+                      ...lanPort,
                     },
                     nativeActivation,
                   );
@@ -767,15 +722,9 @@ export async function startGoveeBridge(
             generation !== connectionGeneration
           )
             return;
-          const selection = active.get(d.id);
-          const ownership = state.lighting.devices[d.target]?.externalControl;
-          if (!ownership) active.delete(d.id);
-          const name = ownership
-            ? selection?.controlId === ownership.id
-              ? selection.name
-              : EXTERNAL_UNKNOWN
-            : RESUME_LUGN;
-          await publish(`lugn/govee/${d.id}/state`, name);
+          if (!state.lighting.devices[d.target]?.externalControl)
+            active.delete(d.id);
+          await publish(`lugn/govee/${d.id}/state`, selectionName(d, state));
         }
         await publish('lugn/govee/availability', 'online');
       })

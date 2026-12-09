@@ -9,7 +9,7 @@
 //! ```
 
 use anyhow::{Context, Result, bail};
-use lugn_ambilight::analyse::{Eye, Strip};
+use lugn_ambilight::analyse::Eye;
 use lugn_ambilight::config::{Params, Profile, Quality};
 use lugn_ambilight::deep::Deep;
 use lugn_ambilight::probe::Probe;
@@ -156,7 +156,7 @@ fn main() -> Result<()> {
 /// full-width picture (the worst case) and one line probe.
 fn run_bench(params: &Params, profile: &Profile, width: usize) -> Result<()> {
     let height = width * 9 / 32;
-    let mut buf = Vec::new();
+    let mut buf: Vec<Vec<u8>> = Vec::new();
     for quality in [Quality::Fast, Quality::Full] {
         let mut p = params.clone();
         p.quality = quality;
@@ -173,24 +173,8 @@ fn run_bench(params: &Params, profile: &Profile, width: usize) -> Result<()> {
         for k in 0..n {
             let t = f64::from(k) / 60.0;
             if k % 10 == 0 {
-                let areas = probe.areas();
-                lines.resize(areas.len(), Vec::new());
-                for (ar, b) in areas.iter().zip(lines.iter_mut()) {
-                    let ar = (ar.0 as usize, ar.1 as usize, ar.2 as usize, ar.3 as usize);
-                    Scene::Grain.render_area(ar, width, height, t, u64::from(k), b);
-                }
-                let strips: Vec<Strip> = areas
-                    .iter()
-                    .zip(&lines)
-                    .map(|(ar, b)| Strip {
-                        data: b,
-                        stride: ar.2 as usize * 4,
-                        width: ar.2 as usize,
-                        height: ar.3 as usize,
-                        x0: ar.0 as usize,
-                        screen_width: width,
-                    })
-                    .collect();
+                let strips =
+                    Scene::Grain.strips(&probe.areas(), (width, height), t, k.into(), &mut lines);
                 let t0 = Instant::now();
                 let pic = probe.update(
                     &strips,
@@ -206,23 +190,7 @@ fn run_bench(params: &Params, profile: &Profile, width: usize) -> Result<()> {
             // Deep slices at 10 Hz.
             if let (0, Some(plan)) = (k % 6, eye.deep_plan(&p, profile)) {
                 let areas = deep.next_areas(plan);
-                cells.resize(areas.len(), Vec::new());
-                for (ar, b) in areas.iter().zip(cells.iter_mut()) {
-                    let ar = (ar.0 as usize, ar.1 as usize, ar.2 as usize, ar.3 as usize);
-                    Scene::Grain.render_area(ar, width, height, t, u64::from(k), b);
-                }
-                let strips: Vec<Strip> = areas
-                    .iter()
-                    .zip(&cells)
-                    .map(|(ar, b)| Strip {
-                        data: b,
-                        stride: ar.2 as usize * 4,
-                        width: ar.2 as usize,
-                        height: ar.3 as usize,
-                        x0: ar.0 as usize,
-                        screen_width: width,
-                    })
-                    .collect();
+                let strips = Scene::Grain.strips(&areas, (width, height), t, k.into(), &mut cells);
                 deep.update(&strips, t, &p);
                 du += f64::from(deep.us);
                 dn += 1;
@@ -230,23 +198,9 @@ fn run_bench(params: &Params, profile: &Profile, width: usize) -> Result<()> {
             }
             let (b, area) = eye.band(&p, profile);
             band = b;
-            let (ax, ay, aw, ah) = (
-                area.0 as usize,
-                area.1 as usize,
-                area.2 as usize,
-                area.3 as usize,
-            );
-            Scene::Grain.render_area((ax, ay, aw, ah), width, height, t, u64::from(k), &mut buf);
-            let strip = Strip {
-                data: &buf,
-                stride: aw * 4,
-                width: aw,
-                height: ah,
-                x0: ax,
-                screen_width: width,
-            };
+            let strip = Scene::Grain.strips(&[area], (width, height), t, k.into(), &mut buf);
             let t0 = Instant::now();
-            eye.measure(&strip, area, band, t, &p, profile, Some(&deep));
+            eye.measure(&strip[0], area, band, t, &p, profile, Some(&deep));
             r.observe_measurement(&eye.m);
             a += t0.elapsed().as_secs_f64() * 1e6;
             r.render(t, 1.0 / 60.0);

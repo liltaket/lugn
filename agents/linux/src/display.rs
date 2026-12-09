@@ -10,7 +10,7 @@
 //! the reading is `unknown` and `applied` falls back to "the command exited 0".
 use crate::{
     blockers::Blocker,
-    control::{Context, now_ms, uuid_valid},
+    control::{self, Context, now_ms, uuid_valid},
     idle::InputIdle,
 };
 use futures_util::future::BoxFuture;
@@ -229,10 +229,10 @@ pub struct LastCommand {
 }
 /// What the actuator can say about itself. `last_command` is the last request
 /// this connection executed; `power`/`outputs` are the GPU's picture-signal
-/// state, not an observation of the panel itself.
-#[derive(Clone, PartialEq, Eq, Default)]
+/// state, not an observation of the panel itself. Field order is the order
+/// of the published `display/state` keys.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Status {
-    pub last_command: Option<LastCommand>,
     pub power: Power,
     pub outputs: Vec<OutputState>,
     /// When `power` last changed while this process was watching.
@@ -245,6 +245,7 @@ pub struct Status {
     /// What PowerDevil reports as holding the machine awake; `None` when it
     /// cannot be read (unknown, not "nothing").
     pub idle_blockers: Option<Vec<Blocker>>,
+    pub last_command: Option<LastCommand>,
 }
 
 /// Inputs the agent watches for the display state besides the kernel.
@@ -273,38 +274,14 @@ pub struct State {
     pub timestamp_ms: u64,
     pub heartbeat_interval_ms: u64,
     pub backend: Option<Backend>,
-    pub power: Power,
-    pub outputs: Vec<OutputState>,
-    pub power_changed_at_ms: Option<u64>,
-    pub input_idle: Option<bool>,
-    pub input_idle_since_ms: Option<u64>,
-    pub idle_blockers: Option<Vec<Blocker>>,
-    pub last_command: Option<LastCommand>,
+    #[serde(flatten)]
+    pub status: Status,
 }
 
-pub struct Delivery {
-    pub command: Command,
-    pub retained: bool,
-    pub received_at: Instant,
-    pub received_at_ms: u64,
-}
-impl Delivery {
-    pub fn new(command: Command, retained: bool) -> Self {
-        Self {
-            command,
-            retained,
-            received_at: Instant::now(),
-            received_at_ms: now_ms(),
-        }
-    }
-    fn deadline(&self) -> Instant {
-        self.received_at
-            + Duration::from_millis(
-                self.command
-                    .expires_at_ms
-                    .saturating_sub(self.received_at_ms)
-                    .min(15_000),
-            )
+pub type Delivery = control::Delivery<Command>;
+impl control::Expiring for Command {
+    fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
     }
 }
 
@@ -372,13 +349,13 @@ pub fn spawn_with(
     let (commands, rx) = mpsc::channel(8);
     let initial = observer();
     let (status_tx, status) = watch::channel(Status {
-        last_command: None,
         power: initial.power,
         outputs: initial.outputs,
         power_changed_at_ms: None,
         input_idle: feeds.input_idle.borrow().idle,
         input_idle_since_ms: feeds.input_idle.borrow().since_ms,
         idle_blockers: feeds.blockers.borrow().clone(),
+        last_command: None,
     });
     let (ack_tx, acks) = mpsc::channel(32);
     let task = tokio::spawn(run(

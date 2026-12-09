@@ -19,7 +19,6 @@ import {
 } from './grouping.js';
 import { IntelStore, type PhotoIntel } from './intel-store.js';
 import {
-  PeopleError,
   PeopleStore,
   faceKey,
   isFaceId,
@@ -217,8 +216,7 @@ export class PhotoInsight {
     const photos = this.photos;
     const n = photos.length;
     const enabled = this.options.enabled;
-    const index = new Map<string, number>();
-    photos.forEach((photo, i) => index.set(photo.id, i));
+    const index = new Map(photos.map((photo, i) => [photo.id, i]));
     const entries: Array<PhotoIntel | undefined> = photos.map((photo) =>
       enabled ? this.intel.get(photo.id) : undefined,
     );
@@ -227,14 +225,7 @@ export class PhotoInsight {
       (photo) => this.peopleByPhoto.get(photo.id) ?? [],
     );
     const inputs: GroupingInput[] = photos.map((photo, i) => ({
-      id: photo.id,
-      t: photo.t,
-      lat: photo.lat,
-      lon: photo.lon,
-      place: photo.place,
-      cc: photo.cc,
-      utcOffsetSeconds: photo.utcOffsetSeconds,
-      details: photo.details,
+      ...photo,
       people: people[i]!,
     }));
 
@@ -313,8 +304,7 @@ export class PhotoInsight {
       return extra;
     });
 
-    const seen = new Set<string>();
-    for (const list of people) for (const id of list) seen.add(id);
+    const seen = new Set(people.flat());
     return {
       extras,
       trips,
@@ -385,32 +375,25 @@ export class PhotoInsight {
   }
 
   rename(personId: string, name: string | null): void {
-    this.people.rename(personId, name);
-    this.changed();
+    this.correct(() => this.people.rename(personId, name));
   }
   confirm(personId: string): void {
-    this.people.confirm(personId);
-    this.changed();
+    this.correct(() => this.people.confirm(personId));
   }
   setHidden(personId: string, hidden: boolean): void {
-    this.people.setHidden(personId, hidden);
-    this.changed();
+    this.correct(() => this.people.setHidden(personId, hidden));
   }
   moveFace(faceId: string, target: MoveTarget): void {
-    this.people.moveFace(faceId, target);
-    this.changed();
+    this.correct(() => this.people.moveFace(faceId, target));
   }
   merge(fromId: string, intoId: string): void {
-    this.people.merge(fromId, intoId);
-    this.changed();
+    this.correct(() => this.people.merge(fromId, intoId));
   }
   setFaceBox(faceId: string, box: number[] | null): void {
-    this.people.setFaceBox(faceId, box);
-    this.changed();
+    this.correct(() => this.people.setFaceBox(faceId, box));
   }
   skipPhoto(photoId: string, skip: boolean): void {
-    this.people.skipPhoto(photoId, skip);
-    this.changed();
+    this.correct(() => this.people.skipPhoto(photoId, skip));
   }
   review(): ReviewView {
     return this.people.review();
@@ -436,14 +419,11 @@ export class PhotoInsight {
       const cx = (x + w / 2) * width;
       const cy = (y + h / 2) * height;
       const size = Math.max(1, Math.min(Math.round(side), width, height));
-      const left = Math.min(
-        Math.max(0, Math.round(cx - size / 2)),
-        width - size,
-      );
-      const top = Math.min(
-        Math.max(0, Math.round(cy - size / 2)),
-        height - size,
-      );
+      // The square around the face's centre, kept inside the picture.
+      const start = (centre: number, limit: number): number =>
+        Math.min(Math.max(0, Math.round(centre - size / 2)), limit - size);
+      const left = start(cx, width);
+      const top = start(cy, height);
       return await sharp(bytes)
         .extract({ left, top, width: size, height: size })
         .resize(CROP_SIZE, CROP_SIZE)
@@ -463,9 +443,7 @@ export class PhotoInsight {
   // ── Internals ──
 
   private analysedCount(): number {
-    let count = 0;
-    for (const photo of this.photos) if (this.intel.has(photo.id)) count += 1;
-    return count;
+    return this.photos.filter((photo) => this.intel.has(photo.id)).length;
   }
 
   /**
@@ -478,20 +456,11 @@ export class PhotoInsight {
     if (this.options.enabled)
       for (const photo of this.photos) {
         const entry = this.intel.get(photo.id);
-        entry?.faces.forEach((face, i) =>
+        entry?.faces.forEach(({ q, p, ...box }, i) =>
           faces.push({
             id: faceKey(photo.id, i),
             photoId: photo.id,
-            face: {
-              x: face.x,
-              y: face.y,
-              w: face.w,
-              h: face.h,
-              score: face.score,
-              front: face.front,
-              quality: face.q,
-              ...(face.p ? { p: face.p } : {}),
-            },
+            face: { ...box, quality: q, ...(p ? { p } : {}) },
           }),
         );
       }
@@ -501,7 +470,8 @@ export class PhotoInsight {
     this.peopleByPhoto = this.people.peopleByPhoto();
   }
 
-  private changed(): void {
+  private correct(change: () => unknown): void {
+    change();
     // A correction is a decision: map everyone again, at once.
     this.regroup();
     this.bump(true);
@@ -575,5 +545,3 @@ export function withPeople(base: number, a: string[], b: string[]): number {
   const union = a.length + b.length - shared;
   return Math.min(1, base + 0.08 + 0.12 * (shared / union));
 }
-
-export { PeopleError };

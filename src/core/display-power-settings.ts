@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { ComputerDeviceIdSchema } from './computer.js';
+import {
+  computerSettingsFileSchema,
+  type ComputerSettingsRepository,
+} from './computer-settings.js';
+import { StatusError } from './status-error.js';
 
 /**
  * What the control panel can change about a computer's display power policy.
@@ -38,35 +42,14 @@ export const DisplayPowerSettingsSchema = z
   .strict();
 export type DisplayPowerSettings = z.infer<typeof DisplayPowerSettingsSchema>;
 
-export const DisplayPowerSettingsFileSchema = z
-  .object({
-    version: z.literal(1),
-    generation: z.uuid(),
-    computers: z.record(ComputerDeviceIdSchema, DisplayPowerSettingsSchema),
-  })
-  .strict();
+export const DisplayPowerSettingsFileSchema = computerSettingsFileSchema(
+  DisplayPowerSettingsSchema,
+);
 export type DisplayPowerSettingsFile = z.infer<
   typeof DisplayPowerSettingsFileSchema
 >;
 
-export class DisplayPowerSettingsError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
+export class DisplayPowerSettingsError extends StatusError {}
 
-/** The part of the file the service needs; implemented by the runtime store. */
-export interface DisplayPowerSettingsRepository {
-  snapshot(): {
-    generation: string;
-    computers: Record<string, DisplayPowerSettings>;
-  };
-  save(
-    deviceId: string,
-    settings: DisplayPowerSettings | null,
-    expectedGeneration: string,
-  ): Promise<{ generation: string }>;
-}
+export type DisplayPowerSettingsRepository =
+  ComputerSettingsRepository<DisplayPowerSettings>;

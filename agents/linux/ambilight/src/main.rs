@@ -716,6 +716,58 @@ fn grab_area(
     }
 }
 
+/// Grabs every area into its buffer of `bufs` (resized to match, the allocations
+/// reused): all the grabs, or the first error with the buffers handed back.
+fn grab_areas(
+    o: &Options,
+    screen: Option<&Screen>,
+    size: (u32, u32),
+    areas: &[(u32, u32, u32, u32)],
+    t: f64,
+    frame: u64,
+    bufs: &mut Vec<Vec<u8>>,
+) -> Result<Vec<Grab>> {
+    bufs.resize(areas.len(), Vec::new());
+    let mut grabs = Vec::with_capacity(areas.len());
+    for (a, b) in areas.iter().zip(bufs.iter_mut()) {
+        match grab_area(o, screen, size, *a, t, frame, b) {
+            Ok(g) => grabs.push(g),
+            Err(e) => {
+                recycle(grabs, bufs);
+                return Err(e);
+            }
+        }
+    }
+    Ok(grabs)
+}
+
+/// Hands the grabs' pixel buffers back to `bufs` for the next round.
+fn recycle(grabs: Vec<Grab>, bufs: &mut [Vec<u8>]) {
+    for (g, b) in grabs.into_iter().zip(bufs) {
+        *b = g.data;
+    }
+}
+
+/// The grabs of `areas` as strips of a `screen_width`-wide screen.
+fn strips<'a>(
+    grabs: &'a [Grab],
+    areas: &[(u32, u32, u32, u32)],
+    screen_width: u32,
+) -> Vec<Strip<'a>> {
+    grabs
+        .iter()
+        .zip(areas)
+        .map(|(g, a)| Strip {
+            data: &g.data,
+            stride: g.stride,
+            width: g.width,
+            height: g.height,
+            x0: a.0 as usize,
+            screen_width: screen_width as usize,
+        })
+        .collect()
+}
+
 /// Finds the picture box from thin lines (`probe::Probe`), in its own thread with its
 /// own D-Bus connection so it never holds up the band. Fast (`probe_hz`) while a box
 /// is being decided or the band saw signs of change, else every `probe_slow_s`.
@@ -742,50 +794,28 @@ fn probe_loop(
         let profile = shared.profile.lock().expect("profile lock").clone();
         let allowed = Eye::new(size.0, size.1).allowed(&profile);
         let areas = probe.areas();
-        bufs.resize(areas.len(), Vec::new());
         shared.probing.store(true, Ordering::Relaxed);
         let t0 = Instant::now();
-        let mut grabs = Vec::with_capacity(areas.len());
-        let mut failed = None;
-        for (a, b) in areas.iter().zip(bufs.iter_mut()) {
-            match grab_area(o, screen.as_ref(), size, *a, t, frame, b) {
-                Ok(g) => grabs.push(g),
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
+        let grabs = grab_areas(o, screen.as_ref(), size, &areas, t, frame, &mut bufs);
         shared.probing.store(false, Ordering::Relaxed);
         frame += 1;
         let t_grab = t0.elapsed();
         clock.done(t);
-        if let Some(error) = failed {
-            // Fallback: the box stays as it was (the whole screen at start).
-            let n = shared.probe_failures.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 3 || n.is_power_of_two() {
-                eprintln!("probe failed ({n}): {error:#}");
+        let grabs = match grabs {
+            Ok(grabs) => grabs,
+            Err(error) => {
+                // Fallback: the box stays as it was (the whole screen at start).
+                let n = shared.probe_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 3 || n.is_power_of_two() {
+                    eprintln!("probe failed ({n}): {error:#}");
+                }
+                continue;
             }
-            for (g, b) in grabs.into_iter().zip(bufs.iter_mut()) {
-                *b = g.data;
-            }
-            continue;
-        }
-        let strips: Vec<Strip> = grabs
-            .iter()
-            .zip(&areas)
-            .map(|(g, a)| Strip {
-                data: &g.data,
-                stride: g.stride,
-                width: g.width,
-                height: g.height,
-                x0: a.0 as usize,
-                screen_width: size.0 as usize,
-            })
-            .collect();
+        };
+        let cells = strips(&grabs, &areas, size.0);
         let t1 = Instant::now();
         let pic = probe.update(
-            &strips,
+            &cells,
             t,
             p.bar_threshold,
             p.static_s,
@@ -793,10 +823,8 @@ fn probe_loop(
             allowed,
         );
         let t_an = t1.elapsed();
-        drop(strips);
-        for (g, b) in grabs.into_iter().zip(bufs.iter_mut()) {
-            *b = g.data;
-        }
+        drop(cells);
+        recycle(grabs, &mut bufs);
         shared.evidence.store(false, Ordering::Relaxed);
         *shared.pic.lock().expect("pic lock") = Some(pic);
         shared.pic_seq.fetch_add(1, Ordering::Release);
@@ -845,61 +873,37 @@ fn deep_loop(
         }
         shared.deep_now.store(false, Ordering::Relaxed);
         let areas = shared.deep.lock().expect("deep lock").next_areas(plan);
-        bufs.resize(areas.len(), Vec::new());
         shared.deep_grabbing.store(true, Ordering::Relaxed);
         let t0 = Instant::now();
-        let mut grabs = Vec::with_capacity(areas.len());
-        let mut failed = None;
-        for (a, b) in areas.iter().zip(bufs.iter_mut()) {
-            match grab_area(o, screen.as_ref(), size, *a, t, frame, b) {
-                Ok(g) => grabs.push(g),
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
+        let grabs = grab_areas(o, screen.as_ref(), size, &areas, t, frame, &mut bufs);
         shared.deep_grabbing.store(false, Ordering::Relaxed);
         let t_grab = t0.elapsed();
         frame += 1;
         last = t;
         next = (next + period).max(t + 0.5 * period);
-        if let Some(error) = failed {
-            let n = shared.deep_failures.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 3 || n.is_power_of_two() {
-                eprintln!("deep grab failed ({n}): {error:#}");
+        let grabs = match grabs {
+            Ok(grabs) => grabs,
+            Err(error) => {
+                let n = shared.deep_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 3 || n.is_power_of_two() {
+                    eprintln!("deep grab failed ({n}): {error:#}");
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
             }
-            for (g, b) in grabs.into_iter().zip(bufs.iter_mut()) {
-                *b = g.data;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-        let strips: Vec<Strip> = grabs
-            .iter()
-            .zip(&areas)
-            .map(|(g, a)| Strip {
-                data: &g.data,
-                stride: g.stride,
-                width: g.width,
-                height: g.height,
-                x0: a.0 as usize,
-                screen_width: size.0 as usize,
-            })
-            .collect();
+        };
+        let cells = strips(&grabs, &areas, size.0);
         let us = {
             let mut deep = shared.deep.lock().expect("deep lock");
             // The band thread may have moved on to another plan meanwhile: then
             // these grabs belong to no cells and are dropped.
             if deep.plan == Some(plan) {
-                deep.update(&strips, t, p);
+                deep.update(&cells, t, p);
             }
             deep.us
         };
-        drop(strips);
-        for (g, b) in grabs.into_iter().zip(bufs.iter_mut()) {
-            *b = g.data;
-        }
+        drop(cells);
+        recycle(grabs, &mut bufs);
         shared.deep_rounds.fetch_add(1, Ordering::Relaxed);
         shared
             .deep_grab_ns

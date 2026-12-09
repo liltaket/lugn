@@ -27,7 +27,6 @@ export class SimMqttBroker implements Stl27lPresenceMqttSubscriber {
   private nextSubscription = 1;
   private connected = true;
   private lastDeliveryAt = 0;
-  /** Monotonic receive time of every delivered message, by sequence. */
   /**
    * Every delivered message: `scheduledAt` is when it reached Lugn's socket,
    * `at` is when the (possibly busy) event loop ran the MQTT callback.
@@ -64,8 +63,8 @@ export class SimMqttBroker implements Stl27lPresenceMqttSubscriber {
   }
 
   /**
-   * Publish from the simulated sensor. Delivery keeps per-broker FIFO order
-   * unless `reorder` is set, which lets a later message overtake this one.
+   * Publish from the simulated sensor. Delivery keeps per-broker FIFO order;
+   * a message with `extraDelayMs` bypasses it, so messages can overtake.
    */
   publish(
     topic: string,

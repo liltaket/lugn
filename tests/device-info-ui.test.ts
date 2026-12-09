@@ -26,6 +26,7 @@ function setup() {
     Math,
     Object,
   });
+  runBrowserScript(context, 'web/panel-kit.js');
   runBrowserScript(context, 'web/device-info.js');
   return {
     section,

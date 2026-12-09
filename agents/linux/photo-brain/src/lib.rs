@@ -20,6 +20,7 @@ pub mod places;
 pub mod publish;
 pub mod service;
 pub mod store;
+mod vector;
 
 #[cfg(test)]
 mod mockhttp;

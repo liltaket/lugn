@@ -180,3 +180,4 @@ grouping itself is another module's job; today its stub proposes nothing.
 | `localtime`          | local days with the picture's offset or Europe/Stockholm               |
 | `publish`            | building, comparing and gzipping the bundle                            |
 | `service`            | the loop                                                               |
+| `vector`             | the dot product and vector helpers `cluster/` and `people/` share      |

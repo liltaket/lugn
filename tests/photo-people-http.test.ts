@@ -290,6 +290,7 @@ describe('the panel status chip', () => {
       Date,
     };
     const context = createContext(sandbox);
+    runBrowserScript(context, 'web/panel-kit.js');
     runBrowserScript(context, 'web/photo-people.js');
     runInContext('globalThis.statusText = statusText;', context);
     return sandbox['statusText'] as (s: Status, n?: number) => [string, string];

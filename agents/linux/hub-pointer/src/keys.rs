@@ -74,12 +74,7 @@ impl InputEvent {
         Self {
             kind: u16_at(TIME_BYTES),
             code: u16_at(TIME_BYTES + 2),
-            value: i32::from_ne_bytes([
-                b[TIME_BYTES + 4],
-                b[TIME_BYTES + 5],
-                b[TIME_BYTES + 6],
-                b[TIME_BYTES + 7],
-            ]),
+            value: i32::from_ne_bytes(b[TIME_BYTES + 4..].try_into().expect("four bytes")),
         }
     }
 

@@ -33,27 +33,18 @@ const DashboardUrlSchema = z
     }
   });
 
-const ReceiverStatusSchema = z.object({
-  applications: z
-    .array(
-      z.object({
-        appId: z.string(),
-        displayName: z.string().optional(),
-        isIdleScreen: z.boolean().optional(),
-        sessionId: z.string().optional(),
-        statusText: z.string().optional(),
-        transportId: z.string().optional(),
-      }),
-    )
-    .optional(),
-});
-
-const ApplicationSessionSchema = z.object({
+const ApplicationSchema = z.object({
   appId: z.string(),
   displayName: z.string().optional(),
   isIdleScreen: z.boolean().optional(),
   sessionId: z.string().optional(),
   statusText: z.string().optional(),
+  transportId: z.string().optional(),
+});
+const ReceiverStatusSchema = z.object({
+  applications: z.array(ApplicationSchema).optional(),
+});
+const ApplicationSessionSchema = ApplicationSchema.extend({
   transportId: z.string().min(1),
 });
 
@@ -70,14 +61,7 @@ export type DashCastPhase =
 export type DashCastReceiverState =
   'no_active_app' | 'dashcast_active' | 'other_app_active';
 
-export type DashCastApplication = {
-  appId: string;
-  displayName?: string;
-  isIdleScreen?: boolean;
-  sessionId?: string;
-  statusText?: string;
-  transportId?: string;
-};
+export type DashCastApplication = z.output<typeof ApplicationSchema>;
 
 export type DashCastReceiverSnapshot = {
   address: string;
@@ -268,10 +252,7 @@ export class DashCastAdapter {
           options.restartActiveSession &&
           before.state === 'dashcast_active'
         ) {
-          if (!session) {
-            throw new DashCastOperationError('launch_missing_session');
-          }
-          const oldSessionId = session.sessionId;
+          const oldSessionId = session?.sessionId;
           if (!oldSessionId) {
             throw new DashCastOperationError('launch_missing_session');
           }
@@ -283,14 +264,10 @@ export class DashCastAdapter {
             address: normalizedAddress,
             receiver: before,
           });
-          const stopSession = controller.stop;
-          await withTimeout(
-            new Promise<void>((resolve, reject) => {
-              stopSession.call(controller, oldSessionId, (error) => {
-                if (error) reject(new DashCastOperationError('stop_error'));
-                else resolve();
-              });
-            }),
+          const stop = controller.stop.bind(controller);
+          await callReceiver(
+            (callback) => stop(oldSessionId, callback),
+            'stop_error',
             this.timeoutMs,
           );
           await this.waitForDashCastStopped(
@@ -306,13 +283,9 @@ export class DashCastAdapter {
             address: normalizedAddress,
             receiver: before,
           });
-          const launchedApplications = await withTimeout(
-            new Promise<unknown[]>((resolve, reject) => {
-              controller.launch(DASHCAST_APP_ID, (error, applications) => {
-                if (error) reject(new DashCastOperationError('launch_error'));
-                else resolve(applications);
-              });
-            }),
+          const launchedApplications = await callReceiver<unknown[]>(
+            (callback) => controller.launch(DASHCAST_APP_ID, callback),
+            'launch_error',
             this.timeoutMs,
           );
           const sessions = z
@@ -375,7 +348,7 @@ export class DashCastAdapter {
                 ...before.applications.filter(
                   (application) => application.appId !== DASHCAST_APP_ID,
                 ),
-                toApplicationSummary(session),
+                session,
               ],
             },
           });
@@ -438,14 +411,9 @@ export class DashCastAdapter {
     controller: ReceiverController,
     timeoutMs = this.timeoutMs,
   ): Promise<DashCastReceiverSnapshot> {
-    const response = await withTimeout(
-      new Promise<unknown>((resolve, reject) => {
-        controller.getStatus((error, value) => {
-          if (error)
-            reject(new DashCastOperationError('receiver_status_error'));
-          else resolve(value);
-        });
-      }),
+    const response = await callReceiver(
+      (callback) => controller.getStatus(callback),
+      'receiver_status_error',
       timeoutMs,
     );
     const parsed = ReceiverStatusSchema.safeParse(response);
@@ -462,10 +430,54 @@ export class DashCastAdapter {
   }
 
   /** Waits for DashCast's page receiver before sending its first URL command. */
-  private async waitForDashCastReady(
+  private waitForDashCastReady(
     address: string,
     controller: ReceiverController,
     transportId: string,
+  ): Promise<DashCastReceiverSnapshot> {
+    return this.pollReceiver(
+      address,
+      controller,
+      READINESS_POLL_INTERVAL_MS,
+      (receiver) =>
+        receiver.applications.find(
+          (application) =>
+            application.appId === DASHCAST_APP_ID &&
+            application.transportId === transportId,
+        )?.statusText === DASHCAST_READY_STATUS,
+    );
+  }
+
+  /** Waits until the stopped Cast session is no longer the active DashCast app. */
+  private async waitForDashCastStopped(
+    address: string,
+    controller: ReceiverController,
+    sessionId: string,
+  ): Promise<void> {
+    await this.pollReceiver(
+      address,
+      controller,
+      SESSION_STOP_POLL_INTERVAL_MS,
+      (receiver) =>
+        receiver.state !== 'dashcast_active' &&
+        !receiver.applications.some(
+          (application) =>
+            application.appId === DASHCAST_APP_ID &&
+            (application.sessionId === undefined ||
+              application.sessionId === sessionId),
+        ),
+    );
+  }
+
+  /**
+   * Reads the receiver status until `done` accepts it, within one timeout.
+   * Another app taking the receiver ends the wait as a conflict.
+   */
+  private async pollReceiver(
+    address: string,
+    controller: ReceiverController,
+    intervalMs: number,
+    done: (receiver: DashCastReceiverSnapshot) => boolean,
   ): Promise<DashCastReceiverSnapshot> {
     const deadline = Date.now() + this.timeoutMs;
     while (true) {
@@ -480,55 +492,9 @@ export class DashCastAdapter {
       if (receiver.state === 'other_app_active') {
         throw new DashCastOperationError('active_app_conflict');
       }
-      const dashCast = receiver.applications.find(
-        (application) =>
-          application.appId === DASHCAST_APP_ID &&
-          application.transportId === transportId,
-      );
-      if (dashCast?.statusText === DASHCAST_READY_STATUS) return receiver;
+      if (done(receiver)) return receiver;
 
-      const nextPollDelay = Math.min(
-        READINESS_POLL_INTERVAL_MS,
-        deadline - Date.now(),
-      );
-      if (nextPollDelay <= 0) throw new DashCastOperationError('timeout');
-      await delay(nextPollDelay);
-    }
-  }
-
-  /** Waits until the stopped Cast session is no longer the active DashCast app. */
-  private async waitForDashCastStopped(
-    address: string,
-    controller: ReceiverController,
-    sessionId: string,
-  ): Promise<void> {
-    const deadline = Date.now() + this.timeoutMs;
-    while (true) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) throw new DashCastOperationError('timeout');
-
-      const receiver = await this.readReceiverStatus(
-        address,
-        controller,
-        remainingMs,
-      );
-      if (receiver.state === 'other_app_active') {
-        throw new DashCastOperationError('active_app_conflict');
-      }
-      const oldSessionStillActive = receiver.applications.some(
-        (application) =>
-          application.appId === DASHCAST_APP_ID &&
-          (application.sessionId === undefined ||
-            application.sessionId === sessionId),
-      );
-      if (!oldSessionStillActive && receiver.state !== 'dashcast_active') {
-        return;
-      }
-
-      const nextPollDelay = Math.min(
-        SESSION_STOP_POLL_INTERVAL_MS,
-        deadline - Date.now(),
-      );
+      const nextPollDelay = Math.min(intervalMs, deadline - Date.now());
       if (nextPollDelay <= 0) throw new DashCastOperationError('timeout');
       await delay(nextPollDelay);
     }
@@ -657,24 +623,8 @@ function summarizeReceiverStatus(
   address: string,
   status: z.infer<typeof ReceiverStatusSchema>,
 ): DashCastReceiverSnapshot {
-  const applications = (status.applications ?? []).map((application) => ({
-    appId: application.appId,
-    ...(application.displayName === undefined
-      ? {}
-      : { displayName: application.displayName }),
-    ...(application.isIdleScreen === undefined
-      ? {}
-      : { isIdleScreen: application.isIdleScreen }),
-    ...(application.sessionId === undefined
-      ? {}
-      : { sessionId: application.sessionId }),
-    ...(application.statusText === undefined
-      ? {}
-      : { statusText: application.statusText }),
-    ...(application.transportId === undefined
-      ? {}
-      : { transportId: application.transportId }),
-  }));
+  // The schema already drops unknown fields and leaves absent ones absent.
+  const applications = status.applications ?? [];
   const activeApplications = applications.filter(
     (application) =>
       !application.isIdleScreen && application.appId !== IDLE_SCREEN_APP_ID,
@@ -687,27 +637,6 @@ function summarizeReceiverStatus(
       ? 'other_app_active'
       : 'no_active_app';
   return { address, state, applications };
-}
-
-function toApplicationSummary(
-  application: z.infer<typeof ApplicationSessionSchema>,
-): DashCastApplication {
-  return {
-    appId: application.appId,
-    ...(application.displayName === undefined
-      ? {}
-      : { displayName: application.displayName }),
-    ...(application.isIdleScreen === undefined
-      ? {}
-      : { isIdleScreen: application.isIdleScreen }),
-    ...(application.sessionId === undefined
-      ? {}
-      : { sessionId: application.sessionId }),
-    ...(application.statusText === undefined
-      ? {}
-      : { statusText: application.statusText }),
-    transportId: application.transportId,
-  };
 }
 
 function parseAddress(value: string): string {
@@ -749,6 +678,23 @@ async function withTimeout<T>(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** Runs one receiver controller call, failing with `code` on its error. */
+function callReceiver<T>(
+  call: (callback: (error: Error | null, value: T) => void) => void,
+  code: DashCastFailureCode,
+  timeoutMs: number,
+): Promise<T> {
+  return withTimeout(
+    new Promise<T>((resolve, reject) => {
+      call((error, value) => {
+        if (error) reject(new DashCastOperationError(code));
+        else resolve(value);
+      });
+    }),
+    timeoutMs,
+  );
 }
 
 function classifyFailure(error: unknown): DashCastFailureCode {

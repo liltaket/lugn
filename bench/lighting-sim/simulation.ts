@@ -8,6 +8,7 @@ import type { FastPathTiming, LightingScene } from '../../src/core/schemas.js';
 import { latencyProfiles, type LatencyProfile } from './latency-profiles.js';
 import {
   GroupingLightingAdapter,
+  serviceFor,
   type ServiceCallSocket,
 } from './grouping-adapter.js';
 import { MockHomeAssistant } from './mock-home-assistant.js';
@@ -219,6 +220,16 @@ export type SimulationResult = {
   wallMs: number;
 };
 
+/** Earliest and latest of `times`, relative to `from`. */
+function span(
+  times: readonly number[],
+  from: number,
+): [number, number] | [undefined, undefined] {
+  return times.length
+    ? [Math.min(...times) - from, Math.max(...times) - from]
+    : [undefined, undefined];
+}
+
 /** Attribution window for an event's own fast-path commands. */
 const fastPathWindowMs = 1_500;
 
@@ -271,20 +282,13 @@ export async function runSimulation(
       );
       const key = `${record?.source ?? '?'}: ${record?.reason ?? '?'}`;
       const entity = liveEntities[command.target];
-      const service = command.values.power === false ? 'turn_off' : 'turn_on';
-      const data: Record<string, unknown> = {};
-      if (command.values.brightness !== undefined)
-        data['brightness_pct'] = command.values.brightness;
-      if (command.values.colorTemperature !== undefined)
-        data['color_temp_kelvin'] = command.values.colorTemperature;
-      if (command.values.rgb !== undefined)
-        data['rgb_color'] = command.values.rgb;
+      const { service, serviceData } = serviceFor(command);
       const counts = commandReasons.get(key) ?? { sent: 0, noop: 0 };
       counts.sent += 1;
       if (
         entity &&
         entity !== 'light.brunos_rum_wled' &&
-        ha.isNoop(entity, service, data)
+        ha.isNoop(entity, service, serviceData)
       )
         counts.noop += 1;
       commandReasons.set(key, counts);
@@ -582,26 +586,19 @@ export async function runSimulation(
   };
   // Attribute each HA request to the newest preceding fast-path event.
   const origins = [...timings.values()]
-    .map((timing) => ({
-      timing,
-      decisionAt: clock.toMonotonic(
+    .map((timing) => {
+      const decisionAt = clock.toMonotonic(
         timing.decisionCompletedAt ?? timing.eventReceivedAt,
-      ),
-    }))
-    .map(({ timing, decisionAt }) => ({
-      timing,
-      decisionAt,
-      callbackAt: decisionAt - (timing.eventToDecisionMs ?? 0),
-    }))
-    .map((origin) => {
+      );
+      const callbackAt = decisionAt - (timing.eventToDecisionMs ?? 0);
       // End-to-end segments start when the MQTT message reached Lugn's host,
       // so time queued behind a busy event loop is counted.
-      const delivery = latestDeliveryAtOrBefore(origin.callbackAt);
-      const arrivalAt =
-        delivery && origin.callbackAt - delivery.at < 1
+      const delivery = latestDeliveryAtOrBefore(callbackAt);
+      const originAt =
+        delivery && callbackAt - delivery.at < 1
           ? delivery.scheduledAt
-          : origin.callbackAt;
-      return { ...origin, originAt: arrivalAt };
+          : callbackAt;
+      return { timing, decisionAt, callbackAt, originAt };
     })
     .sort((a, b) => a.originAt - b.originAt);
   // One row per entity command: a group call contributes one row per entity.
@@ -667,6 +664,15 @@ export async function runSimulation(
       .filter((at): at is number => at !== undefined);
     for (const at of sent) commandSentMs.push(at - origin.originAt);
     for (const at of physical) commandPhysicalMs.push(at - origin.originAt);
+    const [decisionToFirstSentMs, decisionToLastSentMs] = span(
+      sent,
+      origin.decisionAt,
+    );
+    const [eventToFirstSentMs, eventToLastSentMs] = span(sent, origin.originAt);
+    const [eventToFirstPhysicalMs, eventToLastPhysicalMs] = span(
+      physical,
+      origin.originAt,
+    );
     const meta = timingEpisode.get(origin.timing.eventId) ?? {
       episode: -1,
       kind: 'unknown',
@@ -680,24 +686,12 @@ export async function runSimulation(
       originAt: origin.originAt,
       ingressQueueMs: origin.callbackAt - origin.originAt,
       eventToDecisionMs: origin.timing.eventToDecisionMs,
-      decisionToFirstSentMs: sent.length
-        ? Math.min(...sent) - origin.decisionAt
-        : undefined,
-      decisionToLastSentMs: sent.length
-        ? Math.max(...sent) - origin.decisionAt
-        : undefined,
-      eventToFirstSentMs: sent.length
-        ? Math.min(...sent) - origin.originAt
-        : undefined,
-      eventToLastSentMs: sent.length
-        ? Math.max(...sent) - origin.originAt
-        : undefined,
-      eventToFirstPhysicalMs: physical.length
-        ? Math.min(...physical) - origin.originAt
-        : undefined,
-      eventToLastPhysicalMs: physical.length
-        ? Math.max(...physical) - origin.originAt
-        : undefined,
+      decisionToFirstSentMs,
+      decisionToLastSentMs,
+      eventToFirstSentMs,
+      eventToLastSentMs,
+      eventToFirstPhysicalMs,
+      eventToLastPhysicalMs,
       eventToFirstFeedbackMs: origin.timing.eventToFirstFeedbackMs,
       eventToFullConvergenceMs: origin.timing.eventToFullConvergenceMs,
       serviceCalls: own.filter((command) => command.firstOfCall).length,

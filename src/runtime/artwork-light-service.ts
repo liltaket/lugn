@@ -5,6 +5,11 @@ import {
 } from '../core/artwork-light.js';
 import type { ArtworkProvider } from '../core/artwork.js';
 import type { RoomState } from '../core/schemas.js';
+import {
+  admittedArtwork,
+  ChangeListeners,
+  rememberBounded,
+} from './artwork-service.js';
 
 const PREFIX = '/rear-light/';
 const MAX_CACHED = 16;
@@ -17,7 +22,8 @@ const MAX_CACHED = 16;
 export class ArtworkLightService implements RearMusicSource {
   private readonly cache = new Map<string, ArtworkLight | null>();
   private readonly loading = new Set<string>();
-  private readonly listeners = new Set<() => void>();
+  private readonly changes = new ChangeListeners();
+  readonly subscribe = this.changes.subscribe;
   private readonly unsubscribe: (() => void) | undefined;
   private disposed = false;
 
@@ -27,12 +33,7 @@ export class ArtworkLightService implements RearMusicSource {
       true,
     private readonly onLook?: (key: string, light: ArtworkLight | null) => void,
   ) {
-    this.unsubscribe = artwork?.subscribe?.(() => this.notify());
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    this.unsubscribe = artwork?.subscribe?.(() => this.changes.notify());
   }
 
   current(state: RoomState): ReturnType<RearMusicSource['current']> {
@@ -51,18 +52,9 @@ export class ArtworkLightService implements RearMusicSource {
       return { playback: 'none', key: null, light: null, resolved: false };
     const observed = state.music.devices[target]!.observed;
     const playback = observed.playback === 'playing' ? 'playing' : 'paused';
-    const entry = this.artwork?.snapshot(state, PREFIX)[target];
-    if (!this.artwork || !entry?.url?.startsWith(PREFIX))
-      return { playback, key: null, light: null, resolved: false };
-    const token = entry.url.slice(PREFIX.length);
-    const key = JSON.stringify([
-      target,
-      observed.source ?? null,
-      observed.title ?? null,
-      observed.artist ?? null,
-      observed.album ?? null,
-      token,
-    ]);
+    const admitted = admittedArtwork(this.artwork, state, PREFIX, target);
+    if (!admitted) return { playback, key: null, light: null, resolved: false };
+    const { key, token } = admitted;
     if (this.cache.has(key))
       return {
         playback,
@@ -77,7 +69,7 @@ export class ArtworkLightService implements RearMusicSource {
   dispose(): void {
     this.disposed = true;
     this.unsubscribe?.();
-    this.listeners.clear();
+    this.changes.clear();
   }
 
   private load(key: string, token: string, state: RoomState): void {
@@ -90,24 +82,11 @@ export class ArtworkLightService implements RearMusicSource {
         // An undecodable image is remembered as "no look"; a missing asset
         // may still arrive, so it is tried again.
         const light = artworkLightFromAsset(asset);
-        this.cache.delete(key);
-        this.cache.set(key, light);
-        while (this.cache.size > MAX_CACHED)
-          this.cache.delete(this.cache.keys().next().value!);
+        rememberBounded(this.cache, key, light, MAX_CACHED);
         this.onLook?.(key, light);
-        this.notify();
+        this.changes.notify();
       })
       .catch(() => undefined)
       .finally(() => this.loading.delete(key));
-  }
-
-  private notify(): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener();
-      } catch {
-        // A controller error must not break artwork delivery.
-      }
-    }
   }
 }

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-home_dir="${HOME:?HOME must be set}"
-[[ "$home_dir" = /* ]] || {
-  printf 'lugn install: HOME must be an absolute path.\n' >&2
+fail() {
+  printf 'lugn install: %s\n' "$1" >&2
   exit 1
 }
+
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+home_dir="${HOME:?HOME must be set}"
+[[ "$home_dir" = /* ]] || fail 'HOME must be an absolute path.'
 config_home="$home_dir/.config"
 config_root="$config_home/lugn"
 state_root="$home_dir/.local/state/lugn"
@@ -15,11 +17,6 @@ unit_dir="$systemd_root/user"
 config_file="$config_root/config.json"
 environment_file="$config_root/lugn.env"
 unit_file="$unit_dir/lugn.service"
-
-fail() {
-  printf 'lugn install: %s\n' "$1" >&2
-  exit 1
-}
 
 command -v systemctl >/dev/null 2>&1 || fail 'systemctl is required.'
 systemctl --user show-environment >/dev/null 2>&1 || fail 'systemd --user is unavailable for this account.'
@@ -35,16 +32,10 @@ done
 install -d -m 700 "$config_root" "$state_root" "$unit_dir"
 for path in "$config_file" "$environment_file" "$unit_file"; do
   [[ ! -L "$path" ]] || fail "$path must not be a symbolic link."
-  if [[ -e "$path" && ! -f "$path" ]]; then
-    fail "$path must be a regular file."
-  fi
+  [[ ! -e "$path" || -f "$path" ]] || fail "$path must be a regular file."
 done
-if [[ ! -e "$config_file" ]]; then
-  install -m 600 "$repo_dir/config.example.json" "$config_file"
-fi
-if [[ ! -e "$environment_file" ]]; then
-  install -m 600 /dev/null "$environment_file"
-fi
+[[ -e "$config_file" ]] || install -m 600 "$repo_dir/config.example.json" "$config_file"
+[[ -e "$environment_file" ]] || install -m 600 /dev/null "$environment_file"
 chmod 600 "$config_file" "$environment_file"
 
 systemd_path_value() {

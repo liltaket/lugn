@@ -3,7 +3,13 @@ import { fileURLToPath } from 'node:url';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const ENTITY_ID_SHAPE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
-const CANDIDATE_ENTITY_ID = /^(button|light|switch|media_player)\.[a-z0-9_]+$/;
+const CANDIDATE_DOMAINS = [
+  'button',
+  'light',
+  'switch',
+  'media_player',
+] as const;
+const INVALID_STATE_LIST = 'Home Assistant returned an invalid state list.';
 
 export type HomeAssistantCandidates = {
   button: string[];
@@ -17,9 +23,10 @@ export type HomeAssistantLightChoice = {
   friendly_name?: string;
 };
 
-type DiscoveryOptions = {
-  url?: string;
-  help?: boolean;
+type StateRecord = {
+  entity_id: string;
+  state: string;
+  attributes: Record<string, unknown>;
 };
 
 export class HaDiscoverError extends Error {
@@ -48,7 +55,8 @@ export async function discoverHomeAssistantLightChoices(
 ): Promise<HomeAssistantLightChoice[]> {
   const payload = await fetchHomeAssistantStateList(baseUrl, token, fetcher);
   const candidates = parseCandidates(payload);
-  const friendlyNames = parseLightFriendlyNames(payload);
+  // parseCandidates accepted every record.
+  const friendlyNames = lightFriendlyNames(payload as StateRecord[]);
   return candidates.light.map((entityId) => {
     const friendlyName = friendlyNames.get(entityId);
     return friendlyName
@@ -89,20 +97,28 @@ async function fetchHomeAssistantStateList(
     );
   }
 
-  let payload: unknown;
   try {
-    payload = await response.json();
+    return (await response.json()) as unknown;
   } catch {
-    throw new HaDiscoverError('Home Assistant returned an invalid state list.');
+    throw new HaDiscoverError(INVALID_STATE_LIST);
   }
+}
 
-  return payload;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function isStateRecord(item: unknown): item is StateRecord {
+  return (
+    isRecord(item) &&
+    typeof item['entity_id'] === 'string' &&
+    ENTITY_ID_SHAPE.test(item['entity_id']) &&
+    typeof item['state'] === 'string' &&
+    isRecord(item['attributes'])
+  );
 }
 
 export function parseCandidates(payload: unknown): HomeAssistantCandidates {
-  if (!Array.isArray(payload)) {
-    throw new HaDiscoverError('Home Assistant returned an invalid state list.');
-  }
+  if (!Array.isArray(payload)) throw new HaDiscoverError(INVALID_STATE_LIST);
 
   const candidates: HomeAssistantCandidates = {
     button: [],
@@ -112,67 +128,28 @@ export function parseCandidates(payload: unknown): HomeAssistantCandidates {
   };
 
   for (const item of payload) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new HaDiscoverError(
-        'Home Assistant returned an invalid state list.',
-      );
+    if (!isStateRecord(item)) throw new HaDiscoverError(INVALID_STATE_LIST);
+    const entityId = item.entity_id;
+    // The shape allows a single dot, so the domain is all before it.
+    const domain = CANDIDATE_DOMAINS.find(
+      (candidate) => candidate === entityId.slice(0, entityId.indexOf('.')),
+    );
+    if (domain === undefined) continue;
+    if (domain !== 'media_player') {
+      candidates[domain].push(entityId);
+      continue;
     }
-
-    const stateRecord = item as Record<string, unknown>;
-    const entityId = stateRecord['entity_id'];
-    const attributes = stateRecord['attributes'];
+    const sourceList = item.attributes['source_list'];
     if (
-      typeof entityId !== 'string' ||
-      !ENTITY_ID_SHAPE.test(entityId) ||
-      typeof stateRecord['state'] !== 'string' ||
-      typeof attributes !== 'object' ||
-      attributes === null ||
-      Array.isArray(attributes)
-    ) {
-      throw new HaDiscoverError(
-        'Home Assistant returned an invalid state list.',
-      );
-    }
-
-    const domain = entityId.slice(0, entityId.indexOf('.'));
-    if (
-      domain !== 'button' &&
-      domain !== 'light' &&
-      domain !== 'switch' &&
-      domain !== 'media_player'
-    ) {
-      continue;
-    }
-    if (!CANDIDATE_ENTITY_ID.test(entityId)) {
-      throw new HaDiscoverError(
-        'Home Assistant returned an invalid state list.',
-      );
-    }
-
-    if (domain === 'media_player') {
-      const sourceList = (attributes as Record<string, unknown>)['source_list'];
-      if (
-        sourceList !== undefined &&
-        (!Array.isArray(sourceList) ||
-          sourceList.some((source) => typeof source !== 'string'))
-      ) {
-        throw new HaDiscoverError(
-          'Home Assistant returned an invalid state list.',
-        );
-      }
-      candidates.media_player.push({
-        entity_id: entityId,
-        source_list: sourceList === undefined ? [] : [...sourceList],
-      });
-      continue;
-    }
-
-    if (domain === 'button') {
-      candidates.button.push(entityId);
-      continue;
-    }
-
-    candidates[domain].push(entityId);
+      sourceList !== undefined &&
+      (!Array.isArray(sourceList) ||
+        sourceList.some((source) => typeof source !== 'string'))
+    )
+      throw new HaDiscoverError(INVALID_STATE_LIST);
+    candidates.media_player.push({
+      entity_id: entityId,
+      source_list: sourceList === undefined ? [] : [...sourceList],
+    });
   }
 
   candidates.button.sort();
@@ -184,34 +161,40 @@ export function parseCandidates(payload: unknown): HomeAssistantCandidates {
   return candidates;
 }
 
-function parseLightFriendlyNames(payload: unknown): Map<string, string> {
+function lightFriendlyNames(states: StateRecord[]): Map<string, string> {
   const names = new Map<string, string>();
-  if (!Array.isArray(payload)) return names;
-  for (const item of payload) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item))
+  for (const { entity_id: entityId, attributes } of states) {
+    const friendlyName = attributes['friendly_name'];
+    if (!entityId.startsWith('light.') || typeof friendlyName !== 'string')
       continue;
-    const state = item as Record<string, unknown>;
-    const entityId = state['entity_id'];
-    const attributes = state['attributes'];
-    if (
-      typeof entityId !== 'string' ||
-      !entityId.startsWith('light.') ||
-      typeof attributes !== 'object' ||
-      attributes === null ||
-      Array.isArray(attributes)
-    ) {
-      continue;
-    }
-    const friendlyName = (attributes as Record<string, unknown>)[
-      'friendly_name'
-    ];
-    if (typeof friendlyName !== 'string') continue;
     const safeName = [...friendlyName.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()]
       .slice(0, 80)
       .join('');
     if (safeName) names.set(entityId, safeName);
   }
   return names;
+}
+
+/** An absolute URL of one of `protocols`, without credentials, query or fragment. */
+export function isPlainUrl(
+  value: string,
+  protocols: readonly string[],
+): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      protocols.includes(url.protocol) &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      !value.includes('?') &&
+      !value.includes('#')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function buildStatesUrl(baseUrl: string): string {
@@ -221,21 +204,10 @@ function buildStatesUrl(baseUrl: string): string {
   } catch {
     throw new HaDiscoverError('A valid Home Assistant URL is required.');
   }
-
-  if (
-    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    !url.hostname ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    baseUrl.includes('?') ||
-    baseUrl.includes('#')
-  ) {
+  if (!isPlainUrl(baseUrl, ['http:', 'https:']))
     throw new HaDiscoverError(
       'Home Assistant URL must use HTTP or HTTPS and contain no credentials, query, or fragment.',
     );
-  }
 
   const pathPrefix = url.pathname.replace(/\/+$/, '');
   return `${url.origin}${pathPrefix}/api/states`;
@@ -300,7 +272,7 @@ export async function runHaDiscoverCli(
   writeOutput: (value: string) => void,
   writeError: (value: string) => void,
 ): Promise<number> {
-  let options: DiscoveryOptions;
+  let options: ReturnType<typeof parseOptions>;
   try {
     options = parseOptions(args, environment);
   } catch (error) {

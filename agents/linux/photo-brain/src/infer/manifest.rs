@@ -3,7 +3,7 @@
 //! default; `<models_dir>/models.toml` overrides it.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -171,11 +171,6 @@ impl Manifest {
         out.extend(self.face.iter().map(|(k, m)| (k.clone(), &m.download)));
         out
     }
-}
-
-/// `file` resolved against the models directory.
-pub fn path_in(models_dir: &Path, file: &str) -> PathBuf {
-    models_dir.join(file)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { systemClock, type Clock } from '../core/clock.js';
 import { ComputerDeviceIdSchema } from '../core/computer.js';
 import type { PresenceMqttSubscriber } from '../runtime/mqttjs-subscriber.js';
+import { computerTopic, decodeJsonPayload } from './computer-session-mqtt.js';
 
 const MAX_PAYLOAD_BYTES = 16_384;
 const MAX_FUTURE_SKEW_MS = 5_000;
@@ -115,21 +116,6 @@ export type ComputerStats = {
   processes: Array<{ name: string; cpuPercent: number; ramMb: number }>;
 };
 
-function decode(payload: unknown): unknown {
-  try {
-    const text =
-      typeof payload === 'string'
-        ? payload
-        : payload instanceof Uint8Array
-          ? Buffer.from(payload).toString('utf8')
-          : '';
-    if (text.length === 0 || text.length > MAX_PAYLOAD_BYTES) return undefined;
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
 function push(history: number[], value: number | null | undefined): number[] {
   if (value === null || value === undefined) return history;
   history.push(Math.round(value * 10) / 10);
@@ -166,10 +152,7 @@ export class ComputerStatsMqttAdapter {
     options: ComputerStatsMqttOptions,
   ) {
     this.deviceId = ComputerDeviceIdSchema.parse(options.deviceId);
-    const prefix = (options.baseTopic ?? 'lugn/computers').replace(/\/+$/, '');
-    if (!prefix || /[+#\0]/.test(prefix))
-      throw new Error('Computer MQTT prefix must be a concrete topic');
-    this.topic = `${prefix}/${this.deviceId}/stats`;
+    this.topic = `${computerTopic(options.baseTopic, this.deviceId, 'Computer MQTT')}/stats`;
     this.clock = options.clock ?? systemClock;
   }
 
@@ -223,7 +206,9 @@ export class ComputerStatsMqttAdapter {
   }
 
   private receive(payload: unknown): void {
-    const parsed = ComputerStatsMessageSchema.safeParse(decode(payload));
+    const parsed = ComputerStatsMessageSchema.safeParse(
+      decodeJsonPayload(payload, MAX_PAYLOAD_BYTES),
+    );
     if (!parsed.success || parsed.data.device_id !== this.deviceId) return;
     const message = parsed.data;
     const now = this.clock.now();

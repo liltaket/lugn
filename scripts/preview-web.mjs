@@ -325,6 +325,7 @@ export function createWebFixture() {
         '/ui/index.html': 'index.html',
         '/ui/styles.css': 'styles.css',
         '/ui/app.js': 'app.js',
+        '/ui/panel-kit.js': 'panel-kit.js',
         '/ui/display-power.js': 'display-power.js',
         '/ui/duolingo.js': 'duolingo.js',
         '/ui/fonts/familjen-grotesk.woff2': 'fonts/familjen-grotesk.woff2',

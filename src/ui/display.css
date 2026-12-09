@@ -1,20 +1,3 @@
-:root {
-  color-scheme: dark;
-  font-family: 'Segoe UI', Cantarell, 'Helvetica Neue', sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  --ground: #18201f;
-  --surface: #222d2a;
-  --surface-raised: #2c3934;
-  --ink: #edf1e7;
-  --quiet: #c4cfc4;
-  --muted: #aebdb0;
-  --line: #415149;
-  --accent: #e7bc78;
-  --accent-contrast: #28251c;
-  --warn: #e7bc78;
-  --bad: #efb1a4;
-}
 * {
   box-sizing: border-box;
 }
@@ -62,123 +45,47 @@ button[aria-busy='true'] {
   width: min(100%, 1600px);
   height: 100%;
   margin-inline: auto;
-  padding: 24px 32px;
-  display: grid;
-  grid-template-rows: 108px minmax(0, 1fr);
-  gap: 22px;
   position: relative;
 }
-.screen[data-role='desk'] {
-  --accent: #a4c7d2;
-}
 .glance {
-  display: grid;
-  grid-template-columns: 1.12fr 1fr;
-  gap: 32px;
   min-width: 0;
 }
 .clock-block {
-  display: flex;
   flex-direction: column;
-  justify-content: center;
   min-width: 0;
 }
 .clock-top {
-  display: flex;
-  align-items: center;
-  gap: 20px;
   min-width: 0;
 }
 .clock-time {
-  font-size: 80px;
-  line-height: 0.95;
-  letter-spacing: -0.055em;
-  font-weight: 350;
   font-variant-numeric: tabular-nums;
 }
 .presence-count-button {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 56px;
   min-height: 44px;
-  padding: 8px;
-  color: var(--muted);
   font-size: 15px;
-  border-color: transparent;
-  border-radius: 22px;
-  background: transparent;
 }
 .presence-count-button:focus-visible,
 .presence-count-button:active:not(:disabled) {
   color: var(--ink);
   background: var(--surface-raised);
 }
-.presence-count-button[aria-busy='true'] {
-  color: var(--accent);
-  border-color: var(--line);
-}
 .clock-meta {
-  display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 16px;
-  margin-top: 12px;
-}
-.clock-date {
-  color: var(--quiet);
-  font-size: 18px;
-}
-.room-presence {
-  color: var(--muted);
-  font-size: 15px;
-}
-.environment-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  align-items: center;
-}
-.environment-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-.metric-label {
-  color: var(--muted);
-  font-size: 13px;
 }
 .metric-value {
-  font-size: 26px;
-  font-weight: 500;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .metric-state {
   color: var(--warn);
-  font-size: 12px;
-  line-height: 1.2;
 }
 .environment-metric[data-state='available'] .metric-state {
   visibility: hidden;
 }
-.environment-metric[data-state='missing'] .metric-value {
-  color: var(--muted);
-}
-/* Keep the Bed Hub's top-right system overlay clear. */
-.screen[data-role='bed'] .environment-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding-inline-end: 96px;
-}
-.screen[data-role='bed'] [data-metric='pm25'] {
-  display: none;
-}
 .control-layout {
-  display: grid;
-  grid-template-columns: 1.12fr 1fr;
-  gap: 32px;
   min-height: 0;
 }
 h1,
@@ -191,11 +98,9 @@ h2 {
 }
 .section-heading,
 .music-heading {
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 36px;
 }
 .quiet-button {
   background: transparent;
@@ -206,64 +111,22 @@ h2 {
   font-size: 15px;
 }
 .scene-section {
-  display: flex;
   flex-direction: column;
-  gap: 12px;
   min-height: 0;
   min-width: 0;
 }
 .scene-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(48px, 1fr);
-  gap: 10px;
   flex: 1;
   min-height: 0;
 }
 .scene-button {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  gap: 12px;
   text-align: left;
-  background: var(--surface);
-}
-.scene-button[data-featured='true'] {
-  grid-column: 1 / -1;
 }
 .scene-copy {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 0;
-}
-.scene-name {
-  font-size: 21px;
-  font-weight: 500;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
-}
-.scene-button[data-featured='true'] .scene-name {
-  font-size: 27px;
-}
-.scene-status {
-  font-size: 12px;
-  line-height: 1.2;
-}
-.scene-button[aria-pressed='true'] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-}
-.scene-button[data-kind='off'] {
-  background: transparent;
-  border-color: #68766c;
-}
-.scene-button[data-kind='off'][aria-pressed='true'] {
-  background: #36423b;
-  color: var(--ink);
-  border-color: var(--accent);
 }
 .scene-current-mark {
   width: 8px;
@@ -282,230 +145,107 @@ h2 {
   font-size: 16px;
 }
 .context-strip {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
-  background: #30372c;
-  border-radius: 14px;
   border-left: 3px solid var(--accent);
-}
-.screen[data-role='desk'] .context-strip {
-  background: #263637;
 }
 .context-copy {
   display: flex;
   flex-direction: column;
-  gap: 5px;
   min-width: 0;
 }
 .context-copy strong {
-  font-size: 23px;
   font-weight: 500;
 }
 .context-copy span {
-  font-size: 14px;
   color: var(--quiet);
-  line-height: 1.3;
 }
 .context-actions {
   display: flex;
   gap: 8px;
   flex-shrink: 0;
 }
-.context-action {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-  font-size: 16px;
-}
-.context-action[data-action='cancel'],
-.context-action[data-action='skip'],
-.context-action[data-action='dismiss'],
-.context-action[data-action='reject'] {
-  background: transparent;
-  border-color: var(--line);
-  color: var(--ink);
-}
 .context-panel {
   min-height: 0;
   flex: 1;
-  overflow-y: auto;
-  padding: 0 6px 8px 0;
   scrollbar-color: var(--line) var(--ground);
 }
 .context-list {
-  display: grid;
   gap: 16px;
 }
-.context-item {
-  border-top: 1px solid var(--line);
-  padding-top: 14px;
-}
 .context-item h3 {
-  margin: 0;
-  font-size: 20px;
   font-weight: 500;
 }
 .context-item p {
-  margin: 7px 0 12px;
   color: var(--quiet);
-  font-size: 15px;
-  line-height: 1.4;
-}
-.context-item .context-actions {
-  flex-wrap: wrap;
 }
 .music-section {
-  display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  border-left: 1px solid var(--line);
-  padding-left: 28px;
-  gap: 12px;
 }
 #music-player-status {
   color: var(--muted);
   font-size: 14px;
-  overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   max-width: 65%;
 }
-.music-feature {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex: 1;
-  min-height: 100px;
-}
 .music-artwork {
-  position: relative;
-  width: 100px;
-  height: 100px;
-  flex: 0 0 100px;
-  border-radius: 10px;
   overflow: hidden;
-  background: #34443d;
-}
-.music-artwork img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 .artwork-fallback {
   width: 100%;
   height: 100%;
-  display: grid;
   place-items: center;
   color: #aebdb0;
 }
 .artwork-fallback span {
   display: grid;
   place-items: center;
-  width: 68px;
-  height: 68px;
   border: 1px solid #718578;
   border-radius: 50%;
-  font-size: 36px;
   font-weight: 300;
+}
+.music-artwork {
+  border-radius: 10px;
 }
 .music-now-playing {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   min-width: 0;
 }
 .music-now-playing strong {
-  font-size: 24px;
-  font-weight: 500;
-  line-height: 1.2;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.music-now-playing span {
-  color: var(--quiet);
-  font-size: 16px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 #music-source {
   color: var(--muted);
   font-size: 14px;
 }
-.music-presets {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.music-preset-button {
-  font-size: 16px;
-  padding: 8px 10px;
-  background: var(--surface);
-}
-.music-preset-button[data-state='pending'] {
-  border-color: var(--accent);
-}
-.music-details-button {
-  background: transparent;
-  font-size: 14px;
-  padding: 8px 10px;
-}
-.music-details-button[aria-expanded='true'] {
-  color: var(--accent);
-  border-color: var(--accent);
-}
 .music-volume-policy {
-  display: grid;
-  gap: 8px;
-  padding-top: 12px;
   border-top: 1px solid var(--line);
   min-width: 0;
 }
 .volume-policy-head {
-  display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
 }
 #music-volume-controller {
-  font-size: 15px;
   font-weight: 500;
 }
 .volume-target {
   color: var(--quiet);
-  font-size: 14px;
   white-space: nowrap;
 }
 .volume-target strong {
   color: var(--ink);
-  font-size: 22px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .volume-authority {
-  display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.volume-authority button {
-  min-height: 44px;
-  padding: 6px 8px;
-  font-size: 14px;
-  background: var(--surface);
-}
-.volume-authority button[aria-pressed='true'] {
-  background: #36433b;
-  border-color: var(--accent);
-  color: var(--ink);
 }
 .volume-policy-state,
 .music-command-state {
@@ -514,7 +254,6 @@ h2 {
   color: var(--muted);
 }
 #music-authority-state {
-  display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
@@ -523,41 +262,19 @@ h2 {
 .music-command-state {
   color: var(--warn);
 }
-.music-command-state:empty,
-#music-authority-state:empty {
-  display: none;
-}
 .music-transport {
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: auto;
-}
-.play-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 100px;
-  background: var(--surface-raised);
 }
 .volume-control {
-  display: grid;
-  grid-template-columns: auto 48px minmax(42px, 1fr) 48px;
-  align-items: center;
-  gap: 5px;
   min-width: 0;
 }
 .volume-label {
   color: var(--muted);
-  font-size: 13px;
 }
 .volume-step {
-  width: 48px;
-  padding: 0;
   font-size: 26px;
-  background: var(--surface);
 }
 .volume-control output {
   font-size: 21px;
@@ -576,17 +293,13 @@ h2 {
   min-width: 0;
   min-height: 0;
   display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 .screen[data-music-details='true'] .music-section {
   grid-column: 2;
   grid-row: 1;
 }
 .music-details-scroll {
-  overflow-y: auto;
   padding: 0 12px 8px 0;
-  font-size: 15px;
   line-height: 1.4;
   scrollbar-color: var(--line) var(--ground);
 }
@@ -637,11 +350,6 @@ h2 {
 }
 .feedback-slot {
   min-width: 0;
-  min-height: 0;
-}
-.screen[data-feedback='true'] {
-  grid-template-rows: 96px 48px minmax(0, 1fr);
-  gap: 12px;
 }
 .connection-notice,
 .toast {
@@ -649,12 +357,7 @@ h2 {
   align-items: center;
   gap: 16px;
   height: 100%;
-  padding: 2px 12px;
-  border-radius: 10px;
-  background: #4b3530;
   color: var(--ink);
-  font-size: 15px;
-  line-height: 1.25;
 }
 #connection-message {
   min-width: 0;
@@ -663,7 +366,6 @@ h2 {
 .retry-button {
   flex-shrink: 0;
   min-height: 44px;
-  padding: 6px 12px;
   background: transparent;
   border-color: #bf9e89;
 }
@@ -676,115 +378,22 @@ h2 {
   }
 }
 @media (min-height: 720px) and (min-width: 1100px) {
-  .screen {
-    padding: 40px 48px;
-    grid-template-rows: 148px minmax(0, 1fr);
-    gap: 36px;
-  }
-  .screen[data-feedback='true'] {
-    grid-template-rows: 126px 48px minmax(0, 1fr);
-    gap: 22px;
-  }
-  .clock-time {
-    font-size: 112px;
-  }
-  .clock-date {
-    font-size: 22px;
-  }
-  .metric-value {
-    font-size: 32px;
-  }
-  .metric-label {
-    font-size: 15px;
-  }
-  .control-layout,
-  .glance {
-    gap: 42px;
-  }
-  .music-section {
-    padding-left: 36px;
-    gap: 20px;
-  }
-  .music-artwork {
-    width: 144px;
-    height: 144px;
-    flex-basis: 144px;
-  }
-  .artwork-fallback span {
-    width: 96px;
-    height: 96px;
-    font-size: 48px;
-  }
-  .music-now-playing strong {
-    font-size: 30px;
-  }
   .music-preset-button,
   .play-button,
   .volume-step {
     min-height: 60px;
-  }
-  .context-strip {
-    padding: 20px;
-  }
-  .scene-section {
-    gap: 16px;
-  }
-  .scene-grid {
-    gap: 14px;
   }
 }
 @media (max-height: 650px) {
   .screen[data-feedback='true'] .music-section {
     gap: 8px;
   }
-  .screen[data-feedback='true'] .music-feature {
-    min-height: 80px;
-  }
-  .screen[data-feedback='true'] .music-artwork {
-    width: 80px;
-    height: 80px;
-    flex-basis: 80px;
-  }
-  .screen[data-feedback='true'] .music-volume-policy {
-    padding-top: 8px;
-    gap: 6px;
-  }
   .screen[data-feedback='true'] .context-strip {
     padding-block: 10px;
   }
-  .screen[data-feedback='true'] .scene-name {
-    font-size: 19px;
-  }
 }
 @media (max-width: 950px) {
-  .screen {
-    padding: 20px;
-    gap: 18px;
-  }
-  .control-layout,
-  .glance {
-    gap: 20px;
-  }
-  .music-section {
-    padding-left: 18px;
-  }
-  .environment-grid {
-    gap: 10px;
-  }
-  .metric-value {
-    font-size: 22px;
-  }
-  .volume-control {
-    grid-template-columns: 44px minmax(40px, 1fr) 44px;
-  }
-  .volume-label {
-    display: none;
-  }
-  .volume-step {
-    width: 44px;
-  }
   .play-button {
-    min-width: 88px;
     padding-inline: 10px;
   }
   .context-strip {
@@ -792,79 +401,16 @@ h2 {
   }
 }
 @media (max-width: 760px) {
-  .screen {
-    grid-template-rows: 112px minmax(0, 1fr);
-    padding: 16px;
-    gap: 16px;
-  }
-  .glance {
-    grid-template-columns: 1fr 1fr;
-  }
-  .clock-time {
-    font-size: 64px;
-  }
-  .clock-date {
-    font-size: 16px;
-  }
-  .room-presence {
-    font-size: 13px;
-  }
-  .environment-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 6px 12px;
-  }
-  .environment-metric {
-    gap: 1px;
-  }
-  .metric-value {
-    font-size: 20px;
-  }
-  .metric-label,
-  .metric-state {
-    font-size: 11px;
-  }
-  .control-layout {
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-  }
-  .scene-name,
-  .scene-button[data-featured='true'] .scene-name {
-    font-size: 18px;
-  }
-  .scene-grid {
-    gap: 8px;
-  }
-  .scene-button {
-    padding: 10px;
-  }
   .music-feature {
     flex-direction: column;
     align-items: start;
     gap: 10px;
-  }
-  .music-artwork {
-    width: 80px;
-    height: 80px;
-    flex-basis: 80px;
-  }
-  .music-now-playing strong {
-    font-size: 20px;
-  }
-  .music-presets {
-    grid-template-columns: 1fr 1fr;
   }
   .music-details-button {
     grid-column: 1 / -1;
   }
   .music-transport {
     flex-wrap: wrap;
-  }
-  .play-button,
-  .volume-control {
-    width: 100%;
-  }
-  .context-copy strong {
-    font-size: 20px;
   }
   .presence-count-button {
     font-size: 12px;
@@ -881,22 +427,11 @@ h2 {
   }
 }
 
-.metric-unit {
-  font-size: 0.55em;
-  color: var(--quiet);
-}
 .scene-pagination {
-  display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
   color: var(--muted);
-  font-size: 14px;
-}
-.scene-pagination button {
-  min-height: 44px;
-  padding: 6px 12px;
-  background: transparent;
 }
 
 /* User-configured names and reasons must not displace the fixed Hub controls. */
@@ -919,19 +454,7 @@ h2 {
 
 /* The camera shares the music column; lighting and music transport stay reachable. */
 .camera-choices {
-  display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-}
-.camera-choices button {
-  flex: 1;
-  background: var(--surface);
-}
-.music-section[data-camera='true'] .music-feature,
-.music-section[data-camera='true'] .music-presets,
-.music-section[data-camera='true'] .music-volume-policy,
-.music-section[data-camera='true'] #music-player-status {
-  display: none;
 }
 .music-section[data-camera='true'] {
   gap: 10px;
@@ -939,37 +462,18 @@ h2 {
 .camera-panel {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .camera-caption {
-  display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 8px;
 }
 .camera-caption > div {
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.camera-caption strong {
-  font-size: 21px;
-  font-weight: 500;
 }
 .camera-caption span:not(#camera-countdown) {
-  font-size: 13px;
-  color: var(--quiet);
   white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
 }
 .camera-caption button {
-  min-height: 48px;
-  background: transparent;
-  padding: 8px 12px;
   white-space: nowrap;
 }
 #camera-countdown {
@@ -977,33 +481,15 @@ h2 {
   font-size: 14px;
 }
 .camera-frame {
-  flex: 1;
-  position: relative;
-  min-height: 100px;
-  overflow: hidden;
-  border-radius: 10px;
-  background: #101715;
-  display: grid;
   place-items: center;
 }
-.camera-frame img {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
 #camera-placeholder {
-  color: var(--quiet);
-  font-size: 15px;
   padding: 16px;
   text-align: center;
 }
 .camera-status {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.3;
-  min-height: 16px;
 }
 .music-section[data-camera='true'] .music-transport {
   margin-top: auto;
@@ -1012,62 +498,31 @@ h2 {
   .music-section[data-camera='true'] .music-heading {
     min-height: 30px;
   }
-  .camera-caption strong {
-    font-size: 19px;
-  }
 }
 
 /* Familiar room actions become generous, quiet pictograms; custom presets keep text. */
 .scene-button[data-icon='true'] {
-  position: relative;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
   padding-block: 6px;
 }
 .scene-icon {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
   flex-shrink: 0;
   pointer-events: none;
 }
 .scene-icon svg {
   display: block;
-  width: 100%;
-  height: 100%;
-  stroke-width: 1.65;
-}
-.scene-button[data-icon='true'] .scene-copy {
-  width: 100%;
-  align-items: center;
 }
 .scene-button[data-icon='true'] .scene-name {
-  display: block;
   max-width: 100%;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.15;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
 }
 .scene-button[data-icon='true'] .scene-status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
   padding: 0;
-  margin: -1px;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
 }
 .scene-button[data-icon='true'] .scene-current-mark {
   position: absolute;
-  top: 14px;
-  right: 14px;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;
@@ -1086,21 +541,9 @@ h2 {
   border-style: dashed;
   animation: scene-request 1.4s linear infinite;
 }
-.scene-button[data-icon='true'][data-state='offline'] .scene-current-mark {
-  background: transparent;
-}
 @keyframes scene-request {
   to {
     transform: rotate(360deg);
-  }
-}
-@media (min-height: 720px) and (min-width: 1100px) {
-  .scene-icon {
-    width: 56px;
-    height: 56px;
-  }
-  .scene-button[data-icon='true'] .scene-name {
-    font-size: 14px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1111,75 +554,27 @@ h2 {
 
 /* Lighting owns the new bedtime flow; the music column keeps its existing layout. */
 .scene-section .light-off {
-  position: relative;
-  justify-content: center;
   min-width: 132px;
   min-height: 54px;
   flex-shrink: 0;
-  gap: 10px;
-  padding: 10px 20px;
-  flex-direction: row;
-}
-.scene-section .light-off .scene-icon {
-  width: 26px;
-  height: 26px;
-}
-.scene-section .light-off .scene-copy {
-  width: auto;
-}
-.scene-section .light-off .scene-name {
-  font-size: 17px;
-}
-.light-off .scene-name {
-  font-size: 17px;
 }
 .light-off .scene-status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
 }
 .light-off .scene-current-mark {
   position: absolute;
-  top: 7px;
-  right: 7px;
 }
 .scene-section .context-strip {
-  padding: 0;
-  background: transparent;
   border: 0;
-  border-radius: 0;
-  gap: 8px;
   flex-shrink: 0;
 }
 .scene-section .context-copy {
   gap: 2px;
 }
-.scene-section .context-copy strong {
-  font-size: 14px;
-  -webkit-line-clamp: 1;
-}
-.scene-section .context-copy span {
-  font-size: 12px;
-  -webkit-line-clamp: 1;
-}
 .scene-section .context-strip .context-action {
-  min-height: 44px;
   padding: 6px 10px;
-  font-size: 13px;
-  background: transparent;
-  color: var(--quiet);
-}
-.scene-section .context-strip .context-action[data-action='accept'] {
-  border-color: var(--accent);
-  color: var(--accent);
 }
 .bedtime-dock {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
   flex-shrink: 0;
 }
 .bedtime-dock button,
@@ -1195,14 +590,7 @@ h2 {
 }
 .bedtime-plan {
   display: flex;
-  margin-left: auto;
   min-width: 0;
-}
-.bedtime-plan button {
-  font-size: 12px;
-  background: transparent;
-  border-color: transparent;
-  color: var(--quiet);
 }
 #bedtime-status {
   font-size: 12px;
@@ -1220,15 +608,11 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
   background: rgb(0 0 0 / 65%);
 }
 .bedtime-dialog {
-  width: min(560px, 100%);
-  max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px;
   border: 1px solid var(--line);
   border-radius: 18px;
   background: var(--ground);
@@ -1240,7 +624,6 @@ h2 {
   gap: 12px;
 }
 .bedtime-heading h2 {
-  font-size: 23px;
   color: var(--ink);
 }
 .bedtime-heading button {
@@ -1252,7 +635,6 @@ h2 {
   display: flex;
   align-items: end;
   gap: 18px;
-  margin: 10px 0;
 }
 .bedtime-time-row label {
   display: flex;
@@ -1298,7 +680,6 @@ h2 {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
   font-size: 16px;
 }
 .bedtime-dialog input[type='radio'],
@@ -1310,13 +691,10 @@ h2 {
 }
 .bedtime-music-hint {
   margin: 0 0 0 30px;
-  font-size: 12px;
   color: var(--muted);
   line-height: 1.4;
 }
 #bedtime-summary {
-  margin: 10px 0;
-  min-height: 36px;
   color: var(--quiet);
   font-size: 14px;
   line-height: 1.4;
@@ -1343,12 +721,6 @@ h2 {
   .scene-section .section-heading h1 {
     flex-basis: 100%;
   }
-  .bedtime-dialog {
-    padding: 16px;
-  }
-  .bedtime-heading h2 {
-    font-size: 20px;
-  }
   .bedtime-time-row {
     flex-wrap: wrap;
     gap: 8px;
@@ -1359,36 +731,14 @@ h2 {
   .bedtime-footer button {
     flex: 1;
   }
-  .scene-section .context-strip {
-    flex-wrap: wrap;
-  }
 }
 
 /* A Rutor: the live Hub keeps the established controls and state handling. */
-:root {
-  --ground: #121816;
-  --surface: #1c2522;
-  --surface-raised: #293630;
-  --ink: #eef1ea;
-  --quiet: #ccd8cc;
-  --muted: #9aa99f;
-  --line: #394c42;
-  --accent: #f0a05a;
-  --accent-contrast: #201b16;
-  font-family: 'IBM Plex Sans', 'Ubuntu Sans', system-ui, sans-serif;
-}
 .screen {
   width: 100%;
   max-width: none;
-  padding: 22px 30px;
   grid-template-rows: 76px minmax(0, 1fr);
   gap: 14px;
-}
-.screen[data-role='desk'] {
-  --accent: #f0a05a;
-}
-.screen[data-role='bed'] {
-  filter: brightness(0.75) saturate(0.8);
 }
 .glance {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1397,36 +747,9 @@ h2 {
 .clock-block {
   justify-content: center;
 }
-.clock-top {
-  gap: 12px;
-}
-.clock-time {
-  font-size: 58px;
-  letter-spacing: -0.02em;
-}
 .clock-meta {
   margin-top: 4px;
   gap: 3px 12px;
-}
-.clock-date {
-  font-size: 16px;
-}
-.room-presence {
-  font-size: 13px;
-}
-.environment-grid {
-  gap: 10px;
-}
-.environment-metric {
-  gap: 1px;
-  overflow: hidden;
-}
-.metric-label,
-.metric-state {
-  font-size: 11px;
-}
-.metric-value {
-  font-size: 21px;
 }
 .screen[data-role='bed'] .environment-grid {
   padding-inline-end: 128px;
@@ -1444,57 +767,11 @@ h2 {
 }
 .scene-section .light-off {
   min-height: 44px;
-  padding: 6px 14px;
-}
-.scene-grid {
-  gap: 10px;
-  grid-auto-rows: minmax(48px, 1fr);
-}
-.scene-button,
-.scene-button[data-icon='true'] {
-  border-radius: 18px;
-  background: #1c2522;
-  border-color: #293a31;
-  padding: 8px 14px;
-}
-.scene-button[data-icon='true'] {
-  flex-direction: row;
-  justify-content: flex-start;
-  gap: 12px;
-}
-.scene-button[data-icon='true'] .scene-copy {
-  width: auto;
-  align-items: flex-start;
-  min-width: 0;
-}
-.scene-button[data-icon='true'] .scene-name,
-.scene-button[data-featured='true'] .scene-name {
-  font-size: 18px;
-  font-weight: 500;
-}
-.scene-button[data-featured='true'] {
-  grid-column: auto;
-}
-.scene-icon {
-  width: 32px;
-  height: 32px;
-}
-.scene-button[aria-pressed='true'] {
-  background: #4d3829;
-  color: #ffe0b5;
-  border-color: #f0a05a;
-}
-.scene-button[data-kind='off'] {
-  background: transparent;
 }
 .scene-pagination {
   flex-shrink: 0;
 }
 .music-section {
-  border: 1px solid #394c42;
-  border-radius: 20px;
-  background: #1c2522;
-  padding: 14px;
   gap: 8px;
 }
 .music-heading {
@@ -1505,38 +782,16 @@ h2 {
   text-align: right;
 }
 .music-feature {
-  min-height: 68px;
   gap: 12px;
 }
 .music-artwork {
-  width: 88px;
-  height: 88px;
   flex: 0 0 88px;
-}
-.artwork-fallback span {
-  width: 58px;
-  height: 58px;
-  font-size: 30px;
-}
-.music-now-playing strong {
-  font-size: 20px;
-}
-.music-now-playing span {
-  font-size: 14px;
-}
-.music-presets {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
 }
 .music-preset-button,
 .music-details-button {
   min-width: 0;
-  min-height: 44px;
-  padding: 6px;
-  font-size: 13px;
 }
 .music-volume-policy {
-  padding-top: 7px;
   gap: 4px;
 }
 .volume-policy-head {
@@ -1552,41 +807,21 @@ h2 {
 .volume-target strong {
   font-size: 17px;
 }
-.volume-authority button {
-  min-height: 40px;
-}
 .music-transport {
   margin-top: 0;
 }
-.play-button {
-  min-width: 78px;
-  padding: 6px 9px;
-}
-.volume-control {
-  grid-template-columns: auto 44px minmax(36px, 1fr) 44px;
-}
 .volume-step {
-  width: 44px;
   min-height: 44px;
 }
 .screen[data-feedback='true'] {
   grid-template-rows: 80px 44px minmax(0, 1fr);
   gap: 8px;
 }
-.screen[data-feedback='true'] .music-feature {
-  min-height: 55px;
-}
 .screen[data-feedback='true'] .music-artwork {
-  width: 64px;
-  height: 64px;
   flex-basis: 64px;
 }
 .screen[data-feedback='true'] .music-volume-policy {
-  padding-top: 5px;
   gap: 3px;
-}
-.scene-section .context-strip {
-  padding: 0 12px;
 }
 
 /* Keep the music choices and authority controls, without transport clutter. */
@@ -1599,10 +834,6 @@ h2 {
 }
 
 /* The sleeve is the music panel: artwork bleeds to the panel edge and fades into the controls. */
-.music-section {
-  position: relative;
-  overflow: hidden;
-}
 .music-heading {
   position: relative;
   z-index: 1;
@@ -1610,12 +841,7 @@ h2 {
   min-height: 44px;
 }
 .music-section:not([data-camera='true']) #music-heading {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
   clip-path: inset(50%);
-  white-space: nowrap;
 }
 .music-section[data-camera='true'] .music-heading {
   justify-content: space-between;
@@ -1625,33 +851,14 @@ h2 {
   color: var(--ink);
 }
 .screen .music-section .music-feature {
-  position: relative;
   flex: 1;
   align-items: flex-end;
-  min-height: 150px;
-  margin: -66px -14px 0;
-  padding: 0 14px 6px;
 }
 .music-feature::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    to bottom,
-    rgba(28, 37, 34, 0) 28%,
-    rgba(28, 37, 34, 0.38) 45%,
-    rgba(28, 37, 34, 0.86) 62%,
-    #1c2522 100%
-  );
   pointer-events: none;
-}
-.screen .music-section .music-artwork {
-  position: absolute;
-  inset: 0;
-  width: auto;
-  height: auto;
-  border-radius: 0;
-  background: var(--surface-raised);
 }
 .artwork-fallback {
   align-items: start;
@@ -1662,35 +869,18 @@ h2 {
   height: 112px;
   font-size: 56px;
 }
-.screen[data-role='bed'] .music-artwork img {
-  filter: brightness(0.82);
-}
-.music-now-playing {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  gap: 3px;
-}
-.screen .music-section .music-now-playing strong {
-  font-size: 27px;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
-}
-.screen .music-section .music-now-playing span {
-  font-size: 15px;
-  color: var(--quiet);
-}
-.music-preset-button {
-  background: var(--surface-raised);
-}
-.volume-authority button {
-  min-height: 44px;
-}
 
 /* Opus dynamic: extend the installed Rutor palette/sleeve, retaining its base.
    Fixed zones use the same coordinates for Bed, Desk and changing content.
    All facts and commands still come from display.js and the existing API. */
 :root {
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --warn: #e7bc78;
+  --bad: #efb1a4;
+  --line: #394c42;
+  font-family: 'IBM Plex Sans', 'Ubuntu Sans', system-ui, sans-serif;
   --ground: #141b18;
   --surface: #1d2622;
   --surface-raised: #293630;
@@ -1754,46 +944,13 @@ h2 {
 .music-heading {
   display: contents;
 }
-.clock-time {
-  position: absolute;
-  left: 1%;
-  top: 22px;
-  width: 48%;
-  font-size: 144px;
-  line-height: 120px;
-  font-weight: 200;
-  letter-spacing: -0.035em;
-}
 .clock-date {
   position: absolute;
-  left: 1.95%;
-  top: 146px;
-  width: 48%;
-  font-size: 27px;
-  line-height: 36px;
-  color: var(--ink);
-}
-.presence-count-button {
-  position: absolute;
-  left: 1.95%;
-  top: 32%;
-  width: 16%;
-  height: 72px;
-  padding: 4px 10px;
-  border-radius: 16px;
-  justify-content: flex-start;
-  border: 2px solid var(--line);
-  color: var(--ink);
-  background: var(--surface);
 }
 .presence-count-button:disabled {
   opacity: 1;
-  border-color: transparent;
-  background: transparent;
 }
 .presence-count-button svg {
-  width: 24px;
-  height: 28px;
   flex-shrink: 0;
 }
 .presence-copy {
@@ -1816,34 +973,11 @@ h2 {
 .environment-grid,
 .screen[data-role='bed'] .environment-grid {
   position: absolute;
-  left: 10.16%;
-  top: 31.33%;
-  width: 51.95%;
-  height: 56px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
   padding: 0;
-  align-items: center;
-}
-.screen[data-role='bed'] [data-metric='pm25'] {
-  display: flex;
 }
 .environment-metric {
-  gap: 1px;
   overflow: visible;
-}
-.metric-label {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
-}
-.metric-value {
-  font-size: 24px;
-  line-height: 28px;
-  font-weight: 400;
-}
-.metric-unit {
-  font-size: 0.55em;
 }
 .metric-state {
   font-size: 11px;
@@ -1861,18 +995,8 @@ h2 {
 }
 .scene-grid {
   position: absolute;
-  left: 1.95%;
-  top: 43.33%;
-  width: 47.85%;
-  height: 42%;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
-  gap: 8px;
-}
-.scene-grid[data-paged='true'] {
-  height: calc(42% - 52px);
 }
 .screen .scene-button,
 .screen .scene-button[data-icon='true'] {
@@ -1880,28 +1004,10 @@ h2 {
   position: relative;
   min-width: 0;
   min-height: 44px;
-  padding: 12px 14px;
-  border-radius: 16px;
-  border: 2px solid transparent;
-  background: var(--surface);
-  color: var(--ink);
   flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
   gap: 4px;
-  grid-column: span 2;
-}
-/* Whole rows at every count, so no page leaves an empty tile-sized hole. */
-.screen .scene-grid[data-count='1'] .scene-button {
-  grid-column: span 6;
-}
-.screen .scene-grid[data-count='2'] .scene-button,
-.screen .scene-grid[data-count='4'] .scene-button,
-.screen .scene-grid[data-count='5'] .scene-button:nth-child(n + 4) {
-  grid-column: span 3;
-}
-.screen .scene-button[data-scene='scene.soft_light'] {
-  --scene-color: #f0a05a;
 }
 .screen .scene-button[data-scene='scene.everyday_light'] {
   --scene-color: #ead3a1;
@@ -1921,11 +1027,6 @@ h2 {
 .screen .scene-button[data-scene='scene.sleep'] {
   --scene-color: #b3c4ad;
 }
-.screen .scene-icon {
-  width: 28px;
-  height: 28px;
-  color: var(--scene-color);
-}
 .screen .scene-button .scene-copy {
   width: 100%;
   margin-top: auto;
@@ -1933,27 +1034,10 @@ h2 {
   min-width: 0;
 }
 .screen .scene-button .scene-name {
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 20px;
   white-space: normal;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.screen .scene-button[aria-pressed='true'] {
-  border-color: var(--scene-color);
-  background: var(--scene-color);
-  color: #181b16;
-}
-.screen .scene-button[aria-pressed='true'] .scene-icon {
-  color: inherit;
-}
-.screen[data-time='night'] .scene-button[aria-pressed='true'] {
-  background: var(--surface-raised);
-  color: var(--ink);
 }
 .screen .scene-button .scene-current-mark {
   top: 10px;
@@ -1978,23 +1062,10 @@ h2 {
 }
 .screen .light-off {
   position: absolute;
-  left: 51.37%;
-  top: 43.33%;
-  width: 10.74%;
-  height: 42%;
   min-width: 0;
-  padding: 12px 14px;
   border-color: var(--line);
-  background: #0d1210;
-}
-.screen .light-off .scene-icon {
-  width: 32px;
-  height: 32px;
-  color: var(--ink);
 }
 .screen .light-off[aria-pressed='true'] {
-  background: #000;
-  color: var(--ink);
   border-color: var(--ink);
 }
 .screen .light-off .scene-status {
@@ -2006,10 +1077,6 @@ h2 {
 }
 .scene-pagination {
   position: absolute;
-  left: 1.95%;
-  top: calc(85.33% - 44px);
-  width: 47.85%;
-  height: 44px;
   font-size: 15px;
 }
 .scene-pagination button,
@@ -2023,32 +1090,11 @@ h2 {
 }
 .hub-sill button {
   position: absolute;
-  top: 88%;
-  height: 8.67%;
-  width: 19.53%;
-  padding: 6px 10px;
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 28px;
-  background: #101713;
-  color: var(--ink);
-  font-size: 17px;
   line-height: 21px;
-}
-#context-details-button {
-  left: 1.95%;
-}
-#music-menu {
-  left: 22.27%;
+  margin: 0;
 }
 #camera-menu {
   left: 42.58%;
-}
-.hub-sill [aria-expanded='true'] {
-  border: 2px solid var(--accent);
-}
-.hub-sill [aria-disabled='true'] {
-  color: var(--muted);
 }
 /* The right-hand sleeve is absent until music actually plays or is requested. */
 .screen .music-section,
@@ -2058,7 +1104,6 @@ h2 {
   top: 0;
   width: 36.52%;
   height: 100%;
-  display: block;
   border: 0;
   border-radius: 26px 0 0 26px;
   padding: 0;
@@ -2071,33 +1116,16 @@ h2 {
 }
 .screen .music-section .music-feature,
 .screen[data-feedback='true'] .music-section .music-feature {
-  position: absolute;
-  inset: 0;
   min-height: 0;
-  display: block;
   margin: 0;
   padding: 0;
-  border-radius: 26px 0 0 26px;
-  overflow: hidden;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 160ms ease;
   z-index: 0;
 }
-.screen[data-music-visible='true'] .music-section .music-feature {
-  opacity: 1;
-  visibility: visible;
-}
 .screen .music-section .music-artwork {
-  inset: 0;
-  width: 100%;
-  height: 100%;
   min-height: 0;
   border-radius: 0;
-  background: var(--surface);
 }
 .screen .music-artwork img {
-  object-fit: cover;
   filter: none;
 }
 .screen[data-role='bed'] .music-artwork img {
@@ -2110,12 +1138,6 @@ h2 {
   display: none;
 }
 .screen .music-feature::after {
-  background: linear-gradient(
-    to bottom,
-    transparent 25%,
-    rgba(20, 27, 24, 0.85) 54%,
-    var(--ground) 76%
-  );
   z-index: 0;
 }
 .screen[data-time='night'] .music-artwork {
@@ -2123,26 +1145,16 @@ h2 {
 }
 .screen .music-section .music-now-playing {
   position: absolute;
-  left: 16px;
-  top: 58.33%;
-  width: calc(100% - 136px);
-  height: 100px;
   justify-content: flex-end;
   gap: 2px;
   z-index: 1;
 }
 .screen .music-section .music-now-playing strong {
-  font-size: 27px;
-  line-height: 30px;
   max-height: 60px;
-  font-weight: 500;
-  letter-spacing: -0.012em;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
 .screen .music-section .music-now-playing span {
-  font-size: 15px;
-  line-height: 18px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2152,70 +1164,28 @@ h2 {
 }
 .screen .play-button {
   position: absolute;
-  top: 58.33%;
-  right: 20px;
-  width: 100px;
-  height: 100px;
-  min-width: 0;
-  padding: 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
   border: 0;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-contrast);
-}
-#music-playback-icon {
-  font-size: 30px;
 }
 #music-playback-label {
   font-size: 15px;
 }
 .screen .music-section .music-volume-policy {
-  position: absolute;
-  left: 16px;
-  top: 77.67%;
-  width: 48%;
-  padding: 0;
   border: 0;
   display: block;
 }
 .volume-authority {
   display: flex;
-  gap: 2px;
-  height: 46px;
-  border-radius: 24px;
-  background: #101713;
-  padding: 1px;
-}
-.screen .volume-authority button {
-  flex: 1;
-  padding: 0 4px;
-  font-size: 15px;
-  min-height: 44px;
-  border-radius: 23px;
-  border-color: transparent;
-  color: var(--quiet);
-  background: transparent;
-}
-.screen .volume-authority button[aria-pressed='true'] {
-  color: var(--ink);
-  border-color: var(--accent);
-  background: var(--surface-raised);
 }
 /* The selector and level already say who controls the volume and where it is. */
 .screen .music-section .volume-policy-head {
   display: none;
 }
 .screen .volume-control {
-  position: absolute;
-  top: 77.67%;
-  right: 20px;
-  width: 146px;
-  display: grid;
   grid-template-columns: 44px 50px 44px;
   gap: 4px;
   align-items: center;
@@ -2226,26 +1196,15 @@ h2 {
   right: 0;
   font-size: 12px;
 }
-.screen .volume-control .volume-label:not([data-stale='true']) {
-  display: none;
-}
 .screen .volume-step {
   width: 44px;
   min-width: 44px;
   height: 46px;
   border-radius: 50%;
   padding: 0;
-  background: #101713;
 }
 .screen #music-volume-value {
   font-size: 17px;
-}
-.screen[data-music-visible='false'] .volume-control {
-  display: none;
-}
-.screen .music-section #music-authority-state,
-.screen .music-section .music-command-state {
-  display: none;
 }
 .screen .music-section #music-authority-state[data-notice='true'],
 .screen .music-section .music-command-state[data-notice='true'] {
@@ -2253,102 +1212,29 @@ h2 {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  overflow: hidden;
-  left: 0;
-  bottom: 50px;
-  width: calc(36.52vw - 148px);
-  max-height: 36px;
   font-size: 13px;
-  line-height: 18px;
   color: var(--warn);
 }
-/* The title gives way to a volume notice; the play target stays put. */
-.screen[data-volume-notice='true'] .music-section .music-now-playing {
-  top: calc(58.33% - 24px);
-}
-/* State reads from the title and the Musik button; the live region stays for
-   assistive technology instead of ghosting through the artwork at night. */
 .screen .music-section #music-player-status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
 }
 .screen .music-presets,
 .screen .music-section[data-camera='true'] .music-presets {
-  position: absolute;
-  left: 16px;
-  right: 20px;
-  top: 88%;
-  height: 8.67%;
-  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.screen .music-preset-button {
-  height: 100%;
-  padding: 6px;
-  font-size: 16px;
-  border-radius: 28px;
-  background: #101713;
-}
-.music-preset-button[aria-pressed='true'] {
-  border: 2px solid var(--accent);
-  color: var(--ink);
 }
 .screen .music-details-button {
-  position: fixed;
-  left: 51.37%;
-  top: 38%;
-  width: 10.74%;
   min-height: 48px;
-  padding: 5px;
-  font-size: 14px;
-  background: transparent;
-  border-color: var(--line);
-  color: var(--quiet);
 }
 /* Camera only occupies its granted view; these controls never displace music. */
 .screen .camera-panel {
   position: absolute;
-  left: 16px;
-  right: 20px;
-  top: 84px;
-  height: calc(54.67% - 88px);
-  display: flex;
   flex-direction: column;
-  gap: 4px;
-  border-radius: 12px;
-  padding: 0;
-  background: var(--ground);
-  z-index: 2;
 }
 .camera-caption {
-  flex: 0 0 48px;
-  min-height: 48px;
   gap: 4px;
 }
-.screen .camera-caption strong {
-  font-size: 18px;
-  line-height: 21px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 .camera-caption span:not(#camera-countdown) {
-  font-size: 12px;
   line-height: 16px;
-}
-.screen .camera-caption button {
-  min-width: 110px;
-  padding: 4px 6px;
-  min-height: 44px;
-}
-.camera-frame {
-  min-height: 0;
-  border-radius: 6px;
 }
 .camera-status {
   min-height: 16px;
@@ -2356,21 +1242,8 @@ h2 {
   line-height: 14px;
 }
 .screen .camera-choices {
-  position: absolute;
-  left: 16px;
-  right: 20px;
-  top: 84px;
-  height: 180px;
-  display: grid;
   grid-template-columns: 1fr;
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  background: var(--ground);
-  z-index: 3;
-}
-.camera-choices button {
-  overflow-wrap: anywhere;
-  font-size: 18px;
 }
 .camera-pagination {
   position: absolute;
@@ -2387,19 +1260,11 @@ h2 {
 .screen .context-strip,
 .screen .bedtime-dock {
   position: absolute;
-  left: 65.04%;
-  top: 84px;
-  width: 33.4%;
-  max-height: 236px;
-  padding: 0;
   margin: 0;
   border: 0;
-  background: transparent;
 }
 .screen .context-strip {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
   gap: 12px;
 }
 .screen .context-copy strong {
@@ -2415,9 +1280,7 @@ h2 {
   font-size: 16px;
 }
 .screen .bedtime-dock {
-  top: 200px;
   display: flex;
-  flex-wrap: wrap;
   gap: 8px;
 }
 .screen .bedtime-plan {
@@ -2427,7 +1290,6 @@ h2 {
 }
 .screen .bedtime-dock button {
   font-size: 16px;
-  min-height: 48px;
 }
 .screen[data-music-visible='true'] .context-strip,
 .screen[data-music-visible='true'] .bedtime-dock {
@@ -2443,14 +1305,6 @@ h2 {
 .screen .context-panel,
 .screen .music-details {
   position: absolute;
-  left: 1.95%;
-  top: 43.33%;
-  width: 47.85%;
-  height: 42%;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
-  padding: 12px;
   min-height: 0;
   overflow: hidden;
 }
@@ -2487,13 +1341,11 @@ h2 {
 .context-item .context-actions {
   margin-top: auto;
   padding-top: 8px;
-  display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 .screen .context-item .context-action {
   font-size: 14px;
-  min-height: 44px;
   padding: 5px 9px;
 }
 .context-pagination {
@@ -2520,32 +1372,22 @@ h2 {
 }
 .music-details-scroll p,
 .music-details-scroll dd {
-  font-size: 15px;
   line-height: 21px;
 }
 /* Feedback owns its own band, without resizing or covering any action. */
+.music-details-scroll p,
+.music-details-scroll dd {
+  font-size: 15px;
+}
 .screen .feedback-slot {
   position: absolute;
-  left: 1.95%;
-  top: 90px;
-  width: 60.16%;
   min-height: 44px;
-  z-index: 5;
 }
 .screen .connection-notice,
 .screen .toast {
   min-height: 44px;
   margin: 0;
-  padding: 6px 12px;
-  font-size: 14px;
   line-height: 18px;
-  border-radius: 12px;
-  background: #27392e;
-}
-.screen[data-feedback='true'] .clock-time {
-  top: 8px;
-  font-size: 84px;
-  line-height: 78px;
 }
 .screen .retry-button {
   min-height: 44px;
@@ -2581,9 +1423,6 @@ h2 {
 #bedtime-error {
   margin: 6px 0;
 }
-.bedtime-footer button {
-  min-height: 48px;
-}
 @media (prefers-reduced-motion: reduce) {
   .screen *,
   .screen *::before,
@@ -2593,83 +1432,33 @@ h2 {
   }
 }
 
-/* Use the full wall for lighting when neither music nor camera occupies it. */
-.screen[data-lighting-expanded='true'] .scene-grid,
-.screen[data-lighting-expanded='true'] .scene-pagination {
-  width: 83.2%;
-}
-.screen[data-lighting-expanded='true'] .light-off {
-  left: 87%;
-  width: 11%;
-}
 /* In the quiet view, room information fills the upper right while the clock
    and light controls keep their place. The Bed overlay remains clear. */
-.screen[data-lighting-expanded='true'] .presence-count-button {
-  left: 65.04%;
-  top: 6%;
-  width: 19.5%;
-}
 .screen[data-lighting-expanded='true'] .environment-grid,
 .screen[data-role='bed'][data-lighting-expanded='true'] .environment-grid {
-  left: 65.04%;
-  top: 15.33%;
-  width: 33%;
-  height: 26%;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 6px 16px;
-}
-.screen[data-lighting-expanded='true'] .metric-value {
-  font-size: 34px;
-  line-height: 38px;
 }
 /* Routine shortcuts occupy the space vacated by the room information. */
-.screen[data-lighting-expanded='true'] .context-strip,
-.screen[data-lighting-expanded='true'] .bedtime-dock {
-  left: 1.95%;
-  top: 31.33%;
-  width: 60%;
-  height: 56px;
-  max-height: 56px;
-  align-items: center;
-}
 .screen[data-lighting-expanded='true'] .context-strip {
-  flex-direction: row;
-  align-items: center;
   gap: 8px;
 }
 .screen[data-lighting-expanded='true'] .context-copy {
   flex: 1 1 auto;
 }
-.screen[data-lighting-expanded='true'] .context-copy strong,
-.screen[data-lighting-expanded='true'] .context-copy span {
-  -webkit-line-clamp: 1;
-}
-.screen[data-lighting-expanded='true'] .bedtime-dock {
-  flex-wrap: nowrap;
-}
 
 /* Fit each camera image in its own native proportions, without cropping. */
 .screen .camera-panel {
-  height: calc(88% - 92px);
   overflow: hidden;
 }
 .screen .camera-frame {
-  flex: 0 1 auto;
-  width: 100%;
-  min-height: 100px;
   align-self: center;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
 }
 .screen .camera-frame img {
-  position: static;
-  width: auto;
-  height: auto;
   max-width: 100%;
   max-height: calc(88vh - 168px);
-  object-fit: contain;
 }
 .screen[data-camera-visible='true'] .music-section .music-feature,
 .screen[data-camera-visible='true'] .music-section .music-volume-policy,
@@ -2693,16 +1482,9 @@ h2 {
    tapping the same button still requests a correction to one person. */
 .screen .presence-count-button,
 .screen[data-lighting-expanded='true'] .presence-count-button {
-  width: 64px;
-  height: 48px;
-  padding: 4px 8px;
-  gap: 4px;
   justify-content: center;
-  border-radius: 24px;
 }
 #presence-count-value {
-  font-size: 19px;
-  line-height: 24px;
   font-variant-numeric: tabular-nums;
 }
 .presence-copy {
@@ -2786,9 +1568,6 @@ h2 {
 .screen .volume-authority {
   background: var(--ground);
 }
-.screen .light-off {
-  background: #101010;
-}
 
 /* Spotify's mark replaces only the reported Spotify source label. */
 #music-source[data-spotify='true'] {
@@ -2826,15 +1605,10 @@ h2 {
   --ink-3: rgba(238, 241, 232, 0.42);
   --quiet: rgba(238, 241, 232, 0.64);
   --muted: rgba(238, 241, 232, 0.42);
-  --glass: rgba(238, 241, 232, 0.055);
-  --glass-2: rgba(238, 241, 232, 0.09);
   --glass-3: rgba(238, 241, 232, 0.14);
   --hair: rgba(238, 241, 232, 0.08);
-  --ground: #141c1b;
-  --panel: #1c2523;
   --surface: #1c2523;
   --surface-raised: #26302e;
-  --accent: #e7bc78;
   --accent-contrast: #241d12;
   --volume-level: 0;
   --move: 0.55s cubic-bezier(0.2, 0.9, 0.25, 1);
@@ -2844,44 +1618,21 @@ h2 {
   margin: 0;
   overflow: hidden;
   font-family: system-ui, sans-serif;
-  background:
-    radial-gradient(
-      60% 90% at 96% 0%,
-      var(--art-raised, transparent),
-      transparent 70%
-    ),
-    radial-gradient(70% 80% at 0% 110%, rgba(231, 188, 120, 0.1), transparent),
-    var(--ground);
 }
 #app-root[data-role='desk'] {
   --W: 960px;
   --rw: 340px;
-  --accent: #a4c7d2;
   --accent-contrast: #10232a;
-}
-#app-root[data-time='night'] {
-  --ground: #0f1514;
-  --panel: #161d1c;
-  --ink: #e8dfcd;
-  --ink-2: rgba(232, 223, 205, 0.6);
-  --ink-3: rgba(232, 223, 205, 0.4);
-  --quiet: rgba(232, 223, 205, 0.6);
-  --muted: rgba(232, 223, 205, 0.4);
 }
 #app-root[data-role='bed'][data-time='night'] {
   --ground: #0b0f0e;
   --panel: #121817;
-  --accent: #b8955e;
 }
 /* Nothing plays and no camera shows: music narrows, the room gets the space. */
 #app-root[data-lighting-expanded='true'] {
   --rw: 248px;
 }
-#app-root[data-role='desk'][data-lighting-expanded='true'] {
-  --rw: 248px;
-}
 #app-root button {
-  font-family: inherit;
   -webkit-tap-highlight-color: transparent;
 }
 #app-root button:active:not(:disabled) {
@@ -2892,7 +1643,6 @@ h2 {
 /* ── Header: date over the clock, air on one line, people in a capsule ── */
 #app-root .clock-date {
   left: 22px;
-  top: 26px;
   width: auto;
   font-size: 18px;
   line-height: 24px;
@@ -2907,7 +1657,6 @@ h2 {
   top: 52px;
   width: auto;
   font-size: 104px;
-  line-height: 100px;
   font-weight: 400;
   letter-spacing: -0.045em;
   color: var(--ink);
@@ -3013,19 +1762,11 @@ h2 {
 #app-root .scene-grid,
 #app-root[data-lighting-expanded='true'] .scene-grid {
   left: var(--lx);
-  top: 222px;
   width: var(--lw);
-  height: 278px;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   grid-auto-rows: minmax(0, 1fr);
   gap: 10px;
   transition: width var(--move);
-}
-#app-root[data-scene-layout='row'] .scene-grid {
-  height: 204px;
-}
-#app-root .scene-grid[data-paged='true'] {
-  height: 150px;
 }
 #app-root .screen .scene-button,
 #app-root .scene-button,
@@ -3034,28 +1775,14 @@ h2 {
   padding: 16px 16px 15px;
   border: 0;
   border-radius: 22px;
-  background: var(--glass);
   box-shadow: inset 0 0 0 1px var(--hair);
   color: var(--ink);
-  transition:
-    background 0.35s,
-    box-shadow 0.35s,
-    color 0.35s,
-    transform 0.15s;
 }
 #app-root .scene-grid[data-count='1'] .scene-button {
   grid-column: span 6;
 }
 #app-root .scene-grid[data-count='2'] .scene-button,
 #app-root .scene-grid[data-count='4'] .scene-button {
-  grid-column: span 3;
-}
-#app-root .scene-grid[data-count='5'] .scene-button:nth-child(n + 4) {
-  grid-column: span 2;
-}
-#app-root[data-scene-layout='row']
-  .scene-grid[data-count='5']
-  .scene-button:nth-child(n + 4) {
   grid-column: span 3;
 }
 #app-root .scene-icon {
@@ -3145,15 +1872,8 @@ h2 {
 /* Släck shares the pause button's language: the light round button. */
 #app-root .light-off,
 #app-root[data-lighting-expanded='true'] .light-off {
-  left: calc(var(--lx) + (var(--lw) - 20px) * 2 / 3 + 20px);
-  top: 366px;
-  width: calc((var(--lw) - 20px) / 3);
-  height: 134px;
-  padding: 16px 16px 15px;
   border: 0;
-  border-radius: 22px;
   background: var(--glass-2);
-  box-shadow: inset 0 0 0 1px var(--hair);
   color: var(--ink);
   transition:
     left var(--move),
@@ -3161,8 +1881,6 @@ h2 {
     background 0.3s;
 }
 #app-root .light-off .scene-icon {
-  width: 42px;
-  height: 42px;
   color: #18201f;
 }
 #app-root .light-off .scene-icon::before {
@@ -3179,36 +1897,12 @@ h2 {
 #app-root .light-off[aria-pressed='true'] .scene-icon::before {
   background: var(--glass-3);
 }
-/* Other scene counts: Släck becomes a full-width row under the scenes. */
-#app-root[data-scene-layout='row'] .light-off {
-  left: var(--lx);
-  top: 438px;
-  width: var(--lw);
-  height: 66px;
-  padding: 0 22px 0 9px;
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 14px;
-  border-radius: 33px;
-}
-#app-root[data-scene-layout='row'] .light-off .scene-icon {
-  width: 48px;
-  height: 48px;
-}
-#app-root[data-scene-layout='row'] .light-off .scene-copy {
-  width: auto;
-  margin: 0;
-}
 #app-root .scene-pagination,
 #app-root[data-lighting-expanded='true'] .scene-pagination {
   left: var(--lx);
   top: 382px;
   width: var(--lw);
   height: 48px;
-}
-#app-root[data-scene-layout='row'] .scene-pagination {
-  top: 382px;
 }
 #app-root .scene-pagination button,
 #app-root .context-pagination button,
@@ -3306,7 +2000,6 @@ h2 {
   display: none;
 }
 #app-root .music-details-button {
-  display: block;
   position: absolute;
   left: calc(var(--lx) + var(--lw) - 196px);
   top: 520px;
@@ -3334,10 +2027,8 @@ h2 {
 #app-root .camera-choices[hidden],
 #app-root .music-section[data-camera='true'] .camera-choices {
   position: absolute;
-  left: var(--lx);
   top: 520px;
   right: auto;
-  width: auto;
   height: 60px;
   display: flex;
   gap: 4px;
@@ -3358,7 +2049,6 @@ h2 {
   min-width: 0;
   height: 52px;
   min-height: 0;
-  padding: 0 20px 0 9px;
   border: 0;
   border-radius: 26px;
   background: transparent;
@@ -3413,7 +2103,6 @@ h2 {
   overflow: hidden;
   opacity: 1;
   visibility: visible;
-  background: var(--panel);
   box-shadow: inset 0 0 0 1px var(--hair);
   transition:
     left var(--move),
@@ -3458,20 +2147,9 @@ h2 {
   -webkit-mask-image: none;
   mask-image: none;
 }
-#app-root .music-feature::after {
-  background: linear-gradient(
-    to bottom,
-    rgba(18, 24, 23, 0.35) 0%,
-    transparent 22%,
-    transparent 38%,
-    rgba(18, 24, 23, 0.82) 70%,
-    rgba(18, 24, 23, 0.96) 100%
-  );
-}
 #app-root .music-section .music-now-playing {
   left: 20px;
   top: auto;
-  bottom: 150px;
   width: calc(100% - 40px);
   height: auto;
 }
@@ -3496,44 +2174,21 @@ h2 {
 /* Source switch: top left of the sleeve, clear of the Bed overlay. */
 #app-root .music-presets {
   position: absolute;
-  left: calc(var(--rx) + 16px);
-  top: 36px;
   right: auto;
-  width: auto;
-  height: 42px;
   display: flex;
-  gap: 0;
-  padding: 3px;
-  border-radius: 21px;
-  background: rgba(0, 0, 0, 0.28);
-  box-shadow: inset 0 0 0 1px var(--hair);
   pointer-events: auto;
   z-index: 2;
   transition: left var(--move);
 }
 #app-root .music-preset-button {
-  height: 36px;
   min-height: 0;
-  padding: 0 13px;
   border: 0;
-  border-radius: 18px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 14px;
-  font-weight: 500;
   white-space: nowrap;
-}
-#app-root .music-preset-button[aria-pressed='true'] {
-  border: 0;
-  background: rgba(238, 241, 232, 0.92);
-  color: #18201f;
-  font-weight: 600;
 }
 /* The island: Automatisk/Manuell and play/pause in one capsule. */
 #app-root .music-section .music-volume-policy {
   position: absolute;
   left: calc(var(--rx) + 14px);
-  top: 458px;
   width: calc(var(--rw) - 28px);
   height: 76px;
   padding: 8px 90px 8px 8px;
@@ -3566,13 +2221,8 @@ h2 {
   color: var(--ink-2);
   font-size: 16px;
   font-weight: 500;
-  transition:
-    background 0.3s,
-    color 0.3s;
 }
 #app-root .volume-authority button[aria-pressed='true'] {
-  border: 0;
-  background: var(--accent);
   color: var(--accent-contrast);
   font-weight: 600;
 }
@@ -3588,7 +2238,6 @@ h2 {
 }
 #app-root .play-button {
   left: calc(var(--rx) + var(--rw) - 14px - 69px);
-  top: 465px;
   right: auto;
   width: 62px;
   height: 62px;
@@ -3600,9 +2249,6 @@ h2 {
   color: #18201f;
   z-index: 3;
   overflow: visible;
-  transition:
-    left var(--move),
-    top var(--move);
 }
 /* The ring shows how far into the track or video playback is. */
 @property --progress {
@@ -3694,10 +2340,7 @@ h2 {
 #app-root[data-music-visible='false'] .volume-control {
   display: block;
   position: absolute;
-  left: calc(var(--rx) + 24px);
-  top: 548px;
   right: auto;
-  width: calc(var(--rw) - 48px);
   height: 4px;
   padding: 0;
   border-radius: 2px;
@@ -3733,24 +2376,11 @@ h2 {
 #app-root[data-volume-notice='true'] .volume-control {
   display: none;
 }
-#app-root[data-volume-notice='true'] .music-section .music-now-playing {
-  top: auto;
-  bottom: 176px;
-}
 
 /* ── Nothing playing: a resting record, a title and two source buttons ── */
 #app-root[data-music-visible='false'] .music-artwork,
 #app-root[data-music-visible='false'] .music-feature::after {
   display: none;
-}
-#app-root[data-music-visible='false'] .music-feature {
-  background:
-    radial-gradient(
-      90% 50% at 50% 26%,
-      rgba(238, 241, 232, 0.07),
-      transparent 70%
-    ),
-    rgba(238, 241, 232, 0.04);
 }
 #app-root[data-music-visible='false'] .music-feature::before {
   content: '';
@@ -3795,7 +2425,6 @@ h2 {
   height: 128px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr 1fr;
   gap: 8px;
   padding: 0;
   background: none;
@@ -3813,7 +2442,6 @@ h2 {
   background: var(--glass-2);
   color: var(--ink);
   font-size: 17px;
-  font-weight: 600;
   text-align: left;
 }
 #app-root[data-music-visible='false'] .music-preset-button::before {
@@ -3870,9 +2498,6 @@ h2 {
   right: auto;
   top: 20px;
   width: var(--rw);
-  height: auto;
-  padding: 8px;
-  gap: 4px;
   border-radius: 30px;
   background: rgba(28, 37, 35, 0.98);
   box-shadow: inset 0 0 0 1px var(--hair);
@@ -3889,50 +2514,24 @@ h2 {
 #app-root .camera-frame {
   order: -1;
   flex: none;
-  width: 100%;
-  aspect-ratio: 16 / 9;
   min-height: 0;
-  border-radius: 22px;
-  overflow: hidden;
-  background: #0e1314;
   align-items: center;
 }
 #app-root .camera-frame img {
-  width: 100%;
-  height: 100%;
-  max-height: none;
-  object-fit: contain;
   image-rendering: auto;
   filter: contrast(1.04) saturate(1.06);
+  max-height: none;
 }
 #app-root .camera-caption {
   flex: none;
-  min-height: 52px;
-  padding: 0 0 0 8px;
   align-items: center;
-}
-#app-root .camera-caption strong {
-  font-size: 16px;
-  line-height: 20px;
 }
 #app-root .camera-caption span:not(#camera-countdown) {
   font-size: 12.5px;
   color: var(--ink-2);
 }
 #app-root .camera-caption button {
-  min-width: 0;
-  height: 48px;
-  min-height: 0;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 24px;
-  background: var(--glass-2);
-  color: var(--ink);
-  font-size: 15px;
   font-weight: 600;
-}
-#app-root .camera-status {
-  display: none;
 }
 /* Music becomes a compact card under the camera; pause and authority stay. */
 #app-root[data-stacked='true'] .music-section .music-feature {
@@ -3946,15 +2545,12 @@ h2 {
   width: 72px;
   height: 72px;
   border-radius: 16px;
-  overflow: hidden;
 }
 #app-root[data-stacked='true'] .music-feature::after {
   display: none;
 }
 #app-root[data-stacked='true'] .music-section .music-now-playing {
-  display: flex;
   left: 100px;
-  top: 22px;
   bottom: auto;
   width: calc(100% - 180px);
 }
@@ -3968,7 +2564,6 @@ h2 {
 }
 #app-root[data-stacked='true'] .music-section .music-volume-policy {
   display: block;
-  top: 404px;
   height: 66px;
   padding: 3px;
   background: none;
@@ -3979,21 +2574,12 @@ h2 {
 }
 #app-root[data-stacked='true'] .play-button {
   left: calc(var(--rx) + var(--rw) - 14px - 58px);
-  top: 316px;
   width: 58px;
   height: 58px;
 }
-#app-root[data-stacked='true'] .volume-control {
-  top: 476px;
-}
 #app-root[data-stacked='true'] .music-presets {
   left: calc(var(--rx) + 14px);
-  top: 522px;
   width: calc(var(--rw) - 28px);
-  height: 44px;
-}
-#app-root[data-stacked='true'] .music-preset-button {
-  flex: 1;
 }
 #app-root[data-stacked='true'][data-music-visible='false']
   .music-feature::before {
@@ -4197,6 +2783,11 @@ body {
   --art-glow-soft: rgba(164, 199, 210, 0.05);
 }
 #app-root[data-time='night'] {
+  --ink: #e8dfcd;
+  --ink-2: rgba(232, 223, 205, 0.6);
+  --ink-3: rgba(232, 223, 205, 0.4);
+  --quiet: rgba(232, 223, 205, 0.6);
+  --muted: rgba(232, 223, 205, 0.4);
   --art-deep: #0f1514;
   --art-panel: #161d1c;
 }
@@ -4243,7 +2834,6 @@ body {
   z-index: 0;
 }
 #app-root .music-presets::before {
-  border-radius: 18px;
   background: rgba(238, 241, 232, 0.92);
 }
 #app-root .volume-authority[data-selected='1']::before,
@@ -4266,9 +2856,6 @@ body {
 #app-root .music-preset-button[aria-pressed='true'] {
   background: transparent;
 }
-#app-root .music-presets {
-  width: 212px;
-}
 #app-root .music-presets .music-preset-button {
   flex: 1 1 0;
 }
@@ -4290,7 +2877,6 @@ body {
 #app-root .scene-button,
 #app-root .scene-button[data-icon='true'] {
   background-color: var(--glass);
-  background-image: none;
   transition:
     background-color 0.5s ease,
     box-shadow 0.5s ease,
@@ -4483,32 +3069,16 @@ body {
   animation: redesign-fade-in 0.8s ease;
 }
 
-/* The source switch belongs to what is playing: a small segmented control
-   under the title, the same family as Automatisk/Manuell, off the artwork. */
-#app-root .music-section .music-now-playing {
-  bottom: 196px;
-}
 #app-root[data-volume-notice='true'] .music-section .music-now-playing {
   bottom: 222px;
 }
 #app-root .music-presets {
-  left: calc(var(--rx) + 18px);
-  top: 394px;
-  width: 210px;
-  height: 36px;
-  padding: 3px;
   border-radius: 18px;
-  background: rgba(0, 0, 0, 0.24);
-  box-shadow: inset 0 0 0 1px var(--hair);
 }
 #app-root .music-presets::before {
   border-radius: 15px;
 }
 #app-root .music-preset-button {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 15px;
-  font-size: 13.5px;
   font-weight: 600;
 }
 #app-root #music-source[data-spotify='true'] {
@@ -4519,7 +3089,6 @@ body {
   display: flex;
   position: absolute;
   left: 16px;
-  top: 52px;
   align-items: center;
   gap: 26px;
 }
@@ -4532,19 +3101,12 @@ body {
   position: static;
   margin-top: 8px;
 }
-/* Role and night rules above set --accent directly; the theme owns it now. */
-#app-root[data-role='desk'],
-#app-root[data-role='bed'][data-time='night'] {
-  --accent: var(--art-accent);
-}
 
 /* Source switch, quiet edition: the current source needs no button. Only the
    other source is offered, as a small chip at the end of the volume row,
    under the controls and away from the artwork. */
 #app-root[data-music-visible='true'] .music-presets {
   left: auto;
-  right: calc(var(--W) - var(--rx) - var(--rw) + 16px);
-  top: 536px;
   width: auto;
   height: 28px;
   padding: 0;
@@ -4562,14 +3124,12 @@ body {
   align-items: center;
   gap: 6px;
   height: 28px;
-  min-height: 0;
   padding: 0 11px 0 9px;
   border-radius: 14px;
   background: var(--glass);
   box-shadow: inset 0 0 0 1px var(--hair);
   color: var(--ink-2);
   font-size: 12.5px;
-  font-weight: 600;
   animation: redesign-fade-in 0.5s ease;
 }
 #app-root[data-music-visible='true'] .music-preset-button::before {
@@ -4585,38 +3145,15 @@ body {
 #app-root[data-music-visible='true'] .music-preset-button[aria-pressed='true'] {
   display: none;
 }
-/* The volume bar leaves room for the chip; with no known source, both chips. */
-#app-root[data-music-visible='true'] .volume-control {
-  width: calc(var(--rw) - 48px - 128px);
-}
-#app-root[data-music-visible='true'][data-music-source='none'] .volume-control {
-  width: calc(var(--rw) - 48px - 196px);
-}
-#app-root[data-music-visible='true'] .music-section .music-now-playing {
-  bottom: 150px;
-}
-#app-root[data-music-visible='true'][data-volume-notice='true']
-  .music-section
-  .music-now-playing {
-  bottom: 176px;
-}
 /* With a camera open the compact card offers the other source the same way. */
 #app-root[data-stacked='true'][data-music-visible='true'] .music-presets {
-  right: auto;
-  left: calc(var(--rx) + 14px);
-  top: 522px;
   height: 44px;
-  width: calc(var(--rw) - 28px);
 }
 #app-root[data-stacked='true'][data-music-visible='true'] .music-preset-button {
   flex: 1;
-  justify-content: center;
   height: 44px;
   border-radius: 22px;
   font-size: 14px;
-}
-#app-root[data-stacked='true'][data-music-visible='true'] .volume-control {
-  width: calc(var(--rw) - 48px);
 }
 #app-root[data-stacked='true'][data-music-visible='true']
   .music-section
@@ -4680,7 +3217,6 @@ body {
 }
 #app-root[data-stacked='true'][data-music-visible='true'] .volume-control,
 #app-root[data-stacked='true'] .volume-control {
-  left: calc(var(--rx) + 22px);
   top: 491px;
   width: calc(var(--rw) - 44px);
 }
@@ -4705,16 +3241,11 @@ body {
 }
 #app-root .camera-panel {
   gap: 8px;
-  padding: 8px 8px 6px;
-}
-#app-root .camera-caption {
-  min-height: 48px;
 }
 /* One camera card height on both Hubs, so the music card always starts 12 px
    below it; Desk's narrower column letterboxes a 16:9 image slightly. */
 #app-root .camera-frame {
   aspect-ratio: auto;
-  height: 200px;
 }
 
 /* ── Camera, clean edition ──
@@ -4755,8 +3286,8 @@ body {
   object-fit: contain;
 }
 #app-root .camera-frame img {
-  max-height: none;
   animation: redesign-fade-in 0.45s ease;
+  max-height: none;
 }
 #app-root #camera-placeholder {
   position: absolute;
@@ -4868,32 +3399,10 @@ body {
   display: none;
 }
 
-/* ── Wide artwork (video thumbnails): a gentle 3:2 crop that fills more of
-   the sleeve and melts into its blurred copy instead of ending on a line. */
-#app-root .music-artwork[data-aspect='wide'] img {
-  aspect-ratio: 3 / 2;
-  height: auto;
-  object-fit: cover;
-  -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 45%, transparent 100%);
-}
-#app-root .music-artwork[data-aspect='wide']::before {
-  filter: blur(30px) saturate(1.35) brightness(0.72);
-}
-#app-root .music-artwork[data-aspect='square'] img {
-  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
-}
-#app-root[data-stacked='true'] .music-artwork[data-aspect] img {
-  aspect-ratio: auto;
-  height: 100%;
-  -webkit-mask-image: none;
-  mask-image: none;
-}
 #app-root .camera-caption > div {
   flex-direction: row;
-  width: auto;
   max-width: calc(100% - 64px);
+  width: auto;
 }
 #app-root .camera-caption strong {
   overflow: hidden;
@@ -4908,14 +3417,10 @@ body {
    whole inside it, with their own blur filling the rest. Baked-in black bars
    are trimmed in display.js before any of this. */
 #app-root .music-artwork[data-aspect] img {
-  width: 100%;
-  height: auto;
   max-height: none;
   object-position: center;
   -webkit-mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
-}
-#app-root .music-artwork[data-aspect] img {
   object-fit: cover;
 }
 #app-root .music-artwork[data-aspect='tall'] img {
@@ -4923,9 +3428,6 @@ body {
 }
 #app-root .music-artwork[data-aspect='square'] img {
   aspect-ratio: 1 / 1;
-}
-#app-root .music-artwork[data-aspect='wide'] img {
-  aspect-ratio: 3 / 2;
 }
 #app-root .music-artwork[data-aspect='panorama'] img,
 #app-root .music-artwork[data-aspect='strip'] img {
@@ -5251,9 +3753,6 @@ button[data-pointer-pressed]:not(:disabled) {
     color 0.3s ease,
     box-shadow 0.3s ease;
 }
-#app-root .print-light[hidden] {
-  display: none;
-}
 #app-root .print-light svg {
   width: 22px;
   height: 22px;
@@ -5314,9 +3813,6 @@ button[data-pointer-pressed]:not(:disabled) {
   white-space: nowrap;
   background: rgba(14, 19, 20, 0.7);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
-}
-#app-root .activity-swap[hidden] {
-  display: none;
 }
 #app-root .activity-swap > span:last-child {
   overflow: hidden;

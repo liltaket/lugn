@@ -81,7 +81,7 @@ pub struct Lease {
     pub resume_token: String,
     pub expires_at_ms: u64,
 }
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub player: String,
     pub player_instance_id: String,
@@ -128,14 +128,24 @@ pub struct Context {
     pub session_id: String,
     pub connection_id: String,
 }
-pub struct Delivery {
-    pub command: Command,
+/// A command as it arrived: when, and whether the broker delivered it retained.
+/// Display requests (DISPLAY v1) use the same envelope.
+pub struct Delivery<C = Command> {
+    pub command: C,
     pub retained: bool,
     pub received_at: Instant,
     pub received_at_ms: u64,
 }
-impl Delivery {
-    pub fn new(command: Command, retained: bool) -> Self {
+pub trait Expiring {
+    fn expires_at_ms(&self) -> u64;
+}
+impl Expiring for Command {
+    fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+}
+impl<C: Expiring> Delivery<C> {
+    pub fn new(command: C, retained: bool) -> Self {
         Self {
             command,
             retained,
@@ -147,7 +157,7 @@ impl Delivery {
         self.received_at
             + Duration::from_millis(
                 self.command
-                    .expires_at_ms
+                    .expires_at_ms()
                     .saturating_sub(self.received_at_ms)
                     .min(15_000),
             )

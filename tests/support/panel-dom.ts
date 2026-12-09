@@ -119,6 +119,7 @@ export function loadSettingsPanel<Overview>(
     Set,
     RegExp,
   });
+  runBrowserScript(context, 'web/panel-kit.js');
   runBrowserScript(context, script);
   return {
     get,
