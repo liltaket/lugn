@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { tomorrowStockholm } from '../dist/core/routines.js';
 import { readFile } from 'node:fs/promises';
 import { lightingFeedbackMatches } from '../dist/core/lighting-feedback.js';
+import { pickDuoLine } from '../dist/core/duolingo.js';
 
 const root = new URL('../', import.meta.url);
 const fixture = JSON.parse(
@@ -230,6 +231,44 @@ function snapshot(scenario) {
           : null,
       };
     }
+    // `duo`, `duo-2` … `duo-5`: Duo peeking in at that stage of the evening,
+    // with a random line of that stage, for ten minutes; `duo-5-print` and
+    // `duo-5-idle` show him on Hem without the large cover.
+    if (scenario.startsWith('duo')) {
+      const stage = Number(scenario.slice(4, 5)) || 1;
+      // The minutes left until midnight at the start of each stage.
+      const left = [240, 150, 90, 60, 27][stage - 1];
+      const copy = pickDuoLine(stage, 312, Math.random, new Set(), left);
+      if (scenario.endsWith('-print')) data.printer = printing();
+      if (scenario.endsWith('-idle'))
+        data.state.music.devices['music.room'].observed.playback = 'idle';
+      data.duolingo = {
+        version: 1,
+        enabled: true,
+        source: 'duolingo',
+        status: 'pending',
+        streak: 312,
+        checkedAt: data.generatedAt - 120_000,
+        error: null,
+        gate: 'ready',
+        stage,
+        nudge: {
+          id: 1,
+          stage,
+          title: copy.title,
+          message: copy.message,
+          startedAt: data.generatedAt,
+          until: data.generatedAt + 600_000,
+          streakEndsAt: data.generatedAt + left * 60_000 - 17_000,
+          test: false,
+        },
+        nextAt: data.generatedAt + 60 * 60_000,
+        snoozedUntil: null,
+        dismissedToday: false,
+        window: { from: '20:00', until: '24:00' },
+        light: null,
+      };
+    }
     if (scenario === 'many')
       data.scenes.push(
         ...Array.from({ length: 7 }, (_, index) => ({
@@ -442,6 +481,14 @@ const server = createServer(async (request, response) => {
         'camera-print',
         'camera-print-solo',
         'print-desk',
+        'duo',
+        'duo-2',
+        'duo-3',
+        'duo-4',
+        'duo-5',
+        'duo-5-print',
+        'duo-5-idle',
+        'duo-5-desk',
         'camera-print-desk',
         'seek',
         'optical',
@@ -595,6 +642,32 @@ const server = createServer(async (request, response) => {
         scenarios.get(scenario) ??
         (snapshot(scenario), scenarios.get(scenario));
       const player = data.state.music.devices['music.room'];
+      if (route === 'display-api/duolingo') {
+        const duo = data.duolingo;
+        if (!duo) return sendJson(response, 404, {});
+        if (body.action === 'check') {
+          duo.status = 'done';
+          duo.streak += 1;
+          duo.checkedAt = data.generatedAt + Date.now() - startedAt;
+          duo.nudge = null;
+        } else if (['snooze', 'dismiss', 'stop'].includes(body.action))
+          duo.nudge = null;
+        else if (body.action === 'test') {
+          const now = data.generatedAt + Date.now() - startedAt;
+          const stage = body.stage ?? 1;
+          duo.nudge = {
+            ...pickDuoLine(stage, duo.streak, Math.random),
+            id: (duo.nudge?.id ?? 0) + 1,
+            stage,
+            startedAt: now,
+            until: now + 20_000,
+            test: true,
+          };
+        }
+        data.state.revision++;
+        data.deliveryRevision++;
+        return sendJson(response, 200, { duolingo: duo });
+      }
       if (route === 'display-api/bedtime') {
         if (body.expectedGeneration !== data.routines.generation)
           return sendJson(response, 409, { error: 'routines_changed' });
@@ -728,6 +801,19 @@ const server = createServer(async (request, response) => {
               'photos-page.js',
               'hub-history.js',
               'hub-probe.js',
+              'hub-policy.js',
+              'presence-chip.css',
+              'presence-chip.js',
+              'duo-peek.css',
+              'duo-peek.js',
+              'greeting-page.css',
+              'greeting-page.js',
+              'computer-page.css',
+              'computer-page.js',
+              'settings-page.css',
+              'settings-page.js',
+              'wake-page.css',
+              'wake-page.js',
               'dial-overlay.css',
               'dial-overlay.js',
             ].includes(route)
@@ -763,6 +849,6 @@ const server = createServer(async (request, response) => {
 });
 server.listen(port, '127.0.0.1', () =>
   console.log(
-    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics)`,
+    `Simulated Hub only: http://127.0.0.1:${port}/bed/ (desk, morning, running, legacy, art-error, many, print, print-solo, print-paused, print-prep, print-done, print-long, camera, camera-print, camera-print-solo, seek, optical, lyrics, duo, duo-2 … duo-5)`,
   ),
 );

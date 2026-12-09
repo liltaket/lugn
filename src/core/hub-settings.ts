@@ -18,6 +18,12 @@ export const HubSettingsSchema = z
     away: z.boolean(),
     /** Whether the monitor bar's rear light shows the playing artwork. */
     musicLight: z.boolean().default(true),
+    /**
+     * Whether the Duolingo reminder runs (docs/DUOLINGO.md). Absent means on;
+     * the key is written only once someone switches it, so a file that never
+     * did stays readable by builds without the reminder.
+     */
+    duolingo: z.boolean().optional(),
   })
   .strict();
 export type HubSettings = z.output<typeof HubSettingsSchema>;
