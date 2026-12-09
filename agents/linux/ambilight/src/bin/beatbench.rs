@@ -179,6 +179,7 @@ fn main() -> Result<()> {
                 odf_out.extend(o.band8);
                 odf_out.extend(o.lin);
                 odf_out.extend(a.rise());
+                odf_out.extend([o.beat_body, o.beat_attack]);
             }
             for e in a.events() {
                 if seen.insert(e.id) {
@@ -191,7 +192,7 @@ fn main() -> Result<()> {
             if a.last_grid_beat.0 != last_number {
                 last_number = a.last_grid_beat.0;
                 let st = a.state();
-                beat_diag.push(json!({"t": a.last_grid_beat.1 / 1_000.0, "conf": st.beat_confidence, "bpm": st.bpm, "bar": st.bar_confidence, "terms": a.beat_diag().to_vec()}));
+                beat_diag.push(json!({"t": a.last_grid_beat.1 / 1_000.0, "conf": st.beat_confidence, "bpm": st.bpm, "bar": st.bar_confidence, "terms": a.beat_diag().to_vec(), "factors": a.beat_factors().to_vec()}));
             }
             if a.bar_diag.0 != last_bar {
                 last_bar = a.bar_diag.0;
@@ -221,7 +222,8 @@ fn main() -> Result<()> {
         std::fs::write(p, &lgau_out)?;
     }
     if let Some(p) = &odf_path {
-        // Little-endian f32 rows: kick snare hat note beat band8[8] lin[4] rise[bands].
+        // Little-endian f32 rows: kick snare hat note beat band8[8] lin[4] rise[bands]
+        // beat_body beat_attack.
         let bytes: Vec<u8> = odf_out.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(p, bytes)?;
         eprintln!("odf row length {}", odf_out.len() as u64 / frame.max(1));

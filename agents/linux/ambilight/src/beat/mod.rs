@@ -378,6 +378,10 @@ impl Analyser {
             t_ms,
             id,
         };
+        if matches!(kind, EventType::Kick | EventType::Snare) {
+            // Event time back to the tracker's 100 fps frame (see `frame`).
+            self.tracker.drum(t_ms / 10.0, e.strength);
+        }
         self.events.insert(0, e);
         self.events.truncate(4);
         self.history.push(e);
@@ -751,7 +755,7 @@ impl Analyser {
         let now = self.now_ms();
         let tau_ms = 60_000.0 / self.tracker.bpm as f64;
         let ms_per_frame100 = 10.0;
-        let next = match self.tracker.next_beat {
+        let next = match self.tracker.next_beat() {
             Some(f) => (f * 2.0 + 2.0) * 5.0 - DETECT_OFFSET_MS,
             None => self
                 .pending_beat
@@ -833,8 +837,13 @@ impl Analyser {
     }
 
     /// The terms of the tracker's last confidence update.
-    pub fn beat_diag(&self) -> [f32; 8] {
+    pub fn beat_diag(&self) -> [f32; 12] {
         self.tracker.diag
+    }
+
+    /// The factors of the tracker's last confidence update.
+    pub fn beat_factors(&self) -> [f32; 12] {
+        self.tracker.factors
     }
 
     pub fn tracker_bpm(&self) -> f32 {

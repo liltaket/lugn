@@ -606,6 +606,194 @@ fn a_new_tempo_is_followed() {
     assert!(t.confidence > 0.5, "confidence {}", t.confidence);
 }
 
+/// Kick and snare on alternate beats from 0.5 s, hats on each of `div`
+/// even parts of the beat (`gain` hits each); returns the beat times (ms).
+fn drums_and_hats(
+    hits: &mut Vec<(f64, Hit)>,
+    bpm: f64,
+    secs: f64,
+    div: usize,
+    gain: usize,
+) -> Vec<f64> {
+    let beat = 60.0 / bpm;
+    let mut truth = Vec::new();
+    let mut t = 0.5;
+    let mut i = 0;
+    while t < secs - 0.5 {
+        truth.push(t * 1_000.0);
+        hits.push((t, if i % 2 == 0 { Hit::Kick } else { Hit::Snare }));
+        for s in 0..div {
+            for _ in 0..gain {
+                hits.push((t + beat * s as f64 / div as f64, Hit::Hat));
+            }
+        }
+        i += 1;
+        t += beat;
+    }
+    truth
+}
+
+#[test]
+fn sixteenth_hats_do_not_double_the_pulse() {
+    // 90 BPM, kick and snare on the beats, hats on every sixteenth: the
+    // model locks at 180 (every eighth has an onset, every sixteenth is
+    // allowed for), but every other of its beats carries a hat only.
+    let mut hits = Vec::new();
+    let truth = drums_and_hats(&mut hits, 90.0, 40.0, 4, 1);
+    let run = analyse(&render(&hits, 40.0, true));
+    let from = 20_000.0;
+    let late = run.states.iter().find(|s| s.now_ms >= from).unwrap();
+    assert!((late.bpm - 90.0).abs() < 3.0, "{:.1} BPM at 20 s", late.bpm);
+    let det: Vec<f64> = run
+        .beats
+        .iter()
+        .map(|b| b.0)
+        .filter(|t| *t >= from)
+        .collect();
+    let truth: Vec<f64> = truth.into_iter().filter(|t| *t >= from).collect();
+    let f = f_measure(&det, &truth, 40.0);
+    assert!(
+        f > 0.95,
+        "beat F at the pulse {f:.2} ({} beats for {})",
+        det.len(),
+        truth.len()
+    );
+    let end = run.states.last().unwrap();
+    assert!(
+        end.beat_confidence > 0.5,
+        "confidence {}",
+        end.beat_confidence
+    );
+    assert!(
+        (end.bpm - 90.0).abs() < 3.0,
+        "{:.1} BPM at the end",
+        end.bpm
+    );
+}
+
+#[test]
+fn a_triple_feel_is_not_trusted_in_twos() {
+    // 12/8: three hats to the beat. Two of them make a pulse at 1.5 times
+    // the tempo, which the model cannot tell from a straight beat with
+    // eighth notes; the accents can (they come every third hat).
+    for bpm in [100.0f64, 112.0, 120.0] {
+        let mut hits = Vec::new();
+        drums_and_hats(&mut hits, bpm, 40.0, 3, 2);
+        let run = analyse(&render(&hits, 40.0, true));
+        let late: Vec<&State> = run.states.iter().filter(|s| s.now_ms > 12_000.0).collect();
+        let wrong = late
+            .iter()
+            .filter(|s| {
+                let r = s.bpm as f64 / bpm;
+                s.beat_confidence >= 0.35 && (r - 1.0).abs() > 0.05 && (r - 0.5).abs() > 0.03
+            })
+            .count();
+        assert!(
+            (wrong as f64) < 0.1 * late.len() as f64,
+            "{bpm} BPM in 12/8: trusted at another tempo in {wrong} of {} states",
+            late.len()
+        );
+    }
+}
+
+#[test]
+fn drums_between_the_beats_end_a_hold() {
+    // 120 BPM; at 24 s kick and snare move half a beat while a loud chord
+    // stays on the old beats. The line holds at first (a stab between the
+    // beats would look the same), then gives way to where the drums are.
+    let beat = 0.5;
+    let mut hits = Vec::new();
+    let mut t = 0.5;
+    let mut i = 0;
+    while t < 59.5 {
+        let moved = t >= 24.0;
+        let at = if moved { t + beat / 2.0 } else { t };
+        hits.push((at, if i % 2 == 0 { Hit::Kick } else { Hit::Snare }));
+        hits.push((t, Hit::Hat));
+        hits.push((t + beat / 2.0, Hit::Hat));
+        if moved {
+            for k in 0..4 {
+                hits.push((t, Hit::Chord(k)));
+            }
+        }
+        i += 1;
+        t += beat;
+    }
+    let run = analyse(&render(&hits, 60.0, true));
+    let share = |from: f64, to: f64, phase: f64| {
+        let det: Vec<f64> = run
+            .beats
+            .iter()
+            .map(|b| b.0)
+            .filter(|t| *t >= from && *t < to)
+            .collect();
+        let on = det
+            .iter()
+            .filter(|d| {
+                let x = (*d - phase).rem_euclid(500.0);
+                x.min(500.0 - x) <= 50.0
+            })
+            .count();
+        on as f64 / det.len().max(1) as f64
+    };
+    assert!(share(12_000.0, 24_000.0, 0.0) > 0.95, "before the move");
+    let after = share(46_000.0, 59_000.0, 250.0);
+    assert!(after > 0.95, "on the drums after the move {after:.2}");
+    let end = run.states.last().unwrap();
+    assert!(
+        end.beat_confidence > 0.5,
+        "confidence {}",
+        end.beat_confidence
+    );
+}
+
+/// Runs the tracker on drums (body and attack) of height 1 on every beat
+/// at 120 BPM and a hit without either, of height `between`, on every
+/// half-beat; returns the share of beats on the drums, and the confidence.
+fn drums_with_hits_between(between: f32) -> (f64, f32) {
+    let mut t = tracker::Tracker::new();
+    let mut beats = Vec::new();
+    for f in 0..6_000usize {
+        let (sum, drum) = match f % 50 {
+            0 => (1.0, 1.0),
+            1 => (0.4, 0.4),
+            25 => (between, 0.0),
+            26 => (between * 0.4, 0.0),
+            _ => (0.02, 0.0),
+        };
+        let obs = tracker::BeatObs {
+            sum,
+            body: drum,
+            attack: drum,
+        };
+        if let Some(b) = t.push_obs(obs) {
+            beats.push(b.frame);
+        }
+    }
+    (on_grid(&beats, 3_000.0, 6_000.0, 0.0, 50.0), t.confidence)
+}
+
+#[test]
+fn louder_hits_between_the_beats_put_the_phase_in_doubt() {
+    // The model follows the drums. While what lies between them is the
+    // weaker, that grid is trusted; once it is clearly the louder, the
+    // music may as well be heard half a beat over, and it is not.
+    let (on, confidence) = drums_with_hits_between(0.7);
+    assert!(
+        on > 0.95 && confidence > 0.5,
+        "weaker between: on {on:.2}, confidence {confidence:.2}"
+    );
+    let (on, confidence) = drums_with_hits_between(1.3);
+    assert!(
+        on > 0.95,
+        "the model left the drums ({on:.2}): the test needs another pattern"
+    );
+    assert!(
+        confidence < 0.35,
+        "louder between: confidence {confidence:.2}"
+    );
+}
+
 #[test]
 fn silence_from_the_start() {
     let mut a = Analyser::new();
