@@ -6,3 +6,4 @@ agents/linux/hub-pointer/target
 agents/linux/ambilight/target
 dist-bench
 bench/results
+perf-results
