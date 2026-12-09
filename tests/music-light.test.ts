@@ -871,3 +871,34 @@ describe('the strip under the desk in the ambilight answer', () => {
     ).toBeNull();
   });
 });
+
+describe('half time', () => {
+  /** Local maxima of the level well above the calm look, in [from, to). */
+  const peaks = (frames: readonly Frame[], from: number, to: number) =>
+    frames.filter(
+      (f, i) =>
+        f.at >= from &&
+        f.at < to &&
+        i > 0 &&
+        i < frames.length - 1 &&
+        f.level > frames[i - 1]!.level &&
+        f.level >= frames[i + 1]!.level &&
+        f.level > calmLevel * 1.08,
+    ).length;
+  const dnb = simulate({ bpm: 174, durationMs: 9_000 });
+
+  it('puls at 174 BPM pulses on every other beat, at 120 on every beat', () => {
+    const half = run(dnb.datagrams, { mode: 'puls', from: 5, to: 9_000 });
+    const full = run(dnb.datagrams, {
+      mode: 'puls',
+      tuning: { halfTimeAboveBpm: 0 },
+      from: 5,
+      to: 9_000,
+    });
+    const beats = dnb.beats.filter((b) => b >= 3_000 && b < 8_000).length;
+    expect(peaks(full.frames, 3_000, 8_000)).toBeGreaterThanOrEqual(beats - 1);
+    const n = peaks(half.frames, 3_000, 8_000);
+    expect(n).toBeGreaterThanOrEqual(Math.floor(beats / 2) - 1);
+    expect(n).toBeLessThanOrEqual(Math.ceil(beats / 2) + 1);
+  });
+});

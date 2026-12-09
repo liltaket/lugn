@@ -505,7 +505,10 @@ the colour through the palette.
 (0.5: never more than 50 % above the calm look), `minLevel` (0.3: never
 under 30 % of it), `saturation` (1) and `hueShiftDeg` (0) for the colours a
 mode adds (not the calm look), `rotation` (`offset` 0..1 along the bar,
-`direction` 1 or −1, `beatsPerTurn`) for the turning modes, and `modes`:
+`direction` 1 or −1, `beatsPerTurn`) for the turning modes,
+`halfTimeAboveBpm` (140; 0 = never: faster music counts half time, so a beat
+layer pulses on the bar's 2 and 4, the snares in drum and bass, and drums on
+the beats between light nothing in that layer), and `modes`:
 per mode, `rest` and the numbers of its layers by name (`amount`,
 `attackMs`, `decayMs` or `decayBeats`, `quantize`, `minStrength`, `width`,
 …; the layer names are in `src/core/music-light/modes.ts`, e.g.

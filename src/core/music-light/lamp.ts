@@ -29,6 +29,12 @@ export type LampTuning = {
   /** Chroma and hue of the colours a program adds (not of the calm look). */
   saturation: number;
   hueShiftDeg: number;
+  /**
+   * Faster than this, the grid counts half time: `beat` layers fire on the
+   * bar's 2 and 4 (the snares in drum and bass), and the beats between
+   * become off-beats. 0 = never.
+   */
+  halfTimeAboveBpm: number;
   /** Replaces the rotate layers' turn: offset 0..1, direction, beats per turn. */
   rotation?: { offset?: number; direction?: 1 | -1; beatsPerTurn?: number };
   /** Overrides, applied in order (global first, then the lamp's). */
@@ -42,6 +48,7 @@ export const DEFAULT_LAMP_TUNING: LampTuning = {
   minLevel: 0.3,
   saturation: 1,
   hueShiftDeg: 0,
+  halfTimeAboveBpm: 140,
 };
 
 /** `liveness` takes this long to go from 0 to 1 and back. */
@@ -320,17 +327,51 @@ export class MusicLamp {
       const k = this.nextTick;
       this.nextTick += 1;
       const at = clock.timeOf(k / TICKS_PER_BEAT);
+      const half = this.halfTime();
       if (k % TICKS_PER_BEAT === 0) {
         const beat = k / TICKS_PER_BEAT;
-        this.onGrid('beat', beat, at);
         const bar = Math.round(clock.barPositionOf(beat)) % 4;
+        if (half) {
+          const strong = this.strongBeat(beat);
+          this.onGrid(
+            strong ? 'beat' : 'offbeat',
+            beat,
+            at,
+            Math.floor(beat / 2),
+          );
+        } else this.onGrid('beat', beat, at, beat);
         if (bar === 0 && clock.barWeight >= 0.5)
-          this.onGrid('downbeat', beat, at);
-      } else if (k % 2 === 0) this.onGrid('offbeat', k / TICKS_PER_BEAT, at);
+          this.onGrid('downbeat', beat, at, beat);
+      } else if (k % 2 === 0 && !half)
+        this.onGrid('offbeat', k / TICKS_PER_BEAT, at, k / TICKS_PER_BEAT);
     }
   }
 
-  private onGrid(trigger: LayerTrigger, beat: number, at: number): void {
+  /** Whether the grid counts half time now (see `halfTimeAboveBpm`). */
+  private halfTime(): boolean {
+    const limit = this.tuning.halfTimeAboveBpm;
+    const period = this.clock.periodMs;
+    return limit > 0 && period > 0 && 60_000 / period > limit;
+  }
+
+  /**
+   * In half time, the beats that carry the pulse: the bar's 2 and 4 when the
+   * bar is known, else every other beat. Off-grid (fractional) slots are not.
+   */
+  private strongBeat(beat: number): boolean {
+    if (Math.abs(beat - Math.round(beat)) > 1e-6) return false;
+    const clock = this.clock;
+    if (clock.barWeight >= 0.5)
+      return (Math.round(clock.barPositionOf(beat)) % 4) % 2 === 1;
+    return Math.round(beat) % 2 === 1;
+  }
+
+  private onGrid(
+    trigger: LayerTrigger,
+    beat: number,
+    at: number,
+    count: number,
+  ): void {
     for (const p of this.programs) {
       if (p.target === 0) continue;
       for (const [id, layer] of Object.entries(p.mode.layers)) {
@@ -339,7 +380,7 @@ export class MusicLamp {
         if (
           trigger !== 'offbeat' &&
           every > 1 &&
-          Math.round(beat) % every !== 0
+          Math.round(count) % every !== 0
         )
           continue;
         if (layer.effect === 'step') {
@@ -368,6 +409,14 @@ export class MusicLamp {
           const slot = Math.round(phase * q) / q;
           // Off the grid: a bass note, not a drum.
           if (Math.abs(phase - slot) * q > 0.3) continue;
+          // In half time a layer that carries the pulse takes hits on its
+          // strong beats only, so drums on every beat do not double it.
+          if (
+            this.halfTime() &&
+            layer.triggers.includes('beat') &&
+            !this.strongBeat(slot)
+          )
+            continue;
           start = clock.timeOf(slot);
         }
         if (layer.effect === 'step') {

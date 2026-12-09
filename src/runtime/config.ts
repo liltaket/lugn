@@ -565,6 +565,8 @@ const MusicLampSchema = z
     minLevel: z.number().min(0).max(1).optional(),
     saturation: z.number().min(0).max(2).optional(),
     hueShiftDeg: z.number().min(-180).max(180).optional(),
+    /** Faster than this the grid counts half time (0 = never). Default 140. */
+    halfTimeAboveBpm: z.number().min(0).max(300).optional(),
     rotation: z
       .object({
         offset: z.number().min(0).max(1).optional(),
@@ -628,6 +630,7 @@ export function musicLampTuning(
     minLevel: lamp?.minLevel ?? 0.3,
     saturation: lamp?.saturation ?? 1,
     hueShiftDeg: lamp?.hueShiftDeg ?? 0,
+    halfTimeAboveBpm: lamp?.halfTimeAboveBpm ?? 140,
     ...(rotation ? { rotation } : {}),
     modes,
   };

@@ -612,6 +612,7 @@ describe('runtime configuration cross references', () => {
       minLevel: 0.3,
       saturation: 1,
       hueShiftDeg: 0,
+      halfTimeAboveBpm: 140,
       rotation: { direction: -1 },
       modes: [
         { puls: { layers: { swell: { amount: 0.2 } } } },
