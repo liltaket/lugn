@@ -166,6 +166,14 @@ computer observations appear in the state API/stream and operational dashboard.
 They do not drive room presence, lighting or music policy. Setup, freshness and
 reconnect semantics are in [Computer integration](COMPUTER.md).
 
+## Plex
+
+`PlexAdapter` watches a Plex Media Server read-only (notification websocket,
+with `/status/sessions` as the source of truth) and publishes the `plex` domain:
+per-session state, which Plex user it belongs to (`attribution`) and which
+player it is on (`placement`). It is context only and does not drive room
+behavior. Setup, mapping rules and failure modes are in [Plex](PLEX.md).
+
 ## HASS.Agent / Windows
 
 The initial plan is to use HASS.Agent or an equivalent existing Windows bridge rather than immediately creating a custom Windows agent.

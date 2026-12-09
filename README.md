@@ -195,6 +195,7 @@ or replay pending device commands after restart.
   the room, the computer and the time
 - [Integrations](docs/INTEGRATIONS.md) — Home Assistant, STL27L/MQTT and
   supported boundaries
+- [Plex](docs/PLEX.md) — read-only Plex playback observation
 - [Configuration and persistence](docs/CONFIGURATION.md)
 - [MVP status](docs/MVP.md)
 - [Roadmap](docs/ROADMAP.md)
