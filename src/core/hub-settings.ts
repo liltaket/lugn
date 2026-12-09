@@ -19,6 +19,12 @@ export const HubSettingsSchema = z
     airPpm: z.number().int().min(0).max(5000),
     film: z.boolean(),
     away: z.boolean(),
+    /** The presence sensor Lugn acts on; the other is only watched. */
+    presenceSource: z.enum(['stl27', 'shelly']).default('stl27'),
+    /** Seconds the radar's "empty" waits before Lugn acts on it. */
+    radarCooldown: z.number().int().min(0).max(600).default(30),
+    /** Whether the Hubs draw the radar's own presence bubble. */
+    radarBubble: z.boolean().default(true),
     /** Whether the monitor bar's rear light shows the playing artwork. */
     musicLight: z.boolean().default(true),
     /**
@@ -41,6 +47,9 @@ export const defaultHubSettings: HubSettings = {
   airPpm: 1000,
   film: true,
   away: true,
+  presenceSource: 'stl27',
+  radarCooldown: 30,
+  radarBubble: true,
   musicLight: true,
   rearBeat: 0,
   underBeat: 0,

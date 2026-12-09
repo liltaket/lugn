@@ -11,6 +11,7 @@ import {
 import { HomeAssistantEnvironmentMappingsSchema } from '../adapters/home-assistant-environment.js';
 import { HomeAssistantPrinterConfigSchema } from '../adapters/home-assistant-printer.js';
 import { HomeAssistantHomePresenceConfigSchema } from '../adapters/home-assistant-home-presence.js';
+import { HomeAssistantShellyPresenceConfigSchema } from '../adapters/home-assistant-shelly-presence.js';
 import { HomeAssistantButtonMappingsSchema } from '../adapters/home-assistant-button.js';
 import { HomeAssistantBilresaConfigSchema } from '../adapters/home-assistant-bilresa.js';
 import {
@@ -271,6 +272,8 @@ const HomeAssistantConfigSchema = z
     homePresence: HomeAssistantHomePresenceConfigSchema.default({
       entity: 'device_tracker.lustigkurre',
     }),
+    /** A Shelly Presence radar, read next to the doorway sensor. */
+    shellyPresence: HomeAssistantShellyPresenceConfigSchema.optional(),
     entities: z.record(
       SemanticLightingIdSchema,
       z.string().regex(/^light\.[a-z0-9_]+$/),
@@ -1133,6 +1136,7 @@ export type RuntimeConfig = {
     baseUrl: string;
     token: string;
     homePresence?: z.output<typeof HomeAssistantHomePresenceConfigSchema>;
+    shellyPresence?: z.output<typeof HomeAssistantShellyPresenceConfigSchema>;
     entities: Record<string, string>;
     wledCct?: z.output<typeof WledCctMappingsSchema>;
     buttons: Record<string, string>;
@@ -1344,6 +1348,9 @@ export function loadRuntimeConfig(
       baseUrl: fileConfig.homeAssistant.baseUrl.replace(/\/+$/, ''),
       token: homeAssistantToken,
       homePresence: fileConfig.homeAssistant.homePresence,
+      ...(fileConfig.homeAssistant.shellyPresence === undefined
+        ? {}
+        : { shellyPresence: fileConfig.homeAssistant.shellyPresence }),
       entities: fileConfig.homeAssistant.entities,
       wledCct: fileConfig.homeAssistant.wledCct,
       buttons: fileConfig.homeAssistant.buttons,

@@ -35,6 +35,10 @@ import { ComputerStatsMqttAdapter } from '../adapters/computer-stats-mqtt.js';
 import { HomeAssistantPrinterAdapter } from '../adapters/home-assistant-printer.js';
 import { PrinterActivityService } from './printer-activity-service.js';
 import { HomeAssistantHomePresenceAdapter } from '../adapters/home-assistant-home-presence.js';
+import { HomeAssistantShellyPresenceAdapter } from '../adapters/home-assistant-shelly-presence.js';
+import { PresenceSources } from '../application/presence-sources.js';
+import { PresenceComparisonLog } from './presence-comparison-log.js';
+import type { HubSettings } from '../core/hub-settings.js';
 import { HomeAssistantSunAdapter } from '../adapters/home-assistant-sun.js';
 import { HomeAssistantButtonAdapter } from '../adapters/home-assistant-button.js';
 import { basename, dirname, join } from 'node:path';
@@ -571,7 +575,12 @@ export async function startRuntime(
     (message) => console.warn(`[lugn] ${message}`),
   );
   const savedPresenceFeedback = await presenceFeedbackStore.load();
+  // The doorway sensor and the radar both feed this; it picks which one Lugn
+  // acts on and logs both. Created below, once the feedback exists.
+  const presenceSourcesHolder: { current?: PresenceSources } = {};
   const presenceFeedback = new PresenceFeedback({
+    exitGraceSecondsOverride: () =>
+      presenceSourcesHolder.current?.exitGraceSeconds(),
     clock: systemClock,
     forward: (event) => {
       const rejected = () =>
@@ -595,6 +604,37 @@ export async function startRuntime(
       ? {}
       : { initial: savedPresenceFeedback }),
   });
+  const radarConfig = config.homeAssistant.shellyPresence;
+  const presenceComparison = radarConfig
+    ? new PresenceComparisonLog(
+        `${lightingIntentPath}.presence-comparison.jsonl`,
+        (message) => console.warn(`[lugn] ${message}`),
+      )
+    : undefined;
+  await presenceComparison?.load();
+  const presenceSourcesRef = new PresenceSources({
+    clock: systemClock,
+    forward: (event) => presenceFeedback.accept(event),
+    record: (report) => presenceComparison?.record(report),
+    radarConfigured: radarConfig !== undefined,
+    note: (message) => console.info(`[lugn] ${message}`),
+  });
+  presenceSourcesHolder.current = presenceSourcesRef;
+  const homeAssistantShellyPresence = radarConfig
+    ? new HomeAssistantShellyPresenceAdapter(
+        radarConfig,
+        systemClock,
+        (reading) => presenceSourcesRef.acceptRadar(reading),
+      )
+    : undefined;
+  const applyPresenceSources = (settings: HubSettings): void => {
+    presenceSourcesRef.configure({
+      source: settings.presenceSource,
+      cooldownSeconds: settings.radarCooldown,
+      showRadar: settings.radarBubble,
+    });
+    presenceFeedback.graceSourceChanged();
+  };
   const capabilities = new CapabilityRegistry(engine, {
     presenceFeedback,
     ...(presenceControl === undefined
@@ -1166,6 +1206,7 @@ export async function startRuntime(
     for (const sensor of powerSensors.values())
       sensor.acceptStateChangedEvent(event);
     homeAssistantHomePresence.acceptStateChangedEvent(event);
+    homeAssistantShellyPresence?.acceptStateChangedEvent(event);
     homeAssistantSun.acceptEvent(event);
     homeAssistantBilresa.acceptStateChangedFrame(event);
     duolingoEntity?.acceptStateChangedEvent(event);
@@ -1210,6 +1251,7 @@ export async function startRuntime(
           homeAssistantAppliedQuery = query;
           cameraSeed = states;
           for (const state of states) {
+            homeAssistantShellyPresence?.acceptState(state);
             homeAssistantSun.acceptState(state);
             homeAssistantWeather?.acceptState(state);
             homeAssistantPrinter?.acceptState(state);
@@ -1381,7 +1423,7 @@ export async function startRuntime(
     )(mqttConfig, () => console.warn('[lugn] MQTT operation failed'));
     sensorAdapter = new Stl27lMqttPresenceAdapter(
       mqttSubscriber satisfies Stl27lPresenceMqttSubscriber,
-      (event) => presenceFeedback.accept(event),
+      (event) => presenceSourcesRef.acceptStl27(event),
       {
         baseTopic: config.mqtt.baseTopic,
         maxAgeMs: config.mqtt.maxAgeMs,
@@ -1616,6 +1658,7 @@ export async function startRuntime(
     saved: await hubSettingsStore.load(),
     save: (settings) => hubSettingsStore.save(settings),
     presence: presenceFeedback,
+    radar: radarConfig !== undefined,
     musicLight: rearArtwork !== undefined,
     beat: {
       rear: audioFeatures !== undefined && rearLight !== undefined,
@@ -1628,6 +1671,7 @@ export async function startRuntime(
       beatOverride.under = settings.underBeat;
       profileCache.clear();
       duolingoReminder?.settingsChanged();
+      applyPresenceSources(settings);
     },
     display: displaySettings,
     ...(cameraStore ? { camera: cameraStore } : {}),
@@ -1636,6 +1680,7 @@ export async function startRuntime(
   beatOverride.rear = hubSettings.own().rearBeat;
   beatOverride.under = hubSettings.own().underBeat;
   duolingoSettings.current = hubSettings;
+  applyPresenceSources(hubSettings.own());
   const covers = new SpotifyCovers();
   const displayServer = config.display
     ? new LugnDisplayServer({
@@ -1681,6 +1726,7 @@ export async function startRuntime(
         ...(photoLibrary ? { photoLibrary } : {}),
         experience,
         presenceCountCorrectionAvailable: config.presenceControl !== undefined,
+        ...(radarConfig ? { presenceSources: presenceSourcesRef } : {}),
         hubRules: config.display.rules,
         // Duo peeks in only on these Hubs (docs/DUOLINGO.md).
         ...(duolingoConfig
@@ -1915,6 +1961,7 @@ export async function startRuntime(
     await http.stop();
     presenceSensorStream?.close();
     await presenceBlackbox?.flush();
+    await presenceComparison?.flush();
     sensorAdapter?.stop();
     presenceFeedback.dispose();
     for (const adapter of playbackAdapters.values()) adapter.stop();
@@ -1979,6 +2026,7 @@ export async function startRuntime(
       await http.stop();
       presenceSensorStream?.close();
       await presenceBlackbox?.flush();
+      await presenceComparison?.flush();
       await photosSaved;
       sensorAdapter?.stop();
       presenceFeedback.dispose();

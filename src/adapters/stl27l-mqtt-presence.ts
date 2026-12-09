@@ -33,6 +33,8 @@ type Snapshot = {
 
 type NormalizedPresence = {
   presence: 'occupied' | 'confirmed_empty' | 'unknown';
+  /** Set with `unknown` when the sensor is fresh and unsure but guesses people. */
+  uncertainCount?: number;
   personCount: number | null;
 };
 
@@ -255,8 +257,14 @@ export class Stl27lMqttPresenceAdapter {
       this.clock.monotonicNow() - this.snapshotReceivedAt < this.maxAgeMs;
 
     if (!fresh || !this.snapshot || this.snapshot.quality !== 'CERTAIN') {
+      // A live sensor that doubts itself still says how many it thinks there
+      // are; a missing or stale one says nothing.
+      const guess =
+        fresh && this.snapshot !== undefined && this.snapshot.count > 0
+          ? { uncertainCount: this.snapshot.count }
+          : {};
       this.emitPresence(
-        { presence: 'unknown', personCount: null },
+        { presence: 'unknown', personCount: null, ...guess },
         localReceivedMonotonicAt,
       );
       return;
@@ -274,13 +282,16 @@ export class Stl27lMqttPresenceAdapter {
     normalized: NormalizedPresence,
     localReceivedMonotonicAt?: number,
   ): void {
-    const key = `${normalized.presence}:${normalized.personCount ?? 'null'}`;
+    const key = `${normalized.presence}:${normalized.personCount ?? 'null'}:${normalized.uncertainCount ?? ''}`;
     if (key === this.lastPresenceKey) return;
     this.lastPresenceKey = key;
     this.onEvent({
       type: 'presence.changed',
       presence: normalized.presence,
       personCount: normalized.personCount,
+      ...(normalized.uncertainCount === undefined
+        ? {}
+        : { uncertainCount: normalized.uncertainCount }),
       occurredAt: this.clock.now(),
       source: 'stl27l',
       ...(localReceivedMonotonicAt === undefined

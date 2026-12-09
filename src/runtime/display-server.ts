@@ -42,6 +42,7 @@ import {
   HubSettingError,
   type HubSettingsService,
 } from '../application/hub-settings.js';
+import type { PresenceSourcesSnapshot } from '../application/presence-sources.js';
 import { lightingFeedbackBrowserScript } from './lighting-feedback-script.js';
 import {
   displayPayloadKey,
@@ -209,6 +210,11 @@ export type LugnDisplayServerOptions = {
   allowedHosts?: readonly string[];
   capabilities: CapabilityRegistry;
   presenceCountCorrectionAvailable?: boolean;
+  /** The doorway sensor and the radar, side by side; omitted without a radar. */
+  presenceSources?: {
+    snapshot(): PresenceSourcesSnapshot;
+    subscribe(listener: () => void): () => void;
+  };
   /** What each Hub shows, decided from the situation (docs/HUB-RULES.md). */
   hubRules?: readonly HubRule[];
   hubGreetings?: GreetingsConfig;
@@ -1534,8 +1540,14 @@ export class LugnDisplayServer {
         this.options.musicPlaybackPoliciesProvider?.() ?? {},
       scenes: this.options.scenesProvider?.() ?? this.options.scenes,
       role: hub.role,
+      // The count correction talks to the doorway sensor, so it means nothing
+      // while the radar is the sensor Lugn acts on.
       presenceCountCorrectionAvailable:
-        this.options.presenceCountCorrectionAvailable ?? false,
+        (this.options.presenceCountCorrectionAvailable ?? false) &&
+        this.options.presenceSources?.snapshot().selected !== 'shelly',
+      ...(this.options.presenceSources
+        ? { presenceSources: this.options.presenceSources.snapshot() }
+        : {}),
       // Only with rules configured, so a Hub without any sees today's payload.
       ...(this.hubPolicy.hasRules
         ? {
@@ -1759,6 +1771,8 @@ export class LugnDisplayServer {
       this.options.experience?.subscribe(scheduleSend);
     const unsubscribeCamera = this.options.cameraMedia?.subscribe(scheduleSend);
     const unsubscribePrinter = this.options.printer?.subscribe(scheduleSend);
+    const unsubscribeSources =
+      this.options.presenceSources?.subscribe(scheduleSend);
     const heartbeat = setInterval(() => send(true), 5_000);
     let hubFallbacks = this.fallbackDialWriters.get(hub.id);
     if (!hubFallbacks) {
@@ -1776,6 +1790,7 @@ export class LugnDisplayServer {
       unsubscribeExperience?.();
       unsubscribeCamera?.();
       unsubscribePrinter?.();
+      unsubscribeSources?.();
       clearInterval(heartbeat);
       clearTimeout(stall);
       packer?.destroy();

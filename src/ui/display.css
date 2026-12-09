@@ -3848,3 +3848,38 @@ button[data-pointer-pressed]:not(:disabled) {
 #app-root .camera-frame .camera-blur {
   will-change: transform;
 }
+
+/* The radar's presence bubble (display.js renderRadarPresence): a reading
+   beside the doorway sensor's, drawn like it. The sensor Lugn acts on is
+   ringed in the accent. */
+#app-root .presence-radar {
+  display: inline-flex;
+  align-items: center;
+  height: 60px;
+  margin: 8px 0 0 -14px;
+  padding: 0 22px 0 17px;
+  gap: 9px;
+  border-radius: 30px;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink);
+}
+#app-root .presence-radar[hidden] {
+  display: none;
+}
+#app-root .presence-radar svg {
+  width: 24px;
+  height: 24px;
+  color: var(--ink-2);
+}
+#app-root #presence-radar-value {
+  font-size: 38px;
+  line-height: 44px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+#app-root .presence-radar[data-active='true'],
+#app-root .presence-count-button[data-active='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}

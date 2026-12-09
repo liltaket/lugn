@@ -4,6 +4,13 @@
   "generatedAt": 1792611720000,
   "role": "bed",
   "presenceCountCorrectionAvailable": true,
+  "presenceSources": {
+    "selected": "stl27",
+    "cooldownSeconds": 30,
+    "showRadar": true,
+    "stl27": { "state": "occupied", "count": 2, "at": 1792611700000 },
+    "shelly": { "state": "occupied", "count": 1, "at": 1792611710000 }
+  },
   "scenes": [
     {
       "id": "scene.all_off",

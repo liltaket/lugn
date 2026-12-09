@@ -11,6 +11,10 @@
     "homePresence": {
       "entity": "device_tracker.lustigkurre"
     },
+    "shellyPresence": {
+      "occupancyEntity": "binary_sensor.shellypresence_example_room_belaggning",
+      "objectsEntity": "sensor.shellypresence_example_room_upptackta_objekt"
+    },
     "entities": {
       "lighting.ceiling": "light.living_room_ceiling",
       "lighting.desk": "light.living_room_desk",
