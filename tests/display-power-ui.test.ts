@@ -149,6 +149,10 @@ function setup(initial: ReturnType<typeof overviewWith> | null) {
     Set,
   });
   runInContext(
+    readFileSync(new URL('../web/panel-kit.js', import.meta.url), 'utf8'),
+    context,
+  );
+  runInContext(
     readFileSync(new URL('../web/display-power.js', import.meta.url), 'utf8'),
     context,
   );

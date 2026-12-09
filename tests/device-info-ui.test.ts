@@ -48,6 +48,10 @@ function setup() {
     Object,
   });
   runInContext(
+    readFileSync(new URL('../web/panel-kit.js', import.meta.url), 'utf8'),
+    context,
+  );
+  runInContext(
     readFileSync(new URL('../web/device-info.js', import.meta.url), 'utf8'),
     context,
   );

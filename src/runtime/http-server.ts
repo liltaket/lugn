@@ -614,6 +614,10 @@ export class LugnHttpServer {
         name: 'photo-review-logic.js',
         contentType: 'text/javascript; charset=utf-8',
       },
+      '/ui/panel-kit.js': {
+        name: 'panel-kit.js',
+        contentType: 'text/javascript; charset=utf-8',
+      },
       '/ui/display-power.js': {
         name: 'display-power.js',
         contentType: 'text/javascript; charset=utf-8',

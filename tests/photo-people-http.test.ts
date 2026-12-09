@@ -402,6 +402,10 @@ describe('the panel status chip', () => {
     };
     const context = createContext(sandbox);
     runInContext(
+      readFileSync(new URL('../web/panel-kit.js', import.meta.url), 'utf8'),
+      context,
+    );
+    runInContext(
       `${readFileSync(new URL('../web/photo-people.js', import.meta.url), 'utf8')}
 globalThis.statusText = statusText;`,
       context,
