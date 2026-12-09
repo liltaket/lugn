@@ -2,21 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { LugnEngine, defaultScenes } from '../src/application/lugn-engine.js';
 import { FakeClock } from '../src/core/clock.js';
+import { flush } from './support/async.js';
+import {
+  NOON,
+  disposeEnginesAfterEach,
+  presenceChanged,
+  prelightEvent,
+  simulatedRoom,
+  testUser as user,
+} from './support/lighting.js';
 
-const user = { type: 'user' as const, id: 'test-user' };
-
-function setup(options: ConstructorParameters<typeof LugnEngine>[1] = {}) {
-  const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
-  const adapter = new SimulatedLightingAdapter(clock);
-  const engine = new LugnEngine(clock, { adapter, ...options });
-  return { clock, adapter, engine };
+const engines = disposeEnginesAfterEach();
+function setup(...args: Parameters<typeof simulatedRoom>) {
+  const room = simulatedRoom(...args);
+  engines.push(room.engine);
+  return room;
 }
 
-const occupied = { type: 'presence.changed', presence: 'occupied' } as const;
-const empty = {
-  type: 'presence.changed',
-  presence: 'confirmed_empty',
-} as const;
+const occupied = presenceChanged('occupied');
+const empty = presenceChanged('confirmed_empty');
 
 /** Regression guards for the batched presence fast path. */
 describe('presence lighting fast path', () => {
@@ -43,7 +47,6 @@ describe('presence lighting fast path', () => {
       power: true,
       brightness: 60,
     });
-    engine.dispose();
   });
 
   it('sends entry lighting to lamps whose state was never observed', async () => {
@@ -53,7 +56,6 @@ describe('presence lighting fast path', () => {
       'lighting.ceiling',
       'lighting.desk',
     ]);
-    engine.dispose();
   });
 
   it('turns off a lamp whose on command is unconfirmed even if HA last said off', async () => {
@@ -78,7 +80,6 @@ describe('presence lighting fast path', () => {
     ).toEqual(['lighting.ceiling', 'lighting.desk']);
     clock.advanceBy(1_000);
     await Promise.all([entry, exit]);
-    engine.dispose();
   });
 
   it('retries a command whose feedback never arrives', async () => {
@@ -90,13 +91,12 @@ describe('presence lighting fast path', () => {
         .length;
     expect(sentToDesk()).toBe(1);
     clock.advanceBy(2_000);
-    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    await flush(12);
     expect(sentToDesk()).toBe(2);
     expect(adapter.observed.get('lighting.desk')).toMatchObject({
       power: true,
       brightness: 30,
     });
-    engine.dispose();
   });
 
   it('keeps away-mode suppression on the batched entry path', async () => {
@@ -118,13 +118,12 @@ describe('presence lighting fast path', () => {
       ),
     ).toBe(true);
     unsubscribe();
-    engine.dispose();
   });
 });
 
 describe('dark-room off delivery', () => {
   it('retries a failed prelight restore off while the room stays empty', async () => {
-    const clock = new FakeClock(Date.parse('2026-09-28T12:00:00+02:00'));
+    const clock = new FakeClock(NOON);
     const inner = new SimulatedLightingAdapter(clock);
     let failNextDeskOff = false;
     const adapter = {
@@ -145,60 +144,58 @@ describe('dark-room off delivery', () => {
       adapter,
       defaultSceneId: 'scene.cozy',
     });
+    engines.push(engine);
     // Leaving after an active scene keeps its remembered values, so the later
     // restore off carries brightness/Kelvin and is not a bare power-off.
     await engine.handlePresence(occupied);
     await engine.handlePresence(empty);
     expect(inner.observed.get('lighting.desk')?.power).toBe(false);
 
-    await engine.handlePrelight({ type: 'presence.prelight', active: true });
+    await engine.handlePrelight(prelightEvent(true));
     expect(inner.observed.get('lighting.desk')?.power).toBe(true);
-    await engine.handlePrelight({ type: 'presence.prelight', active: false });
+    await engine.handlePrelight(prelightEvent(false));
     failNextDeskOff = true;
     clock.advanceBy(5_000);
-    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    await flush(12);
     expect(inner.observed.get('lighting.ceiling')?.power).toBe(false);
     expect(inner.observed.get('lighting.desk')?.power).toBe(true);
 
     clock.advanceBy(2_000);
-    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    await flush(12);
     expect(inner.observed.get('lighting.desk')?.power).toBe(false);
     expect(engine.state.presence.state).toBe('confirmed_empty');
     expect(
       engine.state.lighting.devices['lighting.desk']?.effectiveDesired,
     ).toMatchObject({ brightness: 30 });
-    engine.dispose();
   });
 });
 
 /** Prelight lights a room that is dark because nobody is there, at any hour. */
 describe('prelight policy', () => {
-  const prelight = { type: 'presence.prelight', active: true } as const;
+  const prelight = prelightEvent(true);
   const suppressedReason = (engine: LugnEngine): unknown =>
     engine.state.diagnostics
       .filter(({ kind }) => kind === 'presence.prelight_suppressed')
       .at(-1)?.details['reason'];
 
-  function nightSetup() {
-    const clock = new FakeClock(Date.parse('2026-11-09T23:20:00+01:00'));
-    const adapter = new SimulatedLightingAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      adapter,
-      defaultSceneId: 'scene.cozy',
-      scenes: [
-        ...defaultScenes,
-        {
-          id: 'scene.all_off',
-          name: 'Helt släckt',
-          lighting: {
-            'lighting.ceiling': { power: false },
-            'lighting.desk': { power: false },
+  const nightSetup = () =>
+    setup(
+      {
+        defaultSceneId: 'scene.cozy',
+        scenes: [
+          ...defaultScenes,
+          {
+            id: 'scene.all_off',
+            name: 'Helt släckt',
+            lighting: {
+              'lighting.ceiling': { power: false },
+              'lighting.desk': { power: false },
+            },
           },
-        },
-      ],
-    });
-    return { clock, adapter, engine };
-  }
+        ],
+      },
+      '2026-11-09T23:20:00+01:00',
+    );
 
   it('prelights an empty dark room late at night', async () => {
     const { adapter, engine } = nightSetup();
@@ -212,7 +209,6 @@ describe('prelight policy', () => {
         .map(({ target }) => target)
         .sort(),
     ).toEqual(['lighting.ceiling', 'lighting.desk']);
-    engine.dispose();
   });
 
   it('leaves a lamp the resident switched off by hand dark', async () => {
@@ -225,7 +221,6 @@ describe('prelight policy', () => {
     expect(adapter.dispatched.map(({ target }) => target)).toEqual([
       'lighting.ceiling',
     ]);
-    engine.dispose();
   });
 
   it('does not prelight when the resident switched every lamp off', async () => {
@@ -238,7 +233,6 @@ describe('prelight policy', () => {
     await engine.handlePrelight(prelight);
     expect(adapter.dispatched).toEqual([]);
     expect(suppressedReason(engine)).toBe('explicitly_off');
-    engine.dispose();
   });
 
   it('does not prelight after the room was switched off from a remote or bedtime scene', async () => {
@@ -250,7 +244,6 @@ describe('prelight policy', () => {
     await engine.handlePrelight(prelight);
     expect(adapter.dispatched).toEqual([]);
     expect(suppressedReason(engine)).toBe('all_lights_off_scene');
-    engine.dispose();
   });
 
   it('does not prelight while the resident is in the room', async () => {
@@ -261,6 +254,5 @@ describe('prelight policy', () => {
     adapter.dispatched.length = 0;
     await engine.handlePrelight(prelight);
     expect(adapter.dispatched).toEqual([]);
-    engine.dispose();
   });
 });

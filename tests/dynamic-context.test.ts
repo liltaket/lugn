@@ -176,16 +176,32 @@ const browser = (
 });
 
 const zen = { id: 'zen', resourceClass: 'zen' };
+const konsole = { id: 'org.kde.konsole', resourceClass: 'konsole' };
+/** A visible application window taking `sharePercent` of the screen. */
+const shown = (
+  app: { id: string; resourceClass: string },
+  sharePercent: number,
+  active: boolean,
+  fullscreen = false,
+) => ({ ...app, fullscreen, active, sharePercent });
+const contextOf = (
+  feed: ComputerBrowser,
+  activeApplication: { id: string; resourceClass: string },
+  visibleApplications: ReturnType<typeof shown>[] | null = null,
+  appAgeMs: number | null = null,
+) =>
+  browserContext(
+    { browser: feed, visibleApplications, activeApplication },
+    NOW,
+    appAgeMs,
+  );
 
 describe('browser context', () => {
   it('puts a video page in front when the browser is the active application', () => {
-    const context = browserContext(
-      {
-        browser: browser([{ media: 'paused' }]),
-        visibleApplications: null,
-        activeApplication: zen,
-      },
-      NOW,
+    const context = contextOf(
+      browser([{ media: 'paused' }]),
+      zen,
+      null,
       30 * S,
     );
     expect(context.videoPlaying).toBe(false);
@@ -197,29 +213,21 @@ describe('browser context', () => {
   });
 
   it('sees another page of the browser, and another application, as something else', () => {
-    const mail = browserContext(
-      {
-        browser: browser([
-          { category: 'mail', media: null, page: null, activatedAgo: 3 * S },
-        ]),
-        visibleApplications: null,
-        activeApplication: zen,
-      },
-      NOW,
-      null,
+    const mail = contextOf(
+      browser([
+        { category: 'mail', media: null, page: null, activatedAgo: 3 * S },
+      ]),
+      zen,
     );
     expect(mail.front).toEqual({
       kind: 'other_page',
       category: 'mail',
       frontAgeMs: 3 * S,
     });
-    const editor = browserContext(
-      {
-        browser: browser([{ media: 'paused' }]),
-        visibleApplications: null,
-        activeApplication: { id: 'org.kde.konsole', resourceClass: 'konsole' },
-      },
-      NOW,
+    const editor = contextOf(
+      browser([{ media: 'paused' }]),
+      konsole,
+      null,
       12 * S,
     );
     expect(editor.front).toEqual({ kind: 'other_app', frontAgeMs: 12 * S });
@@ -230,181 +238,70 @@ describe('browser context', () => {
       focused: false,
     });
     const game = { id: 'steam_app_620', resourceClass: 'steam_app_620' };
-    const hidden = browserContext(
-      {
-        browser: playing,
-        visibleApplications: [
-          {
-            id: game.id,
-            resourceClass: game.resourceClass,
-            fullscreen: true,
-            active: true,
-            sharePercent: 100,
-          },
-        ],
-        activeApplication: game,
-      },
-      NOW,
-      null,
-    );
+    const hidden = contextOf(playing, game, [shown(game, 100, true, true)]);
     expect(hidden.videoPlaying).toBe(false);
-    const beside = browserContext(
-      {
-        browser: playing,
-        visibleApplications: [
-          {
-            id: game.id,
-            resourceClass: game.resourceClass,
-            fullscreen: false,
-            active: true,
-            sharePercent: 50,
-          },
-          {
-            id: 'zen',
-            resourceClass: 'zen',
-            fullscreen: false,
-            active: false,
-            sharePercent: 50,
-          },
-        ],
-        activeApplication: game,
-      },
-      NOW,
-      null,
-    );
+    const beside = contextOf(playing, game, [
+      shown(game, 50, true),
+      shown(zen, 50, false),
+    ]);
     expect(beside.videoPlaying).toBe(true);
     expect(beside.coverage).toMatchObject({ percent: 100, windows: 2 });
     expect(isTiledCinema(beside.coverage, config)).toBe(true);
   });
 
   it('is not a tiled cinema when the windows fill too little, or only one plays', () => {
-    const small = browserContext(
-      {
-        browser: browser([{ media: 'playing', focused: false }], {
-          focused: false,
-        }),
-        visibleApplications: [
-          {
-            id: 'steam_app_1',
-            resourceClass: 'steam_app_1',
-            fullscreen: false,
-            active: true,
-            sharePercent: 40,
-          },
-          {
-            id: 'zen',
-            resourceClass: 'zen',
-            fullscreen: false,
-            active: false,
-            sharePercent: 30,
-          },
-        ],
-        activeApplication: { id: 'steam_app_1', resourceClass: 'steam_app_1' },
-      },
-      NOW,
-      null,
+    const game = { id: 'steam_app_1', resourceClass: 'steam_app_1' };
+    const small = contextOf(
+      browser([{ media: 'playing', focused: false }], { focused: false }),
+      game,
+      [shown(game, 40, true), shown(zen, 30, false)],
     );
     expect(isTiledCinema(small.coverage, config)).toBe(false);
-    const nothingPlays = browserContext(
-      {
-        browser: browser([{ media: 'paused', focused: false }], {
-          focused: false,
-        }),
-        visibleApplications: [
-          {
-            id: 'org.kde.konsole',
-            resourceClass: 'konsole',
-            fullscreen: false,
-            active: true,
-            sharePercent: 50,
-          },
-          {
-            id: 'zen',
-            resourceClass: 'zen',
-            fullscreen: false,
-            active: false,
-            sharePercent: 50,
-          },
-        ],
-        activeApplication: { id: 'org.kde.konsole', resourceClass: 'konsole' },
-      },
-      NOW,
-      null,
+    const nothingPlays = contextOf(
+      browser([{ media: 'paused', focused: false }], { focused: false }),
+      konsole,
+      [shown(konsole, 50, true), shown(zen, 50, false)],
     );
     expect(isTiledCinema(nothingPlays.coverage, config)).toBe(false);
   });
 
   it('does not count a browser window without a video as a video window', () => {
-    const zenWindow = (share: number, active: boolean) => ({
-      id: 'zen',
-      resourceClass: 'zen',
-      fullscreen: false,
-      active,
-      sharePercent: share,
-    });
     // Mail in one window, a video playing in another, side by side.
     const mailAndVideo = browser([
       { category: 'mail', page: null, media: null },
       { media: 'playing', focused: false },
     ]);
-    const twoWindows = browserContext(
-      {
-        browser: mailAndVideo,
-        visibleApplications: [zenWindow(50, true), zenWindow(50, false)],
-        activeApplication: zen,
-      },
-      NOW,
-      null,
-    );
+    const twoWindows = contextOf(mailAndVideo, zen, [
+      shown(zen, 50, true),
+      shown(zen, 50, false),
+    ]);
     expect(twoWindows.coverage).toMatchObject({ percent: 50, windows: 1 });
     expect(isTiledCinema(twoWindows.coverage, config)).toBe(false);
 
     // A game beside the browser, which also has a mail window open: only one
     // browser window can be the video, and which one is unknown.
-    const game = {
-      id: 'steam_app_620',
-      resourceClass: 'steam_app_620',
-      fullscreen: false,
-      active: true,
-      sharePercent: 60,
-    };
-    const withGame = browserContext(
-      {
-        browser: mailAndVideo,
-        visibleApplications: [game, zenWindow(40, false), zenWindow(10, false)],
-        activeApplication: game,
-      },
-      NOW,
-      null,
-    );
+    const game = { id: 'steam_app_620', resourceClass: 'steam_app_620' };
+    const withGame = contextOf(mailAndVideo, game, [
+      shown(game, 60, true),
+      shown(zen, 40, false),
+      shown(zen, 10, false),
+    ]);
     expect(withGame.coverage).toMatchObject({ percent: 70, windows: 2 });
     expect(isTiledCinema(withGame.coverage, config)).toBe(false);
 
     // Two videos in two windows that fill the screen are still one cinema.
-    const twoVideos = browserContext(
-      {
-        browser: browser([
-          { media: 'playing' },
-          { media: 'playing', focused: false },
-        ]),
-        visibleApplications: [zenWindow(50, true), zenWindow(50, false)],
-        activeApplication: zen,
-      },
-      NOW,
-      null,
+    const twoVideos = contextOf(
+      browser([{ media: 'playing' }, { media: 'playing', focused: false }]),
+      zen,
+      [shown(zen, 50, true), shown(zen, 50, false)],
     );
     expect(isTiledCinema(twoVideos.coverage, config)).toBe(true);
   });
 
   it('ignores a browser feed that has gone quiet', () => {
-    const context = browserContext(
-      {
-        browser: browser([{ media: 'playing' }], { updatedAt: NOW - 2 * M }),
-        visibleApplications: null,
-        activeApplication: zen,
-      },
-      NOW,
-      null,
+    const context = contextOf(
+      browser([{ media: 'playing' }], { updatedAt: NOW - 2 * M }),
+      zen,
     );
     expect(context.videoPlaying).toBeNull();
     expect(context.front).toBeNull();
@@ -427,7 +324,6 @@ describe('game windows', () => {
 });
 
 describe('full screen in front', () => {
-  const zenApp = { id: 'zen', resourceClass: 'zen' };
   const feed = (
     window: Partial<ComputerBrowser['windows'][number]>,
     mediaFullscreen = false,
@@ -486,7 +382,7 @@ describe('full screen in front', () => {
   });
 
   it('takes the browser in front being full screen as evidence', () => {
-    const readings = (browser: ComputerBrowser, app = zenApp) => ({
+    const readings = (browser: ComputerBrowser, app = zen) => ({
       browser,
       activeApplication: app,
       visibleApplications: null,

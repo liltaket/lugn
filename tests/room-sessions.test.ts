@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { SimulatedLightingAdapter } from '../src/adapters/simulated-lighting.js';
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
@@ -14,13 +14,17 @@ import type {
   RoomSession,
   StateUpdate,
 } from '../src/core/schemas.js';
+import { flush } from './support/async.js';
+import {
+  disposeEnginesAfterEach,
+  presenceChanged,
+  testUser as user,
+} from './support/lighting.js';
 
 const startAt = Date.parse('2026-10-04T12:00:00+02:00');
-const engines: LugnEngine[] = [];
-const user = { type: 'user' as const, id: 'test-user' };
+const engines = disposeEnginesAfterEach();
 
-function setup(options: EngineOptions = {}) {
-  const clock = new FakeClock(startAt);
+function setup(options: EngineOptions = {}, clock = new FakeClock(startAt)) {
   const engine = new LugnEngine(clock, {
     deviceIds: [],
     scenes: [],
@@ -29,17 +33,16 @@ function setup(options: EngineOptions = {}) {
   });
   engines.push(engine);
   const presence = (state: Presence) =>
-    engine.handlePresence({ type: 'presence.changed', presence: state });
+    engine.handlePresence(presenceChanged(state));
   return { clock, engine, presence };
 }
 
-afterEach(() => {
-  for (const engine of engines.splice(0)) engine.dispose();
+const playing = (volume: number) => ({
+  playback: 'playing' as const,
+  volume,
+  source: 'Spotify',
+  title: 'Track',
 });
-
-async function flush() {
-  for (let index = 0; index < 12; index += 1) await Promise.resolve();
-}
 
 describe('room session lifecycle', () => {
   it('starts only from confirmed room occupancy, independent of home presence', async () => {
@@ -206,42 +209,32 @@ describe('room session lifecycle', () => {
         name: 'Cozy',
         lighting: { 'lighting.desk': { power: true, brightness: 30 } },
       };
-      const engine = new LugnEngine(clock, {
-        adapter,
-        deviceIds: ['lighting.desk'],
-        scenes: [scene],
-        continuityMs: lightingMs,
-        roomSessionContinuityMs: sessionMs,
-        music: { targets: { 'music.room': [] }, adapter: music },
-      });
-      engines.push(engine);
+      const { engine, presence } = setup(
+        {
+          adapter,
+          deviceIds: ['lighting.desk'],
+          scenes: [scene],
+          continuityMs: lightingMs,
+          roomSessionContinuityMs: sessionMs,
+          music: { targets: { 'music.room': [] }, adapter: music },
+        },
+        clock,
+      );
       await engine.handleBilresaPress('2', 'multi_press_1');
       await engine.activateScene(scene.id, user);
       adapter.externalChange('lighting.desk', { brightness: 47 });
-      const playing = {
-        playback: 'playing' as const,
-        volume: 0.4,
-        source: 'Spotify',
-        title: 'Track',
-      };
-      music.observe('music.room', playing);
+      music.observe('music.room', playing(0.4));
       await engine.requestMusic(
         'music.room',
         { property: 'volume', value: 0.4 },
         { actor: user },
       );
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'occupied',
-      });
+      await presence('occupied');
       const id = engine.state.session!.id;
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'confirmed_empty',
-      });
-      await flush();
+      await presence('confirmed_empty');
+      await flush(12);
       clock.advanceBy(1);
-      music.observe('music.room', { ...playing, playback: 'paused' });
+      music.observe('music.room', { ...playing(0.4), playback: 'paused' });
       clock.advanceBy(5_999);
       // Lighting is remembered whether or not its continuity has ended.
       expect(engine.state.lighting.currentScene).toBe(scene.id);
@@ -257,11 +250,8 @@ describe('room session lifecycle', () => {
         manualHold: { expiresAt: null },
       });
       const beforeReturn = music.dispatched.length;
-      await engine.handlePresence({
-        type: 'presence.changed',
-        presence: 'occupied',
-      });
-      await flush();
+      await presence('occupied');
+      await flush(12);
       expect(engine.state.session!.id === id).toBe(sameSession);
       expect(
         music.dispatched
@@ -281,28 +271,17 @@ describe('room session lifecycle', () => {
       const restoredLightingIntent = engine.getLightingIntentSnapshot();
       expect(restoredLightingIntent).not.toHaveProperty('session');
       engine.dispose();
-      const restarted = new LugnEngine(clock, {
-        deviceIds: [],
-        scenes: [],
-        restoredLightingIntent,
-      });
-      engines.push(restarted);
+      const { engine: restarted, presence: restartedPresence } = setup(
+        { restoredLightingIntent },
+        clock,
+      );
       expect(restarted.state.session).toBeNull();
       expect(restarted.state.presence.state).toBe('unknown');
       expect(restarted.state.commands).toEqual([]);
-      await restarted.handlePresence({
-        type: 'presence.changed',
-        presence: 'unknown',
-      });
-      await restarted.handlePresence({
-        type: 'presence.changed',
-        presence: 'confirmed_empty',
-      });
+      await restartedPresence('unknown');
+      await restartedPresence('confirmed_empty');
       expect(restarted.state.session).toBeNull();
-      await restarted.handlePresence({
-        type: 'presence.changed',
-        presence: 'occupied',
-      });
+      await restartedPresence('occupied');
       expect(restarted.state.session!.state).toBe('active');
       expect(restarted.state.session!.id).not.toBe(previousId);
     },
@@ -311,25 +290,16 @@ describe('room session lifecycle', () => {
   it('clears the visit music Pause when a session ends', async () => {
     const clock = new FakeClock(startAt);
     const adapter = new SimulatedMusicAdapter(clock);
-    const engine = new LugnEngine(clock, {
-      deviceIds: [],
-      scenes: [],
-      roomSessionContinuityMs: 5_000,
-      music: { targets: { 'music.room': [] }, adapter },
-    });
-    engines.push(engine);
-    const playing = {
-      playback: 'playing' as const,
-      volume: 0.3,
-      source: 'Spotify',
-      title: 'Track',
-    };
+    const { engine, presence } = setup(
+      {
+        roomSessionContinuityMs: 5_000,
+        music: { targets: { 'music.room': [] }, adapter },
+      },
+      clock,
+    );
     await engine.handleBilresaPress('2', 'multi_press_1');
-    adapter.observe('music.room', playing);
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
+    adapter.observe('music.room', playing(0.3));
+    await presence('occupied');
     const id = engine.state.session!.id;
     await engine.requestMusic(
       'music.room',
@@ -337,19 +307,13 @@ describe('room session lifecycle', () => {
       { actor: user },
     );
     clock.advanceBy(1);
-    adapter.observe('music.room', { ...playing, playback: 'paused' });
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'confirmed_empty',
-    });
-    await flush();
+    adapter.observe('music.room', { ...playing(0.3), playback: 'paused' });
+    await presence('confirmed_empty');
+    await flush(12);
     clock.advanceBy(5_000);
     const beforeReturn = adapter.dispatched.length;
-    await engine.handlePresence({
-      type: 'presence.changed',
-      presence: 'occupied',
-    });
-    await flush();
+    await presence('occupied');
+    await flush(12);
     expect(engine.state.session!.id).not.toBe(id);
     expect(
       adapter.dispatched.slice(beforeReturn).map((c) => c.requested),
