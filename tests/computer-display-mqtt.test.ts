@@ -115,10 +115,10 @@ describe('ComputerDisplayMqttAdapter', () => {
     ).toBeTruthy();
   });
 
-  it('is unusable until a live state arrives; retained state only seeds', () => {
+  it('is unusable until a live state arrives; retained state only seeds', async () => {
     port.emit('state', state(), true);
     expect(adapter.getSnapshot()?.fresh).toBe(false);
-    expect(adapter.sendCommand('off')).rejects.toThrow('no fresh usable');
+    await expect(adapter.sendCommand('off')).rejects.toThrow('no fresh usable');
     port.emit('state', state({ sequence: 2 }));
     expect(adapter.getSnapshot()?.fresh).toBe(true);
   });

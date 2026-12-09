@@ -1,4 +1,4 @@
-import { createContext } from 'node:vm';
+import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { flush as microtasks } from './support/async.js';
 import { runBrowserScript } from './support/browser-script.js';
@@ -298,6 +298,20 @@ function makeWorld(fixture: Fixture = {}) {
   };
   const currentPage = { id: 'foto' };
   const context = createContext(sandbox);
+  // The page shuffles and picks groups with Math.random; a fixed sequence
+  // keeps every run showing the same slides.
+  runInContext(
+    `Math.random = (() => {
+      let s = 0x2f6b3a1d;
+      return () => {
+        s = (s + 0x6d2b79f5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    })();`,
+    context,
+  );
   for (const file of ['quick-menu.js', 'photos-page.js']) {
     runBrowserScript(context, `src/ui/${file}`);
   }
