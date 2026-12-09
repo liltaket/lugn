@@ -2,8 +2,8 @@
   "metrics": {
     "extension.build.ms": {
       "unit": "ms",
-      "baseline": 1064.901,
-      "limit": 8520
+      "baseline": 678.838,
+      "limit": 2040
     },
     "extension.js.bytes": {
       "unit": "bytes",
@@ -212,28 +212,33 @@
     },
     "latency.lighting.decisionToFirstSent.p50.ms": {
       "unit": "ms",
-      "baseline": 1.053,
-      "limit": 9
+      "baseline": 1.194,
+      "limit": 4
     },
     "latency.lighting.decisionToFirstSent.p95.ms": {
       "unit": "ms",
-      "baseline": 4.545,
-      "limit": 37
+      "baseline": 5.237,
+      "limit": 16
     },
     "latency.lighting.eventToDecision.p50.ms": {
       "unit": "ms",
-      "baseline": 1.239,
-      "limit": 10
+      "baseline": 1.423,
+      "limit": 5
     },
     "latency.lighting.eventToDecision.p95.ms": {
       "unit": "ms",
-      "baseline": 2.555,
-      "limit": 21
+      "baseline": 2.337,
+      "limit": 8
     },
     "rust.lugn-ambilight.ambisim.bytes": {
       "unit": "bytes",
-      "baseline": 677160,
+      "baseline": 677144,
       "limit": 745000
+    },
+    "rust.lugn-ambilight.build.ms": {
+      "unit": "ms",
+      "baseline": 50505.955,
+      "limit": 152000
     },
     "rust.lugn-ambilight.lock.packages.count": {
       "unit": "count",
@@ -242,8 +247,13 @@
     },
     "rust.lugn-ambilight.lugn-ambilight.bytes": {
       "unit": "bytes",
-      "baseline": 2567728,
+      "baseline": 2568624,
       "limit": 2830000
+    },
+    "rust.lugn-hub-pointer.build.ms": {
+      "unit": "ms",
+      "baseline": 44931.241,
+      "limit": 135000
     },
     "rust.lugn-hub-pointer.lock.packages.count": {
       "unit": "count",
@@ -252,8 +262,13 @@
     },
     "rust.lugn-hub-pointer.lugn-hub-pointer.bytes": {
       "unit": "bytes",
-      "baseline": 3596952,
+      "baseline": 3597128,
       "limit": 3960000
+    },
+    "rust.lugn-linux-agent.build.ms": {
+      "unit": "ms",
+      "baseline": 135937.062,
+      "limit": 408000
     },
     "rust.lugn-linux-agent.lock.packages.count": {
       "unit": "count",
@@ -262,13 +277,18 @@
     },
     "rust.lugn-linux-agent.lugn-browser-host.bytes": {
       "unit": "bytes",
-      "baseline": 364440,
+      "baseline": 364424,
       "limit": 401000
     },
     "rust.lugn-linux-agent.lugn-linux-agent.bytes": {
       "unit": "bytes",
-      "baseline": 8251128,
-      "limit": 9080000
+      "baseline": 8336640,
+      "limit": 9180000
+    },
+    "rust.lugn-photo-brain.build.ms": {
+      "unit": "ms",
+      "baseline": 130974.886,
+      "limit": 393000
     },
     "rust.lugn-photo-brain.lock.packages.count": {
       "unit": "count",
@@ -277,13 +297,13 @@
     },
     "rust.lugn-photo-brain.lugn-photo-brain.bytes": {
       "unit": "bytes",
-      "baseline": 10423800,
+      "baseline": 10420856,
       "limit": 11500000
     },
     "server.build.ms": {
       "unit": "ms",
-      "baseline": 12914.573,
-      "limit": 104000
+      "baseline": 7203.461,
+      "limit": 21700
     },
     "server.deps.production.count": {
       "unit": "count",
@@ -337,13 +357,18 @@
     },
     "server.startup.import.ms": {
       "unit": "ms",
-      "baseline": 469.437,
-      "limit": 3760
+      "baseline": 309.761,
+      "limit": 930
     },
     "server.startup.rss.bytes": {
       "unit": "bytes",
-      "baseline": 112701440,
+      "baseline": 112152576,
       "limit": 124000000
+    },
+    "tests.vitest.ms": {
+      "unit": "ms",
+      "baseline": 71244.462,
+      "limit": 214000
     },
     "web.core.gzip.bytes": {
       "unit": "bytes",

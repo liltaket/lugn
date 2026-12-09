@@ -32,10 +32,8 @@ Sizes and counts are exact, so their limit is 10 % above the baseline. Times
 vary between machines and runs, so a time limit has to be loose to catch real
 regressions and not noise (`update --time-headroom`).
 
-**The time budgets are provisional.** They were seeded from a loaded desktop at
-8x, and `tests.vitest.ms` and the Rust `build.ms` metrics have no budget yet.
-After the first run on `main`, download the `perf-*` artifacts and run
-`update` on them (below) to replace them with numbers from a runner. A test
+Time limits are 3x the baseline (`update --time-headroom 2`): loose enough
+for the spread between runners, tight enough to catch a real regression. A test
 failure leaves `tests.vitest.ms` out with a warning: the job measures the suite,
 it is not the test gate.
 
@@ -72,6 +70,6 @@ budget (a new file) is listed but does not fail; the totals still catch the
 growth.
 
 **Take baselines from CI, not from a laptop.** Sizes are the same everywhere,
-but times on a fast desktop are far below those on a runner. After changing the
-times or adding a crate, download the `perf-*` artifacts of a `main` run and
-run `update` on them.
+but times differ with the machine. After changing times or adding a crate,
+download the `perf-*` artifacts of a CI run (`gh run download <run-id>`) and run
+`update` on them.
