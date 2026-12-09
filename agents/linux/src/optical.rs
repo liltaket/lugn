@@ -622,30 +622,16 @@ async fn read_wiim(
     status: &watch::Sender<Status>,
     failures: &mut u32,
 ) -> Result<PlayerStatus> {
-    match wiim.status().await {
-        Ok(player) => {
-            *failures = 0;
-            set(status, |s| {
-                s.wiim = Some(WiimReading {
-                    reachable: true,
-                    optical: Some(player.is_optical()),
-                    playing: Some(player.is_playing()),
-                })
-            });
-            Ok(player)
-        }
-        Err(error) => {
-            *failures += 1;
-            set(status, |s| {
-                s.wiim = Some(WiimReading {
-                    reachable: false,
-                    optical: None,
-                    playing: None,
-                })
-            });
-            Err(error)
-        }
-    }
+    let result = wiim.status().await;
+    *failures = if result.is_ok() { 0 } else { *failures + 1 };
+    let player = result.as_ref().ok();
+    let reading = WiimReading {
+        reachable: player.is_some(),
+        optical: player.map(PlayerStatus::is_optical),
+        playing: player.map(PlayerStatus::is_playing),
+    };
+    set(status, |s| s.wiim = Some(reading));
+    result
 }
 
 async fn switch_forever(
