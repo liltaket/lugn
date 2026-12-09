@@ -1,44 +1,89 @@
 //! Tempo and beat phase, online, at 100 frames per second.
 //!
-//! One joint model of tempo and phase: the beat-level "bar pointer" state
-//! space of Krebs, Böck & Widmer (2015), filtered forward online. A state is
-//! a beat period `tau` (whole frames) and a position in it; the position moves
-//! one frame per frame and the period may change only when a beat passes,
-//! readily to a near period and hardly to a far one. Onsets are expected in
-//! the first `1/LAMBDA_OBS` of the period. Evidence over many beats decides
-//! tempo and phase together, so a single loud off-beat cannot move the grid,
-//! and the filtered distribution gives the time to the next beat directly,
-//! so each beat is known ahead.
+//! One joint model of tempo and phase: a 2-beat (half-bar) bar-pointer state
+//! space after Krebs, Böck & Widmer (2013, 2015), filtered forward online.
+//! A state is a 2-beat cycle length `L` (in 100 fps frames, giving half-frame
+//! = 5 ms tempo resolution from 92 to 182 BPM) and a position `p` in `0..L`.
+//! Position advances one frame per frame; tempo may change at either beat
+//! boundary (`p = 0` or `p = L/2`), readily to a near period and hardly to a
+//! far one.
 //!
-//! The model is fed a beat onset function weighted towards the energy added
-//! at 150 to 400 Hz (snare and kick bodies), which in measurements on drum and
-//! bass, house and hip-hop patterns separates beats from off-beats better than
-//! the plain spectral flux (where off-beat hats and bass notes count as much).
+//! The observation model uses two complementary percussive streams — body
+//! (150-400 Hz) and attack (1.5-5 kHz) — with distinct Beat A / Beat B
+//! expectations (strong/kick vs backbeat/snare-clap), a mild eighth-note
+//! allowance at half-beat positions so slow songs do not double in tempo, a
+//! non-zero observation floor so crisp hits do not over-penalise wide slow
+//! beat regions, and a tiny Bayesian reset mix so the posterior recovers
+//! quickly after intros or beatless breakdowns.
 
 pub const FPS: f32 = 100.0;
 const BUF: usize = 800;
-const MIN_BPM: f32 = 60.0;
-/// Faster pulses are taken at half speed (drum and bass at 87, not 174).
-const MAX_BPM: f32 = 180.0;
+const MIN_BPM: f32 = 58.0;
+/// Faster pulses are taken at half speed (drum and bass at 87 or 174).
+const MAX_BPM: f32 = 182.0;
 /// How readily the period changes at a beat (Krebs et al.: 100).
 const LAMBDA_TRANS: f32 = 100.0;
-/// Onsets are expected in the first 1/16 of the period.
+/// Beat region fraction (first 1/16 of each beat).
 const LAMBDA_OBS: f32 = 16.0;
-/// The onset function is divided by this before use as a beat likelihood.
-const OBS_SCALE: f32 = 4.0;
+/// Sharpening exponent on the onset function before mapping to likelihood.
+const OBS_GAMMA: f32 = 1.6;
+/// Scale of the sharpened combined onset function.
+const OBS_SCALE: f32 = 4.2;
+/// Floor on beat likelihood so quiet frames inside a slow beat region do not
+/// exponentially penalise slow tempi.
+const OBS_FLOOR: f32 = 0.04;
+/// Weight given to the onset likelihood at the half-beat (eighth-note) slot.
+const HALF_MIX: f32 = 0.25;
+/// Asymmetry between Beat A (body-favoured) and Beat B (attack-favoured).
+const ASYM: f32 = 0.20;
+/// Per-frame uniform prior mix so the true phase cannot underflow to zero
+/// during sparse intros or breakdowns.
+const MIX_EPS: f32 = 1e-4;
 /// Where in the onset region the beat itself is (frames from its start).
 const BEAT_IN_REGION: f32 = -0.5;
 /// Beats must stand out from the off-beats by this ratio for full trust.
 const CLEAR_RATIO: f32 = 0.3;
 
+/// Multi-band beat onset observation for one 100 fps frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BeatObs {
+    pub sum: f32,
+    pub body: f32,
+    pub attack: f32,
+}
+
+impl BeatObs {
+    pub fn scalar(v: f32) -> Self {
+        Self {
+            sum: v,
+            body: v * 0.65,
+            attack: v * 0.65,
+        }
+    }
+}
+
 pub struct Hmm {
-    taus: Vec<usize>,
+    /// 2-beat cycle lengths in 100 fps frames.
+    lens: Vec<usize>,
+    /// Beat period per tempo state (`lens[i] as f32 * 0.5`).
+    taus: Vec<f32>,
     first: Vec<usize>,
+    /// Sparse transition lists targeting each tempo `j`: `(src_i, weight)`.
+    trans_src: Vec<usize>,
+    trans_w: Vec<f32>,
+    trans_range: Vec<(usize, usize)>,
+    /// Per-state role: 0 = background, 1 = Beat A, 2 = Beat B, 3 = half-beat.
+    role: Vec<u8>,
+    /// Per-state precomputed frames until the next beat (index into `hist`).
+    next_d: Vec<usize>,
+    init_alpha: Vec<f32>,
     alpha: Vec<f32>,
     next: Vec<f32>,
-    trans: Vec<f32>,
-    wrap: Vec<f32>,
+    wrap_end: Vec<f32>,
+    wrap_mid: Vec<f32>,
     hist: Vec<f32>,
+    /// Share of phase probability mass within ±2..4 frames of the predicted beat.
+    pub phase_conc: f32,
 }
 
 impl Default for Hmm {
@@ -51,118 +96,227 @@ impl Hmm {
     pub fn new(min_bpm: f32, max_bpm: f32) -> Self {
         let lo = (60.0 * FPS / max_bpm).floor() as usize;
         let hi = (60.0 * FPS / min_bpm).ceil() as usize;
-        let taus: Vec<usize> = (lo..=hi).collect();
-        let mut first = Vec::with_capacity(taus.len());
-        let mut n = 0;
-        for t in &taus {
-            first.push(n);
-            n += t;
+        // Half-frame beat resolution (step 1 in 2-beat length L) up to L=130
+        // (92..182 BPM), and 1-frame beat resolution (step 2 in L) below 92 BPM.
+        let mut lens = Vec::new();
+        let split = (2 * lo).max(130).min(2 * hi);
+        for l in 2 * lo..split {
+            lens.push(l);
         }
-        let k = taus.len();
-        let mut trans = vec![0.0; k * k];
+        let mut l = if split.is_multiple_of(2) {
+            split
+        } else {
+            split + 1
+        };
+        while l <= 2 * hi {
+            lens.push(l);
+            l += 2;
+        }
+        let taus: Vec<f32> = lens.iter().map(|&l| l as f32 * 0.5).collect();
+        let k = lens.len();
+        let mut first = Vec::with_capacity(k);
+        let mut n = 0;
+        for &l in &lens {
+            first.push(n);
+            n += l;
+        }
+
+        // Row-normalised transition probabilities, then stored sparsely per target `j`.
+        let mut dense = vec![0.0f32; k * k];
         for i in 0..k {
-            let row = &mut trans[i * k..(i + 1) * k];
+            let row = &mut dense[i * k..(i + 1) * k];
             for (j, v) in row.iter_mut().enumerate() {
-                let r = taus[j] as f32 / taus[i] as f32;
+                let r = taus[j] / taus[i];
                 *v = (-LAMBDA_TRANS * (r - 1.0).abs()).exp();
             }
             let sum: f32 = row.iter().sum();
             row.iter_mut().for_each(|v| *v /= sum);
         }
-        // Start: every phase alike, tempi weighted by a broad prior at 120.
-        let mut alpha = vec![0.0; n];
-        for (i, t) in taus.iter().enumerate() {
-            let bpm = 60.0 * FPS / *t as f32;
-            let x = (bpm / 120.0).log2() / 0.75;
-            let w = (-0.5 * x * x).exp() / *t as f32;
-            alpha[first[i]..first[i] + t].fill(w);
-        }
-        let sum: f32 = alpha.iter().sum();
-        alpha.iter_mut().for_each(|a| *a /= sum);
-        Self {
-            next: vec![0.0; n],
-            wrap: vec![0.0; k],
-            hist: vec![0.0; hi + 2],
-            taus,
-            first,
-            alpha,
-            trans,
-        }
-    }
-
-    fn region(tau: usize) -> usize {
-        ((tau as f32 / LAMBDA_OBS).round() as usize).max(1)
-    }
-
-    /// One frame; `o` in 0..1 is how much the frame looks like a beat.
-    pub fn step(&mut self, o: f32) {
-        let o = o.clamp(1e-3, 1.0 - 1e-3);
-        let off = (1.0 - o) / (LAMBDA_OBS - 1.0);
-        let k = self.taus.len();
-        for i in 0..k {
-            self.wrap[i] = self.alpha[self.first[i] + self.taus[i] - 1];
-        }
-        let mut sum = 0.0;
+        let mut trans_src = Vec::new();
+        let mut trans_w = Vec::new();
+        let mut trans_range = Vec::with_capacity(k);
         for j in 0..k {
-            let f = self.first[j];
-            let t = self.taus[j];
-            let into: f32 = (0..k).map(|i| self.wrap[i] * self.trans[i * k + j]).sum();
-            self.next[f] = into;
-            self.next[f + 1..f + t].copy_from_slice(&self.alpha[f..f + t - 1]);
-            let r = Self::region(t);
-            for (p, v) in self.next[f..f + t].iter_mut().enumerate() {
-                *v *= if p < r { o } else { off };
-                sum += *v;
+            let start = trans_src.len();
+            for i in 0..k {
+                let w = dense[i * k + j];
+                if w >= 1e-4 {
+                    trans_src.push(i);
+                    trans_w.push(w);
+                }
+            }
+            trans_range.push((start, trans_src.len()));
+        }
+
+        // Initial distribution: uniform phase, broad log-normal tempo prior at 115 BPM.
+        let mut init_alpha = vec![0.0f32; n];
+        for (i, (&l, &tau)) in lens.iter().zip(&taus).enumerate() {
+            let bpm = 60.0 * FPS / tau;
+            let x = (bpm / 115.0).log2() / 0.75;
+            let w = (-0.5 * x * x).exp() / l as f32;
+            init_alpha[first[i]..first[i] + l].fill(w);
+        }
+        let sum: f32 = init_alpha.iter().sum();
+        init_alpha.iter_mut().for_each(|a| *a /= sum);
+        let alpha = init_alpha.clone();
+
+        let hist_len = hi + 2;
+        let mut role = vec![0u8; n];
+        let mut next_d = vec![0usize; n];
+        for (i, (&l, &tau)) in lens.iter().zip(&taus).enumerate() {
+            let f = first[i];
+            let reg = Self::region(tau);
+            let centre = (reg as f32 - 1.0) * 0.5 + BEAT_IN_REGION;
+            let t1 = l / 2;
+            let t2 = l - t1;
+            for p in 0..l {
+                let (pb, cur_t, is_b) = if p < t1 {
+                    (p, t1, false)
+                } else {
+                    (p - t1, t2, true)
+                };
+                let d = (cur_t as f32 + centre - pb as f32).round().max(0.0) as usize;
+                let d = if d > cur_t { d - cur_t } else { d };
+                next_d[f + p] = d.min(hist_len - 1);
+                if pb < reg {
+                    role[f + p] = if is_b { 2 } else { 1 };
+                } else if pb >= cur_t / 2 && pb < cur_t / 2 + reg {
+                    role[f + p] = 3;
+                }
             }
         }
-        let inv = 1.0 / sum.max(1e-30);
-        for (a, n) in self.alpha.iter_mut().zip(&self.next) {
-            *a = n * inv;
+
+        Self {
+            lens,
+            taus,
+            first,
+            trans_src,
+            trans_w,
+            trans_range,
+            role,
+            next_d,
+            init_alpha,
+            alpha,
+            next: vec![0.0; n],
+            wrap_end: vec![0.0; k],
+            wrap_mid: vec![0.0; k],
+            hist: vec![0.0; hist_len],
+            phase_conc: 0.0,
         }
+    }
+
+    fn region(tau: f32) -> usize {
+        (tau / LAMBDA_OBS).round().max(1.0) as usize
+    }
+
+    /// One frame with a multi-band beat observation.
+    pub fn step_obs(&mut self, obs: BeatObs) {
+        let o = (obs.sum.max(0.0).powf(OBS_GAMMA) / OBS_SCALE).clamp(OBS_FLOOR, 1.0 - 1e-3);
+        let off = (1.0 - o) / (LAMBDA_OBS - 1.0);
+        let p_half = HALF_MIX * o + (1.0 - HALF_MIX) * off;
+        let ob =
+            (obs.body.max(0.0).powf(OBS_GAMMA) / (OBS_SCALE * 0.65)).clamp(OBS_FLOOR, 1.0 - 1e-3);
+        let oh =
+            (obs.attack.max(0.0).powf(OBS_GAMMA) / (OBS_SCALE * 0.65)).clamp(OBS_FLOOR, 1.0 - 1e-3);
+        let p_a = (1.0 - ASYM) * o + ASYM * (0.75 * ob + 0.25 * oh);
+        let p_b = (1.0 - ASYM) * o + ASYM * (0.25 * ob + 0.75 * oh);
+        let lut = [off, p_a, p_b, p_half];
+
+        let k = self.lens.len();
+        for i in 0..k {
+            let f = self.first[i];
+            let l = self.lens[i];
+            let t1 = l / 2;
+            self.wrap_end[i] = self.alpha[f + l - 1];
+            self.wrap_mid[i] = self.alpha[f + t1 - 1];
+        }
+
+        // Shift positions forward by 1 frame and apply sparse tempo transitions
+        // at both beat boundaries (p = 0 and p = L/2).
+        for j in 0..k {
+            let f = self.first[j];
+            let l = self.lens[j];
+            let t1 = l / 2;
+            let (s0, s1) = self.trans_range[j];
+            let (mut into_end, mut into_mid) = (0.0f32, 0.0f32);
+            for idx in s0..s1 {
+                let src = self.trans_src[idx];
+                let w = self.trans_w[idx];
+                into_end += self.wrap_end[src] * w;
+                into_mid += self.wrap_mid[src] * w;
+            }
+            self.next[f] = into_end;
+            self.next[f + 1..f + t1].copy_from_slice(&self.alpha[f..f + t1 - 1]);
+            self.next[f + t1] = into_mid;
+            self.next[f + t1 + 1..f + l].copy_from_slice(&self.alpha[f + t1..f + l - 1]);
+        }
+
+        let mut sum = 0.0f32;
+        for (v, &r) in self.next.iter_mut().zip(&self.role) {
+            *v *= lut[r as usize];
+            sum += *v;
+        }
+
+        let inv = (1.0 - MIX_EPS) / sum.max(1e-30);
+        for ((a, &n), &p0) in self.alpha.iter_mut().zip(&self.next).zip(&self.init_alpha) {
+            *a = n * inv + MIX_EPS * p0;
+        }
+    }
+
+    /// One frame with a scalar onset value (convenience wrapper).
+    pub fn step(&mut self, odf: f32) {
+        self.step_obs(BeatObs::scalar(odf));
     }
 
     /// Most likely period (frames, fractional by the mean around the peak) and
     /// the share of probability within 3 % of it.
     pub fn tempo(&self) -> (f32, f32) {
-        let m: Vec<f32> = self
-            .taus
-            .iter()
-            .enumerate()
-            .map(|(i, t)| self.alpha[self.first[i]..self.first[i] + t].iter().sum())
-            .collect();
-        let (bi, _) = m
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap_or((0, &0.0));
-        let bt = self.taus[bi] as f32;
+        let mut best_i = 0usize;
+        let mut best_m = -1.0f32;
+        let mut m = Vec::with_capacity(self.lens.len());
+        for (i, &l) in self.lens.iter().enumerate() {
+            let f = self.first[i];
+            let v: f32 = self.alpha[f..f + l].iter().sum();
+            if v > best_m {
+                best_m = v;
+                best_i = i;
+            }
+            m.push(v);
+        }
+        let bt = self.taus[best_i];
         let (mut s, mut w, mut near) = (0.0, 0.0, 0.0);
-        for (i, t) in self.taus.iter().enumerate() {
-            let r = (*t as f32 / bt - 1.0).abs();
+        for (i, &t) in self.taus.iter().enumerate() {
+            let r = (t / bt - 1.0).abs();
             if r < 0.03 {
                 near += m[i];
             }
             if r < 0.04 {
-                s += m[i] * *t as f32;
+                s += m[i] * t;
                 w += m[i];
             }
         }
         (s / w.max(1e-12), near)
     }
 
-    /// Frames from now to the next beat (fractional).
-    pub fn next_beat_in(&mut self) -> f64 {
-        self.hist.fill(0.0);
-        let last = self.hist.len() - 1;
-        for (i, t) in self.taus.iter().enumerate() {
-            let centre = (Self::region(*t) as f32 - 1.0) * 0.5 + BEAT_IN_REGION;
-            for p in 0..*t {
-                // Position p reaches the beat after this many frames.
-                let d = (*t as f32 + centre - p as f32).round().max(0.0) as usize;
-                let d = if d > *t { d - *t } else { d };
-                self.hist[d.min(last)] += self.alpha[self.first[i] + p];
+    /// Share of beat-region mass currently on Beat B (backbeat) vs Beat A+B.
+    pub fn backbeat_prob(&self) -> f32 {
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        for (&v, &r) in self.alpha.iter().zip(&self.role) {
+            if r == 1 {
+                a += v;
+            } else if r == 2 {
+                b += v;
             }
         }
+        b / (a + b + 1e-12)
+    }
+
+    /// Frames from now to the next beat (fractional), also updating `phase_conc`.
+    pub fn next_beat_in(&mut self, tau: f32) -> f64 {
+        self.hist.fill(0.0);
+        for (&d, &a) in self.next_d.iter().zip(&self.alpha) {
+            self.hist[d] += a;
+        }
+        let last = self.hist.len() - 1;
         let (bi, bv) = self
             .hist
             .iter()
@@ -171,6 +325,11 @@ impl Hmm {
             .max_by(|a, b| a.1.total_cmp(b.1))
             .map(|(i, v)| (i, *v))
             .unwrap_or((1, 0.0));
+        let rad = ((tau * 0.06).round() as usize).clamp(2, 4);
+        let p_lo = bi.saturating_sub(rad).max(1);
+        let p_hi = (bi + rad).min(last);
+        self.phase_conc = self.hist[p_lo..=p_hi].iter().sum();
+
         let mut frac = 0.0;
         if bi > 1 && bi < last {
             let (y0, y1, y2) = (
@@ -192,6 +351,8 @@ impl Hmm {
 pub struct Beat {
     pub frame: f64,
     pub number: u32,
+    /// Probability (0..1) from the 2-beat HMM that this beat is the backbeat.
+    pub backbeat: f32,
 }
 
 pub struct Tracker {
@@ -246,13 +407,19 @@ impl Tracker {
         self.op[(self.pos + BUF - (self.frames - frame)) % BUF]
     }
 
-    /// Feeds one onset-function frame; returns a beat that is due now.
+    /// Feeds one scalar onset-function frame; returns a beat that is due now.
     pub fn push(&mut self, odf: f32) -> Option<Beat> {
+        self.push_obs(BeatObs::scalar(odf))
+    }
+
+    /// Feeds one multi-band onset-function frame; returns a beat that is due now.
+    pub fn push_obs(&mut self, obs: BeatObs) -> Option<Beat> {
+        let odf = obs.sum;
         self.mean += (odf - self.mean) * (1.0 / 16.0);
         self.op[self.pos] = (odf - self.mean).max(0.0);
         self.pos = (self.pos + 1) % BUF;
         self.frames += 1;
-        self.hmm.step(odf / OBS_SCALE);
+        self.hmm.step_obs(obs);
         if self.frames.is_multiple_of(5) {
             let (tau, stability) = self.hmm.tempo();
             self.bpm = 60.0 * FPS / tau;
@@ -266,7 +433,7 @@ impl Tracker {
         // A beat already due is given out as it was predicted; one still
         // ahead is predicted again with the newest evidence.
         if !self.next_beat.is_some_and(|b| now >= b) {
-            let t = now + self.hmm.next_beat_in();
+            let t = now + self.hmm.next_beat_in(tau as f32);
             // Never two beats closer than half a period.
             let apart = self.last_beat.is_none_or(|l| t - l >= tau * 0.5);
             self.next_beat = match self.next_beat {
@@ -289,6 +456,7 @@ impl Tracker {
         Some(Beat {
             frame: due,
             number: self.number,
+            backbeat: self.hmm.backbeat_prob(),
         })
     }
 

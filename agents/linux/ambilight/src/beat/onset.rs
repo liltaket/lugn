@@ -162,8 +162,12 @@ pub struct Odfs {
     pub snare: f32,
     pub hat: f32,
     pub note: f32,
-    /// For beat tracking: all bands, low and mid weighted up.
+    /// For beat tracking: combined multi-band percussive onset function.
     pub beat: f32,
+    /// Low/body percussive onset stream (kick/snare body + low-mid flux).
+    pub beat_body: f32,
+    /// High-mid attack onset stream (snare/clap/note attack 1-5 kHz).
+    pub beat_attack: f32,
     /// Raw flux of eight display bands (for Lugn's band triggers).
     pub band8: [f32; 8],
     /// How noise-like the rises were (0..1), for percussiveness.
@@ -197,6 +201,7 @@ pub struct Flux {
     s_beat: Scale,
     s_lbody: Scale,
     s_llow: Scale,
+    s_lnoise: Scale,
 }
 
 impl Flux {
@@ -204,13 +209,22 @@ impl Flux {
         let edges8 = [
             30.0, 60.0, 120.0, 250.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 16_500.0,
         ];
+        // Sub-bass (<120 Hz) is often syncopated off-beat in modern pop, hip-hop
+        // and DnB; percussive attacks in 1-5 kHz and snare/kick body (150-400 Hz)
+        // carry the clearest beat-to-off-beat contrast across genres.
         let weights = bands
             .iter()
             .map(|b| {
-                if b.hz < 200.0 {
-                    1.6
-                } else if b.hz < 4_000.0 {
+                if b.hz < 60.0 {
+                    0.0
+                } else if b.hz < 120.0 {
+                    0.2
+                } else if b.hz < 250.0 {
+                    0.6
+                } else if b.hz < 1_000.0 {
                     1.0
+                } else if b.hz < 5_000.0 {
+                    1.45
                 } else {
                     0.5
                 }
@@ -239,9 +253,10 @@ impl Flux {
             s_noise: s(0.5),
             s_hat: s(0.4),
             s_mid: s(0.6),
-            s_beat: s(2.0),
+            s_beat: s(1.6),
             s_lbody: Scale::new(3.0, 1e-4, fps),
             s_llow: Scale::new(3.0, 1e-4, fps),
+            s_lnoise: Scale::new(3.0, 1e-4, fps),
         }
     }
 
@@ -320,20 +335,24 @@ impl Flux {
         let write = (self.pos + 1) % n;
         self.hist[write] = slot;
         self.pos = write;
-        // The beat follows drum-shaped onsets most: a bass note or a pad
-        // swell on the off-beat must not pull the grid there.
+        // The beat follows drum-shaped onsets most: snare/clap/note attacks
+        // (1.5-5 kHz) and kick/snare bodies (150-400 Hz), with mid-high log flux
+        // and only a light contribution from sub-bass so syncopated off-beat bass
+        // lines do not pull the grid off the beat.
         let lbody = self.s_lbody.norm(lin[1]);
         let llow = self.s_llow.norm(lin[0]);
-        // The beat follows the energy added at 150-400 Hz (snare and kick
-        // bodies) most; the plain flux, where off-beat hats and bass notes
-        // count as much, and the kick region help.
-        let beat = lbody + 0.2 * llow + 0.6 * beat;
+        let lnoise = self.s_lnoise.norm(lin[2]);
+        let beat_body = 0.85 * lbody + 0.15 * llow + 0.35 * beat;
+        let beat_attack = 0.90 * lnoise + 0.45 * beat;
+        let beat = 0.85 * lbody + 1.10 * lnoise + 0.10 * llow + 0.65 * beat;
         Odfs {
             kick,
             snare,
             hat: hat_v,
             note,
             beat,
+            beat_body,
+            beat_attack,
             band8,
             flat: noise_flat,
             noise_level,

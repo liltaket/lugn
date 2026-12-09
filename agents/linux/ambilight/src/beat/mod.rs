@@ -12,7 +12,7 @@ pub mod tracker;
 
 use frontend::{FPS, Frontend, HOP, RATE};
 use onset::{Flux, KINDS, Kind, Odfs, Picker};
-use tracker::Tracker;
+use tracker::{BeatObs, Tracker};
 
 /// Detection sits this much after the sound starts (measured on synthetic
 /// kicks, snares and hats; see the tests).
@@ -169,7 +169,7 @@ pub struct Analyser {
     /// Recent instrument functions (200 fps) for the bar evidence.
     recent: Vec<Odfs>,
     recent_pos: usize,
-    beat_odf_pair: f32,
+    beat_odf_pair: BeatObs,
     events: Vec<Event>,
     next_id: u16,
     pending_beat: Option<(f64, u32)>,
@@ -242,7 +242,7 @@ impl Analyser {
             frames: 0,
             recent: vec![Odfs::default(); 256],
             recent_pos: 0,
-            beat_odf_pair: 0.0,
+            beat_odf_pair: BeatObs::default(),
             events: Vec::new(),
             next_id: 0,
             pending_beat: None,
@@ -413,14 +413,22 @@ impl Analyser {
         self.hat_rate_long.push(0.0);
         // Beat tracking at 100 frames per second.
         if self.frames % 2 == 1 {
-            self.beat_odf_pair = odfs.beat;
-        } else {
-            let o = if silent {
-                0.0
-            } else {
-                self.beat_odf_pair.max(odfs.beat)
+            self.beat_odf_pair = BeatObs {
+                sum: odfs.beat,
+                body: odfs.beat_body,
+                attack: odfs.beat_attack,
             };
-            if let Some(b) = self.tracker.push(o) {
+        } else {
+            let obs = if silent {
+                BeatObs::default()
+            } else {
+                BeatObs {
+                    sum: self.beat_odf_pair.sum.max(odfs.beat),
+                    body: self.beat_odf_pair.body.max(odfs.beat_body),
+                    attack: self.beat_odf_pair.attack.max(odfs.beat_attack),
+                }
+            };
+            if let Some(b) = self.tracker.push_obs(obs) {
                 // 100 fps frame j is 200 fps frames 2j and 2j + 1.
                 let f200 = b.frame * 2.0 + 1.0;
                 let t = (f200 + 1.0) * HOP as f64 * 1_000.0 / RATE as f64 - DETECT_OFFSET_MS;
