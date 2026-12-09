@@ -35,34 +35,48 @@ reported in ms).
   the energy was added, measured linearly per FFT bin over ±10 ms (low 30-150 Hz,
   body 150-400 Hz, noise 1.5-5 kHz, hat 7-16 kHz):
   - `kick`: low rise dominating, little noise; a bass note (no click, no noise) is
-    not a kick;
+    not a kick. On beats aligned within ±45 ms of a trusted grid, a lower
+    picking floor and slightly wider spectral shape recover kicks masked by
+    vocals or synths, while off-beat candidates keep the stricter floor and
+    margin so bass lines never count as kicks;
   - `snare`: body or low with noise, and the noise must still ring 30 ms later
-    (a hi-hat or a note's attack has died away by then);
+    (a hi-hat or a note's attack has died away by then); the log-domain ring
+    threshold scales down with background mix density so snares in loud mixes
+    are not dropped, and trusted-beat candidates use a lower picking floor;
   - `hat`: flux 7-16 kHz with flat increments;
   - `note`: flux 250-4000 Hz with peaky increments (tonalness = 1 − spectral
     flatness of the increments): synth stabs, chords, piano.
-- **Beat ODF** (100 frames/s): the energy added at 150-400 Hz (snare and kick
-  bodies, linear, normalised) plus 0.2 × the added low energy plus 0.6 × the plain
-  log flux. Measured beat-to-off-beat contrast on drum and bass, house and hip-hop
-  patterns: the 150-400 Hz term is the only feature above 1.5 on all of them; the
-  plain flux, where off-beat hats and bass notes count as much, sits at 1.1-1.8.
-- **Tempo and beat phase**: one model, the beat-level bar pointer state space of
-  Krebs, Böck & Widmer (2015), filtered forward online. A state is a beat period
-  (whole frames, 60-180 BPM) and a position in it; the position advances one frame
-  per frame and the period changes only at a beat, `exp(-100·|τ'/τ − 1|)`. Onsets
-  are expected in the first 1/16 of the period (`P = o`), elsewhere
-  `P = (1 − o)/15`, with `o` the ODF / 4. Pulses above 180 BPM come out at half
-  speed (drum and bass at 87). The time to the next beat is read from the filtered
-  distribution every frame, so the next beat is known about one beat ahead; a beat
-  is emitted when it is due, and one the model moved a frame earlier is emitted,
-  not dropped.
-- **Confidence**: how far the processed ODF on the last 8 beats stands above its
-  mean, whether it stands above the off-beats (a grid half a beat wrong is not
-  trusted), and how concentrated the tempo is, 0..1. Under 0.35 the grid is not
-  trusted.
-- **Bar**: four beats per bar; the downbeat phase that best explains chord changes
-  (median whitened chroma per beat), kicks on 1 and 3 and snares on 2 and 4
-  (decaying evidence over about 8 bars, with hysteresis).
+- **Beat ODF** (100 frames/s): two complementary percussive streams — a low/body
+  stream from the linear rise at 150-400 Hz (kick and snare bodies, plus a small
+  30-150 Hz term) and an attack stream from the linear rise at 1.5-5 kHz
+  (snares, claps, vocal and piano attacks) — combined with log flux weighted
+  towards 1-5 kHz and away from sub-bass (<120 Hz), which is often syncopated on
+  off-beats in pop, hip-hop and drum and bass.
+- **Tempo and beat phase**: one model, a 2-beat (half-bar) bar-pointer state
+  space after Krebs, Böck & Widmer (2013, 2015), filtered forward online. A
+  state is a 2-beat cycle length `L` (58-182 BPM, half-frame = 5 ms tempo
+  resolution above 92 BPM) and a position in `0..L`; the position advances one
+  frame per frame and the period may change at either beat boundary with sparse
+  local transitions `exp(-100·|τ'/τ − 1|)`. Beat A favours the body stream and
+  Beat B (backbeat) favours the attack stream; the half-beat slot receives a
+  partial eighth-note allowance so slow songs with eighth-note accents do not
+  double in tempo; a sharpened mapping (`o^1.6`) with a non-zero floor (`0.04`)
+  prevents crisp hits from over-penalising wide slow beat regions; and a small
+  per-frame prior mix (`10⁻⁴`) keeps the true phase alive across sparse intros
+  and breakdowns. Pulses above 182 BPM come out at half speed. The time to the
+  next beat is read from the filtered distribution every frame, so the next beat
+  is known about one beat ahead; a beat is emitted when it is due, and one the
+  model moved a frame earlier is emitted, not dropped.
+- **Confidence**: requires clear ODF peaks on the last 8 beats above both the
+  running mean and the off-beats (with a median-height consistency term so a
+  couple of stray hits cannot lift the mean), concentrated HMM tempo and phase
+  posteriors, and a steady tempo over the last 5 beats (dropping trust on rubato
+  and drifting outros). Confidence drops faster than it rises; under 0.35 the
+  grid is not trusted.
+- **Bar**: four beats per bar; the downbeat phase that best explains centered
+  beat-synchronous contrasts of chord changes (median whitened chroma per beat),
+  kicks on 1 and 3, and snares plus the 2-beat HMM's backbeat probability on 2
+  and 4 (decaying evidence over about 8 bars, with hysteresis).
 - **Section**: short-term loudness (0.4 s) against the song's long-term level (10 s):
   `energy` 0..1; `build` rises with hat density and high energy over 4-8 s; a
   `drop` event marks the low end returning after at least 2 s without it.
@@ -71,33 +85,39 @@ reported in ms).
 
 ### Measuring it: `beatbench`
 
-`cargo run --release --features bench --bin beatbench -- track.mp3 --ref track.json`
+`cargo run --release --features bench --bin beatbench -- track.mp3 --ref track.json [--skip 10]`
 runs the analyser on a file exactly as live (same frames, same packets) and scores
-it against reference beats: the share of beats within 70 ms of a reference beat
-(all, and only those sent as trusted), beat F-measure at the same, half, double and
-off-beat level, downbeat F, onset F and the median timing error. `--dump` writes
-the events and states; `--odf` writes every onset function per frame for offline
-analysis; `--lgau` every datagram as sent, which the engine tests' simulator
-(`tests/support/music-light-sim.ts`) can play into a lamp. Synthetic patterns with exact beats come from
+it against reference beats (skipping the first `--skip` seconds, default 10 s;
+4 s is used for 30 s previews): the share of beats within 70 ms of a reference
+beat (all, and only those sent as trusted), beat F-measure at the same, half,
+double and off-beat level, downbeat F, onset F and the median timing error.
+`--dump` writes the events and states; `--odf` writes every onset function per
+frame for offline analysis; `--lgau` every datagram as sent, which the engine
+tests' simulator (`tests/support/music-light-sim.ts`) can play into a lamp.
+Synthetic patterns with exact beats come from
 `SYNTH_OUT=dir cargo test write_synthetic -- --ignored`.
 
-Results (December 2026), skipping the first 10 s:
+Results (December 2026), skipping 10 s on full tracks and synthetic songs, 4 s
+on 30 s previews (scored against offline beat references, running at 185–277×
+real time in release):
 
-| Material                                 | Beats within 70 ms | Tempo                 |
-| ---------------------------------------- | ------------------ | --------------------- |
-| 4 drum and bass tracks, 171-177 BPM      | 99, 94, 63, 95 %   | 174 (87 in breaks)    |
-| same, previous cumulative-score tracker  | 96, 81, 68, 68 %   | 87, often 116         |
-| synthetic patterns 96, 120, 128, 174 BPM | 99-100 %           | exact, downbeat F≥0.9 |
+| Material                                          | Flashes on beat | Trusted on beat (cov-weighted) | Trusted coverage | Tempo / notes                                  |
+| ------------------------------------------------- | --------------- | ------------------------------ | ---------------- | ---------------------------------------------- |
+| 4 full drum and bass tracks, 171-177 BPM          | 92.0 %          | 95.2 % (96.2 %)                | 68 %             | 99, 100, 73, 96 %; 4/4 exact 174 BPM, 0 ms err |
+| 14 pop tracks (slow ballads, dance, bass-heavy)   | 85.4 %          | 87.3 % (96.3 %)                | 70 %             | hard/bass 98-100 % trusted; slow drops trust   |
+| 20 multi-genre previews (pop, hip-hop, house, rock, ballads) | 94.7 % | 97.0 % (98.4 %)                | 79 %             | 0 non-octave errors; ballads drop to 39 % cov  |
+| all 38 real tracks combined                       | 90.9 %          | 93.2 % (97.5 %)                | 75 %             | 0 non-octave tempo errors, downbeat F 0.32     |
+| synthetic patterns 96, 120, 128, 174 BPM          | 99.5 %          | 99.5 % (99.5 %)                | 100 %            | exact tempo, median error −2..+10 ms, dwn 0.99 |
 
-The weak track loses the phase in a breakdown and the outro, where kicks and
-snares are sparse.
-
-Played into the engine (default tuning, 2-140 s of two of the tracks), `puls`
-peaks 1.1-1.3 times a second (half time), 90-92 % of the peaks within 70 ms of
-a reference beat; `fest` 0.8-0.9 times a second, 98 % on a beat. Kick and snare
-events are sparse in dense mixes (0.4-1 kick a second where about 1.5 sound):
-a lower picking floor finds more, but counts bass notes as kicks, so `trummor`
-stays quiet rather than wrong.
+Compared with the earlier 1-beat tracker on the same 38 real tracks (84.0 % on
+beat, 84.3 % / 83.8 % trusted precision, 4 non-octave tempo errors, downbeat F
+0.09), the 2-beat multi-band model eliminates off-beat locks on syncopated bass
+grooves and cuts false flashes on sparse breakdowns, slow rubato ballads and
+beatless outros. Beat-synchronous drum gating and density-scaled snare ring
+detection lift kick/snare recall across the real corpus from 0.65/0.36 to
+0.72/0.62 events/s while increasing 8th-grid alignment from 75 % to 82 %.
+Remaining weak spots are sparse rubato ballads where even offline reference
+trackers disagree, and occasional half-beat locks on syncopated or 12/8 intros.
 
 ## LGAU v2 datagram
 
