@@ -2,6 +2,13 @@ import type { CameraDashboardService } from '../application/camera-dashboard.js'
 import { CameraError, type CameraDashboardSnapshot } from '../core/cameras.js';
 import type { CameraMediaProvider } from './camera-media.js';
 import type { PhotoLibrary } from './photo-library.js';
+import {
+  HttpRequestError,
+  isJsonRequest,
+  readJsonRequestBody,
+  safeIssues,
+  sendJson,
+} from './http-json.js';
 import { PeopleError } from './photo-intel/people.js';
 import { IntelError } from './photo-intel/intel-store.js';
 import type {
@@ -472,24 +479,7 @@ export class LugnHttpServer {
       sendJson(response, 405, { error: 'method_not_allowed' });
       return true;
     }
-    if (!this.isSameOrigin(request)) {
-      sendJson(response, 403, { error: 'same_origin_required' });
-      return true;
-    }
-    const csrf = request.headers['x-lugn-csrf'];
-    if (
-      typeof csrf !== 'string' ||
-      !this.constantTimeEqual(csrf, session.csrfToken)
-    ) {
-      sendJson(response, 403, { error: 'csrf_failed' });
-      return true;
-    }
-    if (!isJsonRequest(request)) {
-      sendJson(response, 415, {
-        error: 'content_type_must_be_application_json',
-      });
-      return true;
-    }
+    if (this.rejectUiWrite(request, response, session)) return true;
     const body = await readJsonBody(request);
     if (this.getUiSession(request)?.csrfToken !== session.csrfToken) {
       sendJson(response, 401, { error: 'unauthorized' });
@@ -945,24 +935,7 @@ export class LugnHttpServer {
       (request.method === 'POST' && pathname === '/ui/api/cameras/action') ||
       (request.method === 'PUT' && pathname === '/ui/api/cameras/settings')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const service = this.options.cameraService;
       if (!service || !this.options.cameraMedia)
         throw new CameraError(503, 'cameras_unavailable');
@@ -1038,24 +1011,7 @@ export class LugnHttpServer {
       (route) => pathname === `/ui/api/${route}`,
     );
     if (request.method === 'POST' && experienceRoute) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       if (!this.options.experience) {
         sendJson(response, 503, { error: 'experience_unavailable' });
         return true;
@@ -1121,24 +1077,7 @@ export class LugnHttpServer {
       (pathname === '/ui/api/music-settings' ||
         pathname === '/ui/api/music-settings/preview')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrf = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrf !== 'string' ||
-        !this.constantTimeEqual(csrf, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const preview = pathname.endsWith('/preview');
       const schema = preview
         ? z
@@ -1220,24 +1159,7 @@ export class LugnHttpServer {
       sceneMatch &&
       (request.method === 'POST' || request.method === 'DELETE')
     ) {
-      if (!this.isSameOrigin(request)) {
-        sendJson(response, 403, { error: 'same_origin_required' });
-        return true;
-      }
-      const csrfHeader = request.headers['x-lugn-csrf'];
-      if (
-        typeof csrfHeader !== 'string' ||
-        !this.constantTimeEqual(csrfHeader, session.csrfToken)
-      ) {
-        sendJson(response, 403, { error: 'csrf_failed' });
-        return true;
-      }
-      if (!isJsonRequest(request)) {
-        sendJson(response, 415, {
-          error: 'content_type_must_be_application_json',
-        });
-        return true;
-      }
+      if (this.rejectUiWrite(request, response, session)) return true;
       const store = this.options.scenePresetStore;
       if (!store) {
         sendJson(response, 503, { error: 'scene_presets_unavailable' });
@@ -1614,6 +1536,33 @@ export class LugnHttpServer {
     }
   }
 
+  /** Answers a cross-origin, CSRF-less or non-JSON UI write; true when it did. */
+  private rejectUiWrite(
+    request: IncomingMessage,
+    response: ServerResponse,
+    session: { csrfToken: string },
+  ): boolean {
+    if (!this.isSameOrigin(request)) {
+      sendJson(response, 403, { error: 'same_origin_required' });
+      return true;
+    }
+    const csrf = request.headers['x-lugn-csrf'];
+    if (
+      typeof csrf !== 'string' ||
+      !this.constantTimeEqual(csrf, session.csrfToken)
+    ) {
+      sendJson(response, 403, { error: 'csrf_failed' });
+      return true;
+    }
+    if (!isJsonRequest(request)) {
+      sendJson(response, 415, {
+        error: 'content_type_must_be_application_json',
+      });
+      return true;
+    }
+    return false;
+  }
+
   private isSameOrigin(request: IncomingMessage): boolean {
     const origin = request.headers.origin;
     const host = request.headers.host;
@@ -1827,39 +1776,8 @@ export class LugnHttpServer {
   }
 }
 
-class HttpRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
-
-function isJsonRequest(request: IncomingMessage): boolean {
-  const contentType = request.headers['content-type'];
-  return (
-    typeof contentType === 'string' &&
-    contentType.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
-  );
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let byteLength = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    byteLength += buffer.byteLength;
-    if (byteLength > MAX_REQUEST_BYTES)
-      throw new HttpRequestError(413, 'request_too_large');
-    chunks.push(buffer);
-  }
-  if (byteLength === 0) throw new HttpRequestError(400, 'empty_request_body');
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-  } catch {
-    throw new HttpRequestError(400, 'invalid_json');
-  }
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return readJsonRequestBody(request, MAX_REQUEST_BYTES);
 }
 
 /**
@@ -1909,16 +1827,6 @@ async function readBrainBundle(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function safeIssues(error: ZodError): Array<{
-  path: string;
-  message: string;
-}> {
-  return error.issues.map((issue) => ({
-    path: issue.path.map(String).join('.'),
-    message: issue.message,
-  }));
-}
-
 /** Text compresses to about a quarter; fonts and images are compressed already. */
 function compressibleUiAsset(contentType: string): boolean {
   return (
@@ -1934,22 +1842,6 @@ function etagMatches(header: string | undefined, etag: string): boolean {
   return header
     .split(',')
     .some((tag) => tag.trim() === '*' || bare(tag) === bare(etag));
-}
-
-function sendJson(
-  response: ServerResponse,
-  statusCode: number,
-  value: unknown,
-): void {
-  if (response.destroyed || response.headersSent) return;
-  const body = JSON.stringify(value);
-  response.writeHead(statusCode, {
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-    'content-type': 'application/json; charset=utf-8',
-    'x-content-type-options': 'nosniff',
-  });
-  response.end(body);
 }
 
 function isLoopbackBindHost(host: string): boolean {

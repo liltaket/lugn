@@ -3,6 +3,13 @@ import { CameraError } from '../core/cameras.js';
 import type { CameraMediaProvider } from './camera-media.js';
 import type { PhotoLibrary } from './photo-library.js';
 import {
+  HttpRequestError as DisplayRequestError,
+  isJsonRequest,
+  readJsonRequestBody,
+  safeIssues,
+  sendJson,
+} from './http-json.js';
+import {
   ComputerNowPlayingSelector,
   type ComputerNowPlaying,
   type ComputerAudioRoute,
@@ -1982,15 +1989,6 @@ function normalizeClientAddress(address: string): string {
   return address.replace(/^::ffff:/i, '').toLowerCase();
 }
 
-class DisplayRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(code);
-  }
-}
-
 function validateOptions(options: LugnDisplayServerOptions): void {
   if (
     !Number.isInteger(options.port) ||
@@ -2066,34 +2064,20 @@ function buildAcceptedHosts(options: LugnDisplayServerOptions): Set<string> {
 }
 
 function normalizeAllowedHost(value: string, port: number): string | undefined {
-  try {
-    if (
-      value.length === 0 ||
-      value.trim() !== value ||
-      value.includes('/') ||
-      value.includes('@')
-    )
-      return undefined;
-    const parsed = new URL(`http://${value}`);
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.pathname !== '/' ||
-      parsed.search ||
-      parsed.hash ||
-      isWildcardHost(parsed.hostname)
-    )
-      return undefined;
-    if (parsed.port && Number(parsed.port) !== port) return undefined;
-    return parsed.port
-      ? parsed.host.toLowerCase()
-      : `${parsed.host.toLowerCase()}:${port}`;
-  } catch {
-    return undefined;
-  }
+  const parsed = parseBareHost(value);
+  if (!parsed || isWildcardHost(parsed.hostname)) return undefined;
+  if (parsed.port && Number(parsed.port) !== port) return undefined;
+  return parsed.port
+    ? parsed.host.toLowerCase()
+    : `${parsed.host.toLowerCase()}:${port}`;
 }
 
 function normalizeHostHeader(value: string): string | undefined {
+  return parseBareHost(value)?.host.toLowerCase();
+}
+
+/** `host[:port]` alone: no credentials, path, query or fragment. */
+function parseBareHost(value: string): URL | undefined {
   try {
     if (
       value.length === 0 ||
@@ -2111,7 +2095,7 @@ function normalizeHostHeader(value: string): string | undefined {
       parsed.hash
     )
       return undefined;
-    return parsed.host.toLowerCase();
+    return parsed;
   } catch {
     return undefined;
   }
@@ -2308,38 +2292,8 @@ export function acceptsGzip(request: IncomingMessage): boolean {
   });
 }
 
-function isJsonRequest(request: IncomingMessage): boolean {
-  const contentType = request.headers['content-type'];
-  return (
-    typeof contentType === 'string' &&
-    contentType.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
-  );
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let byteLength = 0;
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    byteLength += buffer.byteLength;
-    if (byteLength > MAX_REQUEST_BYTES)
-      throw new DisplayRequestError(413, 'request_too_large');
-    chunks.push(buffer);
-  }
-  if (byteLength === 0)
-    throw new DisplayRequestError(400, 'empty_request_body');
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-  } catch {
-    throw new DisplayRequestError(400, 'invalid_json');
-  }
-}
-
-function safeIssues(error: ZodError): Array<{ path: string; message: string }> {
-  return error.issues.map((issue) => ({
-    path: issue.path.map(String).join('.'),
-    message: issue.message,
-  }));
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return readJsonRequestBody(request, MAX_REQUEST_BYTES);
 }
 
 function setSecurityHeaders(
@@ -2388,22 +2342,6 @@ async function sendJsonPacked(
     'content-length': body.byteLength,
     'content-type': 'application/json; charset=utf-8',
     vary: 'accept-encoding',
-    'x-content-type-options': 'nosniff',
-  });
-  response.end(body);
-}
-
-function sendJson(
-  response: ServerResponse,
-  statusCode: number,
-  value: unknown,
-): void {
-  if (response.destroyed || response.headersSent) return;
-  const body = JSON.stringify(value);
-  response.writeHead(statusCode, {
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-    'content-type': 'application/json; charset=utf-8',
     'x-content-type-options': 'nosniff',
   });
   response.end(body);

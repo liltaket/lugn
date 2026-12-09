@@ -111,7 +111,6 @@ export const IntelBundleSchema = z.object({
 
 export type IntelBundle = z.infer<typeof IntelBundleSchema>;
 export type PhotoIntel = z.infer<typeof PhotoIntelSchema>;
-export type IntelFace = z.infer<typeof FaceSchema>;
 
 export class IntelError extends Error {
   constructor(
@@ -206,7 +205,12 @@ export class IntelStore {
     for (const id of Object.keys(bundle.photos))
       if (known.has(id)) accepted += 1;
     const done = this.queue.then(async () => {
-      await this.write({ version: 1, receivedAt, bundle });
+      const file: IntelFile = { version: 1, receivedAt, bundle };
+      await writeAtomically(
+        this.path,
+        `.intel.${process.pid}.tmp`,
+        JSON.stringify(file),
+      );
       this.set(bundle, receivedAt);
     });
     this.queue = done.catch(() => undefined);
@@ -240,16 +244,24 @@ export class IntelStore {
     this.received = receivedAt;
     this.entries = new Map(Object.entries(bundle?.photos ?? {}));
   }
+}
 
-  private async write(file: IntelFile): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true });
-    const temporary = join(dirname(this.path), `.intel.${process.pid}.tmp`);
-    try {
-      await writeFile(temporary, JSON.stringify(file), { mode: 0o600 });
-      await rename(temporary, this.path);
-    } catch (error) {
-      await rm(temporary, { force: true });
-      throw error;
-    }
+/**
+ * Writes `text` (owner-only) through `temporaryName` next to `path`, so a
+ * reader never sees half a file; the photo-intel stores share it.
+ */
+export async function writeAtomically(
+  path: string,
+  temporaryName: string,
+  text: string,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = join(dirname(path), temporaryName);
+  try {
+    await writeFile(temporary, text, { mode: 0o600 });
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
   }
 }

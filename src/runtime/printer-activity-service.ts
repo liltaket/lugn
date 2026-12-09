@@ -4,6 +4,7 @@ import type {
   PrinterActivitySnapshot,
 } from '../adapters/home-assistant-printer.js';
 import type { ArtworkAsset } from '../core/artwork.js';
+import { matchesImageType } from './artwork-service.js';
 
 export type PrinterActivityPayload = Omit<
   PrinterActivitySnapshot,
@@ -148,14 +149,9 @@ export class PrinterLightUnavailableError extends Error {
 export function sniffImageType(
   body: Uint8Array,
 ): 'image/png' | 'image/jpeg' | 'image/webp' | null {
-  const b = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  if (b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
-    return 'image/png';
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (
-    b.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    b.subarray(8, 12).toString('ascii') === 'WEBP'
-  )
-    return 'image/webp';
-  return null;
+  return (
+    (['image/png', 'image/jpeg', 'image/webp'] as const).find((type) =>
+      matchesImageType(body, type),
+    ) ?? null
+  );
 }

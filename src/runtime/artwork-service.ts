@@ -323,7 +323,7 @@ export class HomeAssistantArtworkService implements ArtworkProvider {
       });
       const image = entry.inlineAsset
         ? Promise.resolve(entry.inlineAsset)
-        : this.fetchImage(entry);
+        : this.fetchEntry(entry);
       const asset = await Promise.race([image, expired, cancelled]);
       if (
         this.entries.get(entry.key) === entry &&
@@ -356,74 +356,21 @@ export class HomeAssistantArtworkService implements ArtworkProvider {
     }
   }
 
-  private async fetchImage(entry: Entry): Promise<ArtworkAsset> {
-    const response = await this.transport(
+  private fetchEntry(entry: Entry): Promise<ArtworkAsset | null> {
+    return fetchImage(
+      this.transport,
       entry.source === 'computer'
         ? entry.path
         : `${this.upstreamBaseUrl}${entry.path}`,
       {
-        method: 'GET',
-        redirect: 'manual',
         signal: entry.abort.signal,
-        headers: {
-          ...(entry.source === 'home_assistant'
-            ? { Authorization: `Bearer ${this.options.token}` }
-            : {}),
-          Accept: 'image/jpeg, image/png, image/webp, image/gif',
-        },
+        types: IMAGE_TYPES,
+        maxBytes: Math.min(this.limits.imageBytes, this.limits.bytes),
+        ...(entry.source === 'home_assistant'
+          ? { headers: { Authorization: `Bearer ${this.options.token}` } }
+          : {}),
       },
     );
-    try {
-      if (response.status !== 200 || response.redirected)
-        throw new Error('Artwork unavailable');
-      const contentType = response.headers
-        .get('content-type')
-        ?.split(';')[0]
-        ?.trim()
-        .toLowerCase();
-      if (
-        !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(
-          contentType ?? '',
-        )
-      )
-        throw new Error('Unsupported artwork type');
-      const length = response.headers.get('content-length');
-      if (
-        length !== null &&
-        (!/^\d+$/.test(length) || Number(length) > this.limits.imageBytes)
-      )
-        throw new Error('Artwork too large');
-      if (!response.body) throw new Error('Missing artwork body');
-      const reader = response.body.getReader();
-      const cancelReader = () => {
-        void reader.cancel().catch(() => {});
-      };
-      entry.abort.signal.addEventListener('abort', cancelReader, {
-        once: true,
-      });
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > this.limits.imageBytes || size > this.limits.bytes)
-            throw new Error('Artwork too large');
-          chunks.push(value);
-        }
-      } finally {
-        entry.abort.signal.removeEventListener('abort', cancelReader);
-        void reader.cancel().catch(() => {});
-        reader.releaseLock();
-      }
-      const body = Buffer.concat(chunks, size);
-      if (!matchesImageType(body, contentType!))
-        throw new Error('Invalid artwork bytes');
-      return { body, contentType: contentType as ArtworkAsset['contentType'] };
-    } finally {
-      if (!response.body?.locked) void response.body?.cancel().catch(() => {});
-    }
   }
 
   private prune(): void {
@@ -469,18 +416,165 @@ export function safeImagePath(
   return value;
 }
 
-function matchesImageType(body: Uint8Array, type: string): boolean {
-  const b = Buffer.from(body);
-  if (type === 'image/png')
-    return b
-      .subarray(0, 8)
-      .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  if (type === 'image/jpeg')
-    return b[0] === 255 && b[1] === 216 && b[2] === 255;
-  if (type === 'image/gif')
-    return ['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii'));
-  return (
+const IMAGE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+] as const satisfies readonly ArtworkAsset['contentType'][];
+
+const MAGIC: Record<ArtworkAsset['contentType'], (bytes: Buffer) => boolean> = {
+  'image/png': (b) =>
+    b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  'image/jpeg': (b) => b[0] === 255 && b[1] === 216 && b[2] === 255,
+  'image/gif': (b) =>
+    ['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii')),
+  'image/webp': (b) =>
     b.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    b.subarray(8, 12).toString('ascii') === 'WEBP'
+    b.subarray(8, 12).toString('ascii') === 'WEBP',
+};
+
+/** Whether the bytes start with the magic of the image type they claim. */
+export function matchesImageType(
+  body: Uint8Array,
+  type: ArtworkAsset['contentType'],
+): boolean {
+  return MAGIC[type](
+    Buffer.from(body.buffer, body.byteOffset, body.byteLength),
   );
+}
+
+/**
+ * GETs one image without following redirects. Only a 200 of one of `types`,
+ * at most `maxBytes` long and starting with that type's magic bytes, is
+ * returned; any other answer is null. Transport and stream errors reject, and
+ * aborting `signal` also cancels a body that is being read.
+ */
+export async function fetchImage<T extends ArtworkAsset['contentType']>(
+  transport: typeof fetch,
+  url: string,
+  options: {
+    signal: AbortSignal;
+    types: readonly T[];
+    maxBytes: number;
+    headers?: Record<string, string>;
+  },
+): Promise<{ body: Buffer; contentType: T } | null> {
+  const { signal, types, maxBytes } = options;
+  const response = await transport(url, {
+    method: 'GET',
+    redirect: 'manual',
+    signal,
+    headers: { ...options.headers, Accept: types.join(', ') },
+  });
+  try {
+    const contentType = response.headers
+      .get('content-type')
+      ?.split(';')[0]
+      ?.trim()
+      .toLowerCase() as T | undefined;
+    const length = response.headers.get('content-length');
+    if (
+      response.status !== 200 ||
+      response.redirected ||
+      !contentType ||
+      !types.includes(contentType) ||
+      (length !== null &&
+        (!/^\d+$/.test(length) || Number(length) > maxBytes)) ||
+      !response.body
+    )
+      return null;
+    const reader = response.body.getReader();
+    const cancelReader = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal.addEventListener('abort', cancelReader, { once: true });
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) return null;
+        chunks.push(value);
+      }
+    } finally {
+      signal.removeEventListener('abort', cancelReader);
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    // A body cut short by the abort is not the image.
+    signal.throwIfAborted();
+    const body = Buffer.concat(chunks, size);
+    return matchesImageType(body, contentType) ? { body, contentType } : null;
+  } finally {
+    if (!response.body?.locked) void response.body?.cancel().catch(() => {});
+  }
+}
+
+/**
+ * The change listeners of an artwork-derived source. A listener's error stays
+ * with it, so a controller cannot break delivery to the others.
+ */
+export class ChangeListeners {
+  private readonly listeners = new Set<() => void>();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  notify(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // Deliberately empty: the listener owns its error.
+      }
+    }
+  }
+
+  clear(): void {
+    this.listeners.clear();
+  }
+}
+
+/** Remembers `value` as the newest of at most `max` entries. */
+export function rememberBounded<K, V>(
+  cache: Map<K, V>,
+  key: K,
+  value: V,
+  max: number,
+): void {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > max) cache.delete(cache.keys().next().value!);
+}
+
+/**
+ * The token of the artwork `provider` admits under `prefix` for the track
+ * `target` plays, and a key naming that track and artwork: the token names
+ * the artwork, so new artwork for an unchanged title is a new key. Null while
+ * nothing is admitted (yet); the provider notifies once something is.
+ */
+export function admittedArtwork(
+  provider: ArtworkProvider | undefined,
+  state: RoomState,
+  prefix: string,
+  target: string,
+): { token: string; key: string } | null {
+  const url = provider?.snapshot(state, prefix)[target]?.url;
+  if (!url?.startsWith(prefix)) return null;
+  const token = url.slice(prefix.length);
+  const observed = state.music.devices[target]!.observed;
+  const key = JSON.stringify([
+    target,
+    observed.source ?? null,
+    observed.title ?? null,
+    observed.artist ?? null,
+    observed.album ?? null,
+    token,
+  ]);
+  return { token, key };
 }

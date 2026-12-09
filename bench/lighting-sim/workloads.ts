@@ -186,6 +186,31 @@ export function generateWorkload(options: WorkloadOptions): Workload {
     return at + 1_500;
   };
 
+  let cursor = 0;
+  /** Stay for a random while; the sensor keeps sending heartbeats. */
+  const hold = (min: number, max: number): void => {
+    cursor += between(min, max);
+    heartbeatsUntil(cursor);
+  };
+  /** Enter with a preview edge, then stay. */
+  const enterFor = (min: number, max: number): void => {
+    cursor = enter(cursor, true);
+    hold(min, max);
+  };
+  const fault = (at: number, faults: Partial<FaultState>): void => {
+    steps.push({ at, kind: 'faults', faults });
+  };
+  const availability = (online: boolean): void => {
+    sensorOnline = online;
+    steps.push({
+      at: cursor,
+      kind: 'mqtt',
+      topic: 'availability',
+      text: online ? 'online' : 'offline',
+      retain: true,
+    });
+  };
+
   for (let index = 0; index < options.episodes; index += 1) {
     const kind = pickKind();
     // Mostly short gaps; some longer than the 20-minute continuity window.
@@ -194,16 +219,13 @@ export function generateWorkload(options: WorkloadOptions): Workload {
         ? between(15_000, 150_000)
         : between(21 * 60_000, 45 * 60_000);
     heartbeatsUntil(t);
-    const start = t;
-    episodes.push({ index, kind, startAt: start });
-    let cursor = start;
-    const occupiedDwell = (): number => between(8_000, 120_000);
+    episodes.push({ index, kind, startAt: t });
+    cursor = t;
     switch (kind) {
       case 'entry_preview':
       case 'entry_direct': {
         cursor = enter(cursor, kind === 'entry_preview');
-        cursor += occupiedDwell();
-        heartbeatsUntil(cursor);
+        hold(8_000, 120_000);
         cursor = exit(cursor);
         break;
       }
@@ -220,18 +242,15 @@ export function generateWorkload(options: WorkloadOptions): Workload {
         break;
       }
       case 'second_person': {
-        cursor = enter(cursor, true) + between(3_000, 20_000);
-        heartbeatsUntil(cursor);
+        enterFor(3_000, 20_000);
         preview(cursor, true);
         snapshot(cursor + 600, 2);
         preview(cursor + 900, false);
-        cursor += between(10_000, 40_000);
-        heartbeatsUntil(cursor);
+        hold(10_000, 40_000);
         preview(cursor, true);
         snapshot(cursor + 500, 1);
         preview(cursor + 900, false);
-        cursor += between(5_000, 30_000);
-        heartbeatsUntil(cursor);
+        hold(5_000, 30_000);
         cursor = exit(cursor);
         break;
       }
@@ -239,8 +258,7 @@ export function generateWorkload(options: WorkloadOptions): Workload {
         for (let toggle = 0; toggle < 12; toggle += 1)
           preview(cursor + toggle * between(40, 140), toggle % 2 === 0);
         cursor += 2_000;
-        cursor = enter(cursor, true) + between(5_000, 20_000);
-        heartbeatsUntil(cursor);
+        enterFor(5_000, 20_000);
         for (let burst = 0; burst < 30; burst += 1)
           snapshot(cursor + burst * 7, 1);
         cursor += 1_000;
@@ -248,34 +266,17 @@ export function generateWorkload(options: WorkloadOptions): Workload {
         break;
       }
       case 'sensor_flap': {
-        cursor = enter(cursor, true) + between(4_000, 20_000);
-        heartbeatsUntil(cursor);
-        sensorOnline = false;
-        steps.push({
-          at: cursor,
-          kind: 'mqtt',
-          topic: 'availability',
-          text: 'offline',
-          retain: true,
-        });
+        enterFor(4_000, 20_000);
+        availability(false);
         cursor += between(2_000, 15_000);
-        sensorOnline = true;
-        steps.push({
-          at: cursor,
-          kind: 'mqtt',
-          topic: 'availability',
-          text: 'online',
-          retain: true,
-        });
+        availability(true);
         snapshot(cursor + 50, 1);
-        cursor += between(5_000, 30_000);
-        heartbeatsUntil(cursor);
+        hold(5_000, 30_000);
         cursor = exit(cursor);
         break;
       }
       case 'manual_override': {
-        cursor = enter(cursor, true) + between(4_000, 15_000);
-        heartbeatsUntil(cursor);
+        enterFor(4_000, 15_000);
         const entity =
           manualTargets[Math.floor(random() * manualTargets.length)]!;
         steps.push({
@@ -287,30 +288,24 @@ export function generateWorkload(options: WorkloadOptions): Workload {
               ? { state: 'off' }
               : { state: 'on', brightness_pct: between(5, 95) },
         });
-        cursor += between(10_000, 60_000);
-        heartbeatsUntil(cursor);
+        hold(10_000, 60_000);
         cursor = exit(cursor);
-        cursor += between(5_000, 60_000);
-        heartbeatsUntil(cursor);
+        hold(5_000, 60_000);
         // Return within continuity: the override must still be respected.
-        cursor = enter(cursor, true) + between(8_000, 30_000);
-        heartbeatsUntil(cursor);
+        enterFor(8_000, 30_000);
         cursor = exit(cursor);
         break;
       }
       case 'scene_change': {
-        cursor = enter(cursor, true) + between(3_000, 15_000);
-        heartbeatsUntil(cursor);
+        enterFor(3_000, 15_000);
         steps.push({ at: cursor, kind: 'scene', sceneId: 'scene.party' });
-        cursor += between(8_000, 40_000);
-        heartbeatsUntil(cursor);
+        hold(8_000, 40_000);
         steps.push({
           at: cursor,
           kind: 'scene',
           sceneId: random() < 0.5 ? 'scene.soft_light' : 'scene.everyday_light',
         });
-        cursor += between(5_000, 20_000);
-        heartbeatsUntil(cursor);
+        hold(5_000, 20_000);
         cursor = exit(cursor);
         break;
       }
@@ -319,29 +314,22 @@ export function generateWorkload(options: WorkloadOptions): Workload {
         steps.push({ at: cursor + between(5, 120), kind: 'ws-drop' });
         snapshot(cursor + between(400, 1_200), 1);
         preview(cursor + 1_500, false);
-        cursor += between(10_000, 40_000);
-        heartbeatsUntil(cursor);
+        hold(10_000, 40_000);
         cursor = exit(cursor);
         break;
       }
       case 'broker_reconnect': {
-        cursor = enter(cursor, true) + between(5_000, 20_000);
-        heartbeatsUntil(cursor);
+        enterFor(5_000, 20_000);
         steps.push({ at: cursor, kind: 'broker', connected: false });
         cursor += between(1_000, 6_000);
         steps.push({ at: cursor, kind: 'broker', connected: true });
         snapshot(cursor + 30, 1);
-        cursor += between(5_000, 20_000);
-        heartbeatsUntil(cursor);
+        hold(5_000, 20_000);
         cursor = exit(cursor);
         break;
       }
       case 'out_of_order': {
-        steps.push({
-          at: cursor - 10,
-          kind: 'faults',
-          faults: { staleReplayRate: 0.5 },
-        });
+        fault(cursor - 10, { staleReplayRate: 0.5 });
         // The confirming snapshot overtakes the preview edge.
         preview(cursor, true);
         snapshot(cursor + 20, 1);
@@ -352,46 +340,23 @@ export function generateWorkload(options: WorkloadOptions): Workload {
           text: 'OFF',
           extraDelayMs: 0,
         });
-        cursor += between(10_000, 30_000);
-        heartbeatsUntil(cursor);
+        hold(10_000, 30_000);
         cursor = exit(cursor);
-        steps.push({
-          at: cursor + 5_000,
-          kind: 'faults',
-          faults: { staleReplayRate: 0 },
-        });
+        fault(cursor + 5_000, { staleReplayRate: 0 });
         break;
       }
       case 'feedback_stall': {
-        steps.push({
-          at: cursor - 10,
-          kind: 'faults',
-          faults: { extraFeedbackDelayMs: between(1_500, 6_000) },
-        });
-        cursor = enter(cursor, true) + between(10_000, 30_000);
-        heartbeatsUntil(cursor);
+        fault(cursor - 10, { extraFeedbackDelayMs: between(1_500, 6_000) });
+        enterFor(10_000, 30_000);
         cursor = exit(cursor);
-        steps.push({
-          at: cursor + 8_000,
-          kind: 'faults',
-          faults: { extraFeedbackDelayMs: 0 },
-        });
+        fault(cursor + 8_000, { extraFeedbackDelayMs: 0 });
         break;
       }
       case 'rest_errors': {
-        steps.push({
-          at: cursor - 10,
-          kind: 'faults',
-          faults: { restServerErrorRate: 0.4 },
-        });
-        cursor = enter(cursor, true) + between(10_000, 30_000);
-        heartbeatsUntil(cursor);
+        fault(cursor - 10, { restServerErrorRate: 0.4 });
+        enterFor(10_000, 30_000);
         cursor = exit(cursor);
-        steps.push({
-          at: cursor + 8_000,
-          kind: 'faults',
-          faults: { restServerErrorRate: 0 },
-        });
+        fault(cursor + 8_000, { restServerErrorRate: 0 });
         break;
       }
     }

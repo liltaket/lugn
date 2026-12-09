@@ -231,7 +231,7 @@ async function post(
       new TextDecoder().decode(await readCapped(response, MAX_JSON_BYTES)),
     );
   } catch {
-    json = null;
+    /* no JSON body: the status decides */
   }
   return { status: response.status, json };
 }
@@ -259,9 +259,8 @@ function decodeLocation(
  * The location blob is a tiny `bplist00` dictionary of short ASCII keys and
  * doubles. Only its numbers are read; anything else yields an empty map.
  */
-export function parseBinaryPlistReals(data: Buffer): Map<string, number> {
-  return plistNumbers(data, 4096);
-}
+export const parseBinaryPlistReals = (data: Buffer): Map<string, number> =>
+  plistNumbers(data, 4096);
 
 const text = (input: unknown): string | null => {
   if (typeof input !== 'string' || input === '') return null;
@@ -372,25 +371,33 @@ function downloadUrl(resource: unknown): string | null {
   return url;
 }
 
+/** A record's `<prefix>Res` download with its size; null without both. */
+function resource(
+  record: CloudRecord | undefined,
+  prefix: string,
+): { url: string; width: number; height: number; type: unknown } | null {
+  const url = downloadUrl(value(record, `${prefix}Res`));
+  const width = num(value(record, `${prefix}Width`));
+  const height = num(value(record, `${prefix}Height`));
+  if (url === null || width <= 0 || height <= 0) return null;
+  return { url, width, height, type: value(record, `${prefix}FileType`) };
+}
+
 function pickRendition(
   asset: CloudRecord | undefined,
   master: CloudRecord,
 ): { url: string; width: number; height: number; version: string } | null {
   const records = { asset, master };
   for (const [on, prefix] of RENDITIONS) {
-    const record = records[on];
-    const url = downloadUrl(value(record, `${prefix}Res`));
-    if (url === null) continue;
-    const type = value(record, `${prefix}FileType`);
-    if (type !== undefined && !IMAGE_TYPES.has(String(type))) continue;
-    const width = num(value(record, `${prefix}Width`));
-    const height = num(value(record, `${prefix}Height`));
-    if (width <= 0 || height <= 0) continue;
+    const found = resource(records[on], prefix);
+    if (!found) continue;
+    if (found.type !== undefined && !IMAGE_TYPES.has(String(found.type)))
+      continue;
     return {
-      url,
-      width,
-      height,
-      version: String(value(record, `${prefix}Fingerprint`) ?? ''),
+      url: found.url,
+      width: found.width,
+      height: found.height,
+      version: String(value(records[on], `${prefix}Fingerprint`) ?? ''),
     };
   }
   return null;
@@ -410,20 +417,12 @@ function pickOriginal(
     [master, 'resOriginal'],
   ];
   for (const [record, prefix] of candidates) {
-    const url = downloadUrl(value(record, `${prefix}Res`));
-    if (url === null) continue;
-    const type = String(value(record, `${prefix}FileType`) ?? '');
+    const found = resource(record, prefix);
+    if (!found) continue;
+    const type = String(found.type ?? '');
     if (type !== '' && !ORIGINAL_TYPES.has(type)) continue;
-    const width = num(value(record, `${prefix}Width`));
-    const height = num(value(record, `${prefix}Height`));
-    if (width <= 0 || height <= 0) continue;
-    return {
-      kind: 'original',
-      url,
-      width,
-      height,
-      ...(type === '' ? {} : { type }),
-    };
+    const { url, width, height } = found;
+    return { kind: 'original', url, width, height, ...(type ? { type } : {}) };
   }
   return null;
 }

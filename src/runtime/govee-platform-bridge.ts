@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { GoveeWriteCoordinator } from './govee-control-server.js';
 import type { GoveePresetControls } from './govee-preset-controls.js';
-import { connect, type MqttClient } from 'mqtt';
+import { connect, type IClientOptions, type MqttClient } from 'mqtt';
 import { z } from 'zod';
 import {
   GoveePlatformClient,
@@ -299,24 +299,30 @@ function zonePower(
   );
   if (value === undefined) return undefined;
   try {
-    if (
+    return [true, false].find((on) =>
       isDeepStrictEqual(
         value,
-        platformToggle(device, zone.powerInstance, true).value,
-      )
-    )
-      return true;
-    if (
-      isDeepStrictEqual(
-        value,
-        platformToggle(device, zone.powerInstance, false).value,
-      )
-    )
-      return false;
+        platformToggle(device, zone.powerInstance, on).value,
+      ),
+    );
   } catch {
-    /* Unsupported. */
+    return undefined; // Unsupported.
   }
-  return undefined;
+}
+/** Throws when the fixture has no usable power schema. */
+function platformPowerOn(
+  device: PlatformDevice,
+  state: PlatformState | undefined,
+): boolean {
+  return isDeepStrictEqual(
+    platformStateValue(
+      device,
+      state,
+      'devices.capabilities.on_off',
+      'powerSwitch',
+    ),
+    platformToggle(device, 'powerSwitch', true).value,
+  );
 }
 /** No global state is used to fill missing zone feedback. */
 export function platformZoneState(
@@ -381,16 +387,7 @@ export function platformEffectSelection(
   const matches = [...scenes].filter(([, scene]) =>
     isDeepStrictEqual(scene.control.value, value),
   );
-  const power = platformStateValue(
-    device,
-    state,
-    'devices.capabilities.on_off',
-    'powerSwitch',
-  );
-  if (
-    matches.length !== 1 ||
-    !isDeepStrictEqual(power, platformToggle(device, 'powerSwitch', true).value)
-  )
+  if (matches.length !== 1 || !platformPowerOn(device, state))
     return PLATFORM_EXTERNAL_UNKNOWN;
   return matches[0]![0];
 }
@@ -399,7 +396,12 @@ const availability = (topic: string) => ({
   availability: [{ topic: 'lugn/govee/platform/availability' }, { topic }],
   availability_mode: 'all',
 });
-const deviceInfo = (device: BridgeDevice) => ({
+/** One HA device per physical fixture, shared by the LAN and platform bridges. */
+export const goveeDeviceInfo = (device: {
+  device: string;
+  name: string;
+  sku: string;
+}) => ({
   identifiers: [
     `lugn_govee_${device.device.replaceAll(':', '').toLowerCase()}`,
   ],
@@ -407,6 +409,54 @@ const deviceInfo = (device: BridgeDevice) => ({
   manufacturer: 'Govee',
   model: device.sku,
 });
+/** MQTT session options shared by the LAN and platform bridges. */
+export function goveeMqttOptions(
+  mqtt: NonNullable<RuntimeConfig['mqtt']>,
+  clientId: string,
+  willTopic: string,
+): IClientOptions {
+  return {
+    ...(mqtt.username === undefined ? {} : { username: mqtt.username }),
+    ...(mqtt.password === undefined ? {} : { password: mqtt.password }),
+    clientId,
+    clean: true,
+    queueQoSZero: false,
+    reconnectPeriod: 2000,
+    connectTimeout: 10000,
+    resubscribe: false,
+    will: {
+      topic: willTopic,
+      payload: Buffer.from('offline'),
+      retain: true,
+      qos: 1,
+    },
+  };
+}
+/** A fetch to this host's Lugn API; a body turns it into a capability POST. */
+export function lugnApiRequest(
+  http: RuntimeConfig['http'],
+  path: string,
+  input: unknown,
+  reason: string,
+): [string, RequestInit] {
+  return [
+    `http://127.0.0.1:${http.port}${path}`,
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(http.bearerToken
+          ? { Authorization: `Bearer ${http.bearerToken}` }
+          : {}),
+      },
+      signal: AbortSignal.timeout(
+        path.endsWith('/lighting.beginExternalControl') ? 35000 : 10000,
+      ),
+      ...(input === undefined
+        ? {}
+        : { method: 'POST', body: JSON.stringify({ input, reason }) }),
+    },
+  ];
+}
 export function platformSelectDiscovery(
   device: BridgeDevice,
   scenes: Map<string, PlatformScene>,
@@ -424,7 +474,7 @@ export function platformSelectDiscovery(
       PLATFORM_EXTERNAL_UNKNOWN,
       ...scenes.keys(),
     ],
-    device: deviceInfo(device),
+    device: goveeDeviceInfo(device),
     retain: false,
     qos: 0,
     icon: 'mdi:creation',
@@ -453,7 +503,7 @@ export function platformZoneDiscovery(
     supported_color_modes: [
       features.rgb ? 'rgb' : features.brightness ? 'brightness' : 'onoff',
     ],
-    device: deviceInfo(device),
+    device: goveeDeviceInfo(device),
   };
 }
 export function platformZoneButtonDiscovery(
@@ -472,7 +522,7 @@ export function platformZoneButtonDiscovery(
     retain: false,
     qos: 0,
     icon: on ? 'mdi:lightbulb-on' : 'mdi:lightbulb-off',
-    device: deviceInfo(device),
+    device: goveeDeviceInfo(device),
   };
 }
 export type PlatformControlPort = {
@@ -565,27 +615,12 @@ export async function startGoveePlatformBridge(
   const requestFetch = dependencies.fetch ?? fetch;
   const lugn = async (path: string, input?: unknown): Promise<unknown> => {
     const response = await requestFetch(
-      `http://127.0.0.1:${runtime.http.port}${path}`,
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(runtime.http.bearerToken
-            ? { Authorization: `Bearer ${runtime.http.bearerToken}` }
-            : {}),
-        },
-        signal: AbortSignal.timeout(
-          path.endsWith('/lighting.beginExternalControl') ? 35000 : 10000,
-        ),
-        ...(input === undefined
-          ? {}
-          : {
-              method: 'POST',
-              body: JSON.stringify({
-                input,
-                reason: 'Home Assistant Govee cloud controls',
-              }),
-            }),
-      },
+      ...lugnApiRequest(
+        runtime.http,
+        path,
+        input,
+        'Home Assistant Govee cloud controls',
+      ),
     );
     if (!response.ok) {
       await response.body?.cancel();
@@ -616,28 +651,18 @@ export async function startGoveePlatformBridge(
           : '/state?lightingOnly=1',
       ),
     );
+  const ownsControl = async (target: string, id: string) => {
+    const control = (await readLugn(target)).lighting.devices[target]
+      ?.externalControl;
+    return control?.id === id && control.canActivate !== false;
+  };
   const client: MqttClient = (dependencies.connect ?? connect)(
     runtime.mqtt.url,
-    {
-      ...(runtime.mqtt.username === undefined
-        ? {}
-        : { username: runtime.mqtt.username }),
-      ...(runtime.mqtt.password === undefined
-        ? {}
-        : { password: runtime.mqtt.password }),
-      clientId: 'lugn-govee-platform',
-      clean: true,
-      queueQoSZero: false,
-      reconnectPeriod: 2000,
-      connectTimeout: 10000,
-      resubscribe: false,
-      will: {
-        topic: 'lugn/govee/platform/availability',
-        payload: Buffer.from('offline'),
-        retain: true,
-        qos: 1,
-      },
-    },
+    goveeMqttOptions(
+      runtime.mqtt,
+      'lugn-govee-platform',
+      'lugn/govee/platform/availability',
+    ),
   );
   let stopped = false,
     generation = 0,
@@ -648,7 +673,6 @@ export async function startGoveePlatformBridge(
   const pollInterval = dependencies.pollIntervalMs ?? 60000;
   const metadata = new Map<string, PlatformDevice>();
   const catalogs = new Map<string, Map<string, PlatformScene>>();
-  const states = new Map<string, PlatformState>();
   const knownControls = new Map<string, string>();
   const discoveryCache = new Map<string, string>();
   const followups = new Set<ReturnType<typeof setTimeout>>();
@@ -674,11 +698,10 @@ export async function startGoveePlatformBridge(
                   ? [...(catalogs.get(device.id)?.keys() ?? [])]
                   : [],
                 zones:
-                  (device.zones?.length === 2 &&
-                    device.zones.every(
-                      (zone) => platformZoneFeatures(info, zone).power,
-                    )) ??
-                  false,
+                  device.zones?.length === 2 &&
+                  device.zones.every(
+                    (zone) => platformZoneFeatures(info, zone).power,
+                  ),
                 ...(platformStaticColor(device) ? { staticColor: true } : {}),
                 ...(range
                   ? { colorTemperature: { min: range.min, max: range.max } }
@@ -733,19 +756,7 @@ export async function startGoveePlatformBridge(
         // Periodic work is not a fresh human ON request. Fail closed if a
         // physical OFF has reached the cloud before HA updates the engine.
         await guard();
-        const fresh = await platform.state(device);
-        const power = platformStateValue(
-          info,
-          fresh,
-          'devices.capabilities.on_off',
-          'powerSwitch',
-        );
-        if (
-          !isDeepStrictEqual(
-            power,
-            platformToggle(info, 'powerSwitch', true).value,
-          )
-        )
+        if (!platformPowerOn(info, await platform.state(device)))
           throw new Error('Govee rotation requires confirmed power ON');
       }
       for (const control of controls) {
@@ -846,9 +857,8 @@ export async function startGoveePlatformBridge(
           ? await platform.state(device).catch(() => undefined)
           : undefined;
         if (!valid()) return;
-        if (feedback) states.set(device.id, feedback);
-        else states.delete(device.id);
         const lugnDevice = state?.lighting.devices[device.target];
+        const reachable = lugnDevice !== undefined && platformOnline(feedback);
         if (device.exposeEffects) {
           await discover(
             `homeassistant/select/lugn_govee_platform_${device.id}_effect/config`,
@@ -857,9 +867,7 @@ export async function startGoveePlatformBridge(
           );
           await publish(
             `${base(device)}/availability`,
-            lugnDevice && platformOnline(feedback) && scenes.size
-              ? 'online'
-              : 'offline',
+            reachable && scenes.size ? 'online' : 'offline',
             valid,
           );
           if (info && lugnDevice) {
@@ -888,7 +896,7 @@ export async function startGoveePlatformBridge(
             json_attributes_topic: `${base(device)}/result`,
             entity_category: 'diagnostic',
             availability_topic: 'lugn/govee/platform/availability',
-            device: deviceInfo(device),
+            device: goveeDeviceInfo(device),
           },
           valid,
         );
@@ -913,10 +921,7 @@ export async function startGoveePlatformBridge(
           }
           await publish(
             `${base(device)}/${zone.id}/command_availability`,
-            lugnDevice &&
-              platformOnline(feedback) &&
-              info &&
-              platformZoneFeatures(info, zone).power
+            reachable && info && platformZoneFeatures(info, zone).power
               ? 'online'
               : 'offline',
             valid,
@@ -935,10 +940,9 @@ export async function startGoveePlatformBridge(
         await publish(
           `${base(device)}/attributes`,
           {
-            state_feedback:
-              feedback && platformOnline(feedback)
-                ? 'platform_state'
-                : 'unavailable',
+            state_feedback: platformOnline(feedback)
+              ? 'platform_state'
+              : 'unavailable',
             polled_at: new Date().toISOString(),
             effects: scenes.size,
           },
@@ -958,52 +962,45 @@ export async function startGoveePlatformBridge(
       polling = false;
     }
   };
-  client.on('close', () => {
+  const disconnected = () => {
     generation++;
-  });
-  client.on('offline', () => {
-    generation++;
-  });
+  };
+  client.on('close', disconnected);
+  client.on('offline', disconnected);
   client.on('error', () =>
     console.error('Govee platform MQTT connection error'),
   );
+  const routes = new Map<
+    string,
+    { device: BridgeDevice; zone?: PlatformZone; powerButton?: true }
+  >();
+  for (const device of config.devices) {
+    if (device.exposeEffects) routes.set(`${base(device)}/set`, { device });
+    for (const zone of device.zones ?? []) {
+      routes.set(`${base(device)}/${zone.id}/set`, { device, zone });
+      routes.set(`${base(device)}/${zone.id}/power/set`, {
+        device,
+        zone,
+        powerButton: true,
+      });
+    }
+  }
   client.on('connect', () => {
     generation++;
     discoveryCache.clear();
     const currentGeneration = generation;
     void (async () => {
       await publish('lugn/govee/platform/availability', 'offline', connected);
-      await client.subscribeAsync(
-        config.devices.flatMap((device) => [
-          ...(device.exposeEffects ? [`${base(device)}/set`] : []),
-          ...(device.zones ?? []).flatMap((zone) => [
-            `${base(device)}/${zone.id}/set`,
-            `${base(device)}/${zone.id}/power/set`,
-          ]),
-        ]),
-        { qos: 0, rh: 2 },
-      );
+      await client.subscribeAsync([...routes.keys()], { qos: 0, rh: 2 });
       if (currentGeneration === generation) await refresh();
     })().catch(() => console.error('Govee platform discovery failed'));
   });
   client.on('message', (topic, bytes, packet) => {
     if (!connected() || packet.retain || bytes.length > 2048 || queued >= 8)
       return;
-    const device = config.devices.find(
-      (device) =>
-        (device.exposeEffects && topic === `${base(device)}/set`) ||
-        device.zones?.some(
-          (zone) =>
-            topic === `${base(device)}/${zone.id}/set` ||
-            topic === `${base(device)}/${zone.id}/power/set`,
-        ),
-    );
-    if (!device) return;
-    const zone = device.zones?.find(
-      (zone) =>
-        topic === `${base(device)}/${zone.id}/set` ||
-        topic === `${base(device)}/${zone.id}/power/set`,
-    );
+    const route = routes.get(topic);
+    if (!route) return;
+    const { device, zone } = route;
     const info = metadata.get(device.id),
       scenes = catalogs.get(device.id);
     const name = bytes.toString();
@@ -1011,11 +1008,10 @@ export async function startGoveePlatformBridge(
     try {
       if (zone) {
         if (!info) return;
-        const powerButton = topic === `${base(device)}/${zone.id}/power/set`;
         controls = platformZoneControls(
           info,
           zone,
-          powerButton ? { state: name } : JSON.parse(name),
+          route.powerButton ? { state: name } : JSON.parse(name),
         );
       } else if (name !== PLATFORM_RESUME_LUGN) {
         const scene = scenes?.get(name);
@@ -1027,9 +1023,9 @@ export async function startGoveePlatformBridge(
     }
     const receivedAt = performance.now();
     const commandGeneration = generation;
+    const live = () => connected() && generation === commandGeneration;
     const assertSession = () => {
-      if (!connected() || generation !== commandGeneration)
-        throw new Error('MQTT command session expired');
+      if (!live()) throw new Error('MQTT command session expired');
     };
     revision++;
     queued++;
@@ -1066,11 +1062,7 @@ export async function startGoveePlatformBridge(
                 ).controlId;
               return activeId;
             },
-            owns: async (target, id) => {
-              const control = (await readLugn(target)).lighting.devices[target]
-                ?.externalControl;
-              return control?.id === id && control.canActivate !== false;
-            },
+            owns: ownsControl,
             end: async (target, id) => {
               assertSession();
               await lugn('/capabilities/lighting.endExternalControl', {
@@ -1085,13 +1077,7 @@ export async function startGoveePlatformBridge(
                 activeId!,
                 async () => {
                   assertSession();
-                  const control = (await readLugn(device.target)).lighting
-                    .devices[device.target]?.externalControl;
-                  return (
-                    control !== undefined &&
-                    control.id === activeId &&
-                    control.canActivate !== false
-                  );
+                  return ownsControl(device.target, activeId!);
                 },
                 async (writeGuard) => {
                   await writeGuard();
@@ -1117,7 +1103,7 @@ export async function startGoveePlatformBridge(
             duration_ms:
               Math.round((performance.now() - receivedAt) * 100) / 100,
           },
-          () => connected() && generation === commandGeneration,
+          live,
         );
       })
       .catch(async () => {
@@ -1125,7 +1111,7 @@ export async function startGoveePlatformBridge(
         await publish(
           `${base(device)}/result`,
           { last_result: 'error', at: new Date().toISOString() },
-          () => connected() && generation === commandGeneration,
+          live,
         ).catch(() => undefined);
       })
       .finally(() => {

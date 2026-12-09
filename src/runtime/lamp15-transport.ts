@@ -43,28 +43,10 @@ export function ipv4BroadcastAddresses(
 export function createLamp15Transport(
   fetcher: typeof fetch = fetch,
 ): Lamp15Transport {
-  const socket = createSocket('udp4');
-  const listeners = new Set<(bytes: Uint8Array, address: string) => void>();
-  let closed = false;
-  socket.on('message', (message, remote) => {
-    for (const listener of listeners) listener(message, remote.address);
-  });
-  // A send to an unreachable lamp must not crash Lugn; a missing reply is
-  // how the controller learns about it.
-  socket.on('error', () => undefined);
-  socket.bind(0, () => {
-    socket.setBroadcast(true);
-    socket.unref();
-  });
+  const udp = createReplySocket();
   return {
-    send(address, port, bytes) {
-      if (closed) return;
-      socket.send(bytes, port, address, () => undefined);
-    },
-    onReply(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    send: udp.send,
+    onReply: udp.onReply,
     async post(address, path) {
       try {
         const response = await fetcher(`http://${address}${path}`, {
@@ -79,6 +61,44 @@ export function createLamp15Transport(
     },
     broadcastAddresses: () => ipv4BroadcastAddresses(),
     close() {
+      udp.close();
+    },
+  };
+}
+
+/**
+ * A UDP socket that may broadcast (for discovery) and does not keep the
+ * process alive. Replies go to every listener with the sender's address, so a
+ * controller can match them.
+ */
+export function createReplySocket() {
+  const socket = createSocket('udp4');
+  const listeners = new Set<(bytes: Uint8Array, address: string) => void>();
+  let closed = false;
+  socket.on('message', (message, remote) => {
+    for (const listener of listeners) listener(message, remote.address);
+  });
+  // A send to an unreachable device must not crash Lugn; a missing reply is
+  // how the controller learns about it.
+  socket.on('error', () => undefined);
+  socket.bind(0, () => {
+    socket.setBroadcast(true);
+    socket.unref();
+  });
+  return {
+    get closed() {
+      return closed;
+    },
+    send(address: string, port: number, bytes: Uint8Array): void {
+      if (!closed) socket.send(bytes, port, address, () => undefined);
+    },
+    onReply(
+      listener: (bytes: Uint8Array, address: string) => void,
+    ): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    close(): void {
       if (closed) return;
       closed = true;
       listeners.clear();
