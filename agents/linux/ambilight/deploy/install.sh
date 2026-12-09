@@ -77,6 +77,7 @@ lamp_arg="--lamp $lamp"
 cat > "$units/lamp-ui.service.new" <<UNIT
 [Unit]
 Description=lamp15 web UI and ambilight (lugn-ambilight)
+PartOf=graphical-session.target
 After=network-online.target graphical-session.target
 
 [Service]
@@ -87,7 +88,7 @@ RestartSec=2
 KillMode=control-group
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 UNIT
 mv -f "$units/lamp-ui.service.new" "$units/lamp-ui.service"
 
