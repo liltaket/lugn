@@ -9,6 +9,8 @@ type Photo = {
   date?: string | null;
   place?: string | null;
   t?: number | null;
+  lat?: number | null;
+  lon?: number | null;
   nb?: Array<[number, number]>;
   du?: number[];
   fav?: 1;
@@ -19,6 +21,15 @@ type Photo = {
   cap?: string;
 };
 type Api = {
+  bottomCell(layout: string, index: number): boolean;
+  orderQueue(photos: Photo[], random?: () => number): Photo[];
+  clusters(photos: Photo[]): Photo[][];
+  plan(
+    queue: Photo[],
+    previous: string,
+    random?: () => number,
+  ): { layout: string; photos: Photo[]; rest: Photo[] } | null;
+  caption(photos: Photo[], year?: number): { place: string; date: string };
   cornerLevels(
     layout: string,
     photos: Array<{ lu?: number[] }>,
@@ -168,7 +179,9 @@ describe('building a group', () => {
   });
 
   it('asks the whole group, not just the seed: a newcomer must fit everyone', () => {
-    // 0 is close to 1 and 2, but 1 and 2 are strangers to each other.
+    // 0 is close to 1 and 2, but 1 and 2 are strangers to each other. From
+    // the middle the others fit at 90 and 45, from an end the other end fits
+    // at (90 + 0) / 2 = 45: both allowed. A group never repeats a picture.
     const library = [portrait('a'), portrait('b'), portrait('c')];
     library[0]!.nb = [
       [1, 90],
@@ -176,18 +189,6 @@ describe('building a group', () => {
     ];
     library[1]!.nb = [[0, 90]];
     library[2]!.nb = [[0, 90]];
-    let both = 0;
-    for (let seed = 1; seed <= 40; seed += 1) {
-      const group = api.buildGroup(
-        library,
-        api.newGroupState(),
-        api.mulberry32(seed),
-      );
-      if (group.length === 3) both += 1;
-    }
-    // Starting from the middle picture the others fit at 90 and 45: allowed;
-    // starting from an end, the other end fits at (90 + 0) / 2 = 45: allowed too.
-    // What must never happen is a group that repeats a picture.
     for (let seed = 1; seed <= 40; seed += 1) {
       const group = api.buildGroup(
         library,
@@ -196,7 +197,6 @@ describe('building a group', () => {
       );
       expect(new Set(group.map((p) => p.id)).size).toBe(group.length);
     }
-    expect(both).toBeGreaterThanOrEqual(0);
   });
 
   it('keeps bursts of one moment out of the same group', () => {
@@ -603,5 +603,160 @@ describe('naming a group', () => {
       'september – november',
     );
     expect(api.rangeText('2026-07-14', '2026-07-14', 2026)).toBe('14 juli');
+  });
+});
+
+describe('photo page veils', () => {
+  it('puts the menu veil only on pictures that reach the bottom edge', () => {
+    // Three landscapes: the large one and the lower small one, not the upper.
+    expect([0, 1, 2].map((i) => api.bottomCell('stack3', i))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    // Two stacked panoramas: only the lower.
+    expect([0, 1].map((i) => api.bottomCell('wide2', i))).toEqual([
+      false,
+      true,
+    ]);
+    for (const layout of ['single', 'duo', 'pair', 'trio', 'mixed'])
+      expect([0, 1, 2].every((i) => api.bottomCell(layout, i))).toBe(true);
+  });
+});
+
+describe('photo page order', () => {
+  const H = 3_600_000;
+  const shot = (id: string, hours: number, lat = 59.3, lon = 18): Photo => ({
+    id,
+    w: 1024,
+    h: 768,
+    t: Date.UTC(2026, 9, 1) + hours * H,
+    lat,
+    lon,
+  });
+  it('groups pictures taken within hours of each other and in the same area', () => {
+    const photos = [
+      shot('a1', 0),
+      shot('a2', 1),
+      shot('a3', 2.5),
+      shot('b1', 30),
+      shot('b2', 31),
+      shot('c1', 32, 55.5, 13.4), // the same hour as b2, but a long way off
+      { id: 'n1', w: 1024, h: 768, t: null, lat: null, lon: null },
+    ];
+    const groups = api
+      .clusters(photos)
+      .map((g) => g.map((p) => p.id).join(','))
+      .sort();
+    expect(groups).toEqual(['a1,a2,a3', 'b1,b2', 'c1', 'n1']);
+  });
+  it('keeps every picture once and mostly keeps outings together, but not always', () => {
+    const photos: Photo[] = [];
+    for (let day = 0; day < 12; day += 1)
+      for (let i = 0; i < 6; i += 1)
+        photos.push(shot(`d${day}p${i}`, day * 48 + i * 0.5));
+    const day = (p: Photo) => p.id.slice(0, p.id.indexOf('p'));
+    let together = 0;
+    let breaks = 0;
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const order = api.orderQueue(photos, api.mulberry32(seed));
+      expect(order.map((p) => p.id).sort()).toEqual(
+        photos.map((p) => p.id).sort(),
+      );
+      for (let i = 1; i < order.length; i += 1)
+        if (day(order[i]!) === day(order[i - 1]!)) together += 1;
+        else breaks += 1;
+    }
+    // Neighbours usually share an outing (random order would give about 1/12).
+    expect(together / (together + breaks)).toBeGreaterThan(0.5);
+    // But the groups are not fixed: some neighbours come from elsewhere.
+    expect(together / (together + breaks)).toBeLessThan(0.95);
+  });
+});
+
+describe('photo page planner', () => {
+  const shaped = (w: number, h: number, place: string | null) => (id: string) =>
+    ({ id, w, h, date: '2026-11-04', place }) as Photo;
+  const land = shaped(1024, 768, 'Svedala');
+  const port = shaped(480, 640, 'Svedala');
+  const pano = shaped(1024, 400, null);
+  const layout = (queue: Photo[], previous: string, seed: number) =>
+    api.plan(queue, previous, api.mulberry32(seed))!.layout;
+
+  it('never repeats a layout and never loses or duplicates a picture', () => {
+    const rnd = api.mulberry32(7);
+    let queue = Array.from({ length: 60 }, (_, i) =>
+      i % 3 === 0 ? land(`l${i}`) : port(`p${i}`),
+    );
+    const seen: string[] = [];
+    let previous = '';
+    while (queue.length > 0) {
+      const chosen = api.plan(queue, previous, rnd)!;
+      seen.push(...chosen.photos.map((p) => p.id));
+      expect(chosen.rest.length).toBe(queue.length - chosen.photos.length);
+      previous = chosen.layout;
+      queue = chosen.rest;
+    }
+    expect(new Set(seen).size).toBe(60);
+  });
+  it('picks another layout when one besides the last fits', () => {
+    const queue = [port('a'), port('b'), port('c')];
+    for (let seed = 1; seed < 30; seed += 1) {
+      expect(layout(queue, 'trio', seed)).toBe('duo');
+      expect(layout(queue, 'duo', seed)).toBe('trio');
+    }
+  });
+  it('never shows a portrait alone while anything can go with it', () => {
+    for (let seed = 1; seed < 40; seed += 1)
+      for (const queue of [
+        [port('a'), port('b')],
+        [port('a'), land('b')],
+        [port('a'), port('b'), land('c'), port('d')],
+      ])
+        expect(layout(queue, '', seed)).not.toBe('single');
+    // Only when nothing is left does a portrait stand alone.
+    expect(api.plan([port('a')], '')!.layout).toBe('single');
+    // A portrait and a landscape: the portrait goes first.
+    const pair = api.plan([land('l'), port('p')], 'single', () => 0.99)!;
+    expect(pair.layout).toBe('pair');
+    expect(pair.photos.map((p) => p.id)).toEqual(['p', 'l']);
+  });
+  it('fits layouts to the shapes available', () => {
+    const portraits = [port('a'), port('b'), port('c')];
+    for (let seed = 1; seed < 20; seed += 1) {
+      const trio = api.plan(portraits, '', api.mulberry32(seed))!;
+      expect(['duo', 'trio']).toContain(trio.layout);
+      expect(trio.photos).toHaveLength(trio.layout === 'trio' ? 3 : 2);
+    }
+    expect(api.plan([land('x')], '', Math.random)!.layout).toBe('single');
+    expect(api.plan([], '')).toBeNull();
+    // Two panoramas may stack; ordinary landscapes never do.
+    const layouts = new Set<string>();
+    for (let seed = 1; seed < 60; seed += 1) {
+      layouts.add(layout([pano('a'), pano('b'), port('c')], '', seed));
+      expect(layout([land('a'), land('b'), port('c')], '', seed)).not.toBe(
+        'wide2',
+      );
+    }
+    expect(layouts.has('wide2')).toBe(true);
+  });
+  it('writes a caption only from what the pictures agree on', () => {
+    expect(api.caption([port('a')], 2026)).toEqual({
+      place: 'Svedala',
+      date: '4 november',
+    });
+    expect(api.caption([port('a')], 2027)).toEqual({
+      place: 'Svedala',
+      date: '4 november 2026',
+    });
+    const other = { ...port('b'), date: '2026-11-09', place: 'Malmö' };
+    expect(api.caption([port('a'), other], 2026)).toEqual({
+      place: '',
+      date: 'november 2026',
+    });
+    expect(api.caption([{ ...port('a'), date: null, place: null }])).toEqual({
+      place: '',
+      date: '',
+    });
   });
 });

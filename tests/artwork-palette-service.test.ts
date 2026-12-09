@@ -6,14 +6,13 @@ import { LugnEngine } from '../src/application/lugn-engine.js';
 import type { ArtworkAsset, ArtworkProvider } from '../src/core/artwork.js';
 import { FakeClock } from '../src/core/clock.js';
 import { ArtworkPaletteService } from '../src/runtime/artwork-palette-service.js';
+import { flush as microtasks } from './support/async.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
-const flush = async () => {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-};
+const flush = () => microtasks(40);
 
 function redPng(): ArtworkAsset {
   const image = new PNG({ width: 32, height: 32 });

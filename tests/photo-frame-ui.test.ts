@@ -1,5 +1,6 @@
 import { createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { flush as microtasks } from './support/async.js';
 import { runBrowserScript } from './support/browser-script.js';
 
 // A very small DOM and clock: just what photos-page.js and quick-menu.js (the
@@ -300,9 +301,7 @@ function makeWorld(fixture: Fixture = {}) {
   for (const file of ['quick-menu.js', 'photos-page.js']) {
     runBrowserScript(context, `src/ui/${file}`);
   }
-  const flush = async () => {
-    for (let i = 0; i < 30; i += 1) await Promise.resolve();
-  };
+  const flush = () => microtasks(30);
   const advance = async (ms: number) => {
     const end = now + ms;
     await flush();
@@ -343,6 +342,8 @@ function makeWorld(fixture: Fixture = {}) {
     win,
     flush,
     advance,
+    dispatch: (type: string) =>
+      (win['dispatchEvent'] as (e: FakeEvent) => void)(new FakeEvent(type)),
     slides: () => stage.children.filter((c) => c.classes.has('ph-slide')),
   };
 }
@@ -458,9 +459,7 @@ describe('Foto page lifecycle', () => {
     await world.advance(25_000);
     expect(world.slides()).toEqual(before);
     world.pager.classes.delete('paging');
-    (world.win['dispatchEvent'] as (e: FakeEvent) => void)(
-      new FakeEvent('lugn:pages-settled'),
-    );
+    world.dispatch('lugn:pages-settled');
     await world.advance(3_000);
     expect(world.slides().length).toBeGreaterThanOrEqual(1);
   });
@@ -489,8 +488,6 @@ describe('Musik navbar', () => {
 });
 
 describe('The navbar', () => {
-  const dispatch = (world: ReturnType<typeof makeWorld>, type: string) =>
-    (world.win['dispatchEvent'] as (e: FakeEvent) => void)(new FakeEvent(type));
   const moveMouse = async (world: ReturnType<typeof makeWorld>, ms = 200) => {
     world.photosRoot.fire('pointermove', { pointerType: 'mouse' });
     await world.advance(ms);
@@ -511,7 +508,7 @@ describe('The navbar', () => {
     expect(world.back.hidden).toBe(true);
     // Musik: not a button to itself, nor a next picture.
     world.currentPage.id = 'music';
-    dispatch(world, 'lugn:page');
+    world.dispatch('lugn:page');
     expect(open(world)).toBe(true);
     expect(world.nav.dataset['page']).toBe('music');
     expect(world.toMusic.hidden).toBe(true);
@@ -524,14 +521,14 @@ describe('The navbar', () => {
     world.photosRoot.fire('click');
     expect(world.photosRoot.classes.has('menu-open')).toBe(true);
     world.currentPage.id = 'music';
-    dispatch(world, 'lugn:page');
+    world.dispatch('lugn:page');
     expect(open(world)).toBe(true);
     // What the old page moved for the bar moves back, and the new page moves.
     expect(world.photosRoot.classes.has('menu-open')).toBe(false);
     expect(world.musicRoot.classes.has('menu-open')).toBe(true);
     // Hem has no bar.
     world.currentPage.id = 'home';
-    dispatch(world, 'lugn:page');
+    world.dispatch('lugn:page');
     expect(open(world)).toBe(false);
     expect(world.musicRoot.classes.has('menu-open')).toBe(false);
   });
@@ -574,13 +571,13 @@ describe('The navbar', () => {
     const world = makeWorld();
     await moveMouse(world);
     expect(open(world)).toBe(true);
-    dispatch(world, 'lugn:pointer-leave');
+    world.dispatch('lugn:pointer-leave');
     await world.advance(500);
     expect(open(world)).toBe(false);
     // Opened by a tap, the mouse leaving does not take it.
     world.photosRoot.fire('click');
     expect(open(world)).toBe(true);
-    dispatch(world, 'lugn:pointer-leave');
+    world.dispatch('lugn:pointer-leave');
     await world.advance(2_000);
     expect(open(world)).toBe(true);
     await world.advance(7_000);
@@ -598,7 +595,7 @@ describe('The navbar', () => {
     for (let i = 0; i < 10; i += 1) await moveMouse(world, 400);
     expect(open(world)).toBe(false);
     // It returns when the mouse has left and comes back…
-    dispatch(world, 'lugn:pointer-leave');
+    world.dispatch('lugn:pointer-leave');
     await moveMouse(world);
     expect(open(world)).toBe(true);
   });
@@ -632,17 +629,24 @@ describe('The navbar', () => {
   });
 });
 
-describe('Foto groups', () => {
-  // Ten pictures from one trip, every one a neighbour of the others.
-  const related = Array.from({ length: 10 }, (_, i) => ({
+/** Ten portraits; `extra` adds to each by its index. */
+const portraits = (extra: (i: number) => Record<string, unknown>) =>
+  Array.from({ length: 10 }, (_, i) => ({
     id: `${'abcdefghij'[i]}`.repeat(24),
     w: 480,
     h: 640,
-    date: '2026-11-0' + (4 + (i % 2)),
+    date: '2026-11-04',
     place: 'Svedala',
     t: 1_000 + i,
     lat: 55.5,
     lon: 13.4,
+    ...extra(i),
+  }));
+
+describe('Foto groups', () => {
+  // Ten pictures from one trip, every one a neighbour of the others.
+  const related = portraits((i) => ({
+    date: '2026-11-0' + (4 + (i % 2)),
     cc: 'SE',
     tr: 0,
     nb: Array.from({ length: 10 }, (_, j) => [j, 80]).filter(([j]) => j !== i),
@@ -673,19 +677,11 @@ describe('Foto groups', () => {
     const world = makeWorld({ photos: related, listing });
     world.hooks['enter']!();
     await world.advance(100);
-    const ofFirst = world.slides()[0]!.all('u').length;
-    const seen = [
-      world
-        .slides()[0]!
-        .all('u')
-        .filter((d) => d.classes.has('on')).length,
-    ];
-    expect(ofFirst).toBeGreaterThanOrEqual(2);
+    expect(world.slides()[0]!.all('u').length).toBeGreaterThanOrEqual(2);
     await world.advance(21_000);
     const second = world.slides().at(-1)!;
     const position = second.all('u').findIndex((d) => d.classes.has('on'));
     expect(position).toBe(1);
-    void seen;
   });
 
   it('keeps the old caption and queue when the server lists no neighbours', async () => {
@@ -724,17 +720,7 @@ describe('Foto groups', () => {
 });
 
 describe('Foto corners', () => {
-  const measured = Array.from({ length: 10 }, (_, i) => ({
-    id: `${'abcdefghij'[i]}`.repeat(24),
-    w: 480,
-    h: 640,
-    date: '2026-11-04',
-    place: 'Svedala',
-    t: 1_000 + i,
-    lat: 55.5,
-    lon: 13.4,
-    lu: [10, 90, 50],
-  }));
+  const measured = portraits(() => ({ lu: [10, 90, 50] }));
 
   it('gives a slide its shade levels and the layers that draw them', async () => {
     const world = makeWorld({ photos: measured });
@@ -796,9 +782,7 @@ describe('Foto corners', () => {
       world.fetches.some((url) => url.endsWith('/display-api/photos')),
     ).toBe(false);
     world.pager.classes.delete('paging');
-    (world.win['dispatchEvent'] as (event: FakeEvent) => void)(
-      new FakeEvent('lugn:pages-settled'),
-    );
+    world.dispatch('lugn:pages-settled');
     await world.advance(100);
     expect(
       world.fetches.some((url) => url.endsWith('/display-api/photos')),

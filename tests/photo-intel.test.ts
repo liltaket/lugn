@@ -372,8 +372,18 @@ function face(
     },
   };
 }
+const peoplePath = async () => join(await tempDir(), 'people.json');
+/** A people file as an earlier version wrote it; returns its path. */
+async function peopleFile(
+  content: Record<string, unknown>,
+  path?: string,
+): Promise<string> {
+  const file = path ?? (await peoplePath());
+  await writeFile(file, JSON.stringify({ version: 1, ...content }));
+  return file;
+}
 async function peopleStore(path?: string): Promise<PeopleStore> {
-  const store = new PeopleStore(path ?? join(await tempDir(), 'people.json'));
+  const store = new PeopleStore(path ?? (await peoplePath()));
   await store.load();
   return store;
 }
@@ -437,7 +447,7 @@ describe('who is who', () => {
   });
 
   it('names a person, confirms the group and remembers it across restarts', async () => {
-    const path = join(await tempDir(), 'people.json');
+    const path = await peoplePath();
     const store = await peopleStore(path);
     const faces = [1, 2, 3].map((n) => face(n, 'n1'));
     store.regroup(faces);
@@ -492,11 +502,8 @@ describe('who is who', () => {
   });
 
   it('never gives a face automatically to a person it was moved away from', async () => {
-    const path = join(await tempDir(), 'people.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
+    const store = await peopleStore(
+      await peopleFile({
         next: 2,
         people: { p1: { id: 'p1', name: null, confirmed: false } },
         faces: {
@@ -507,7 +514,6 @@ describe('who is who', () => {
         },
       }),
     );
-    const store = await peopleStore(path);
     store.regroup([face(1, 'n5'), face(2, 'n5'), face(3, 'n5'), face(4, 'p1')]);
     expect(personOf(store, 1)).toBe('p1');
     expect(personOf(store, 2)).toBe('p1');
@@ -576,11 +582,8 @@ describe('who is who', () => {
   });
 
   it('reads a people file written before the photo brain, decisions intact', async () => {
-    const path = join(await tempDir(), 'people.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
+    const store = await peopleStore(
+      await peopleFile({
         next: 4,
         people: {
           p2: { id: 'p2', name: 'Anna', confirmed: true, hidden: false },
@@ -594,7 +597,6 @@ describe('who is who', () => {
         },
       }),
     );
-    const store = await peopleStore(path);
     store.regroup([
       face(1, undefined),
       face(2, 'n1'),
@@ -654,17 +656,13 @@ describe('who is who', () => {
   });
 
   it('takes the boxes of decisions made before boxes were kept', async () => {
-    const path = join(await tempDir(), 'people.json');
-    await writeFile(
-      path,
-      JSON.stringify({
-        version: 1,
+    const store = await peopleStore(
+      await peopleFile({
         next: 2,
         people: { p1: { id: 'p1', name: 'Erik', confirmed: true } },
         faces: { [`${PHOTO(1)}.0`]: { person: 'p1' } },
       }),
     );
-    const store = await peopleStore(path);
     expect(store.needsBoxes()).toBe(true);
     store.adoptBoxes(new Map([[`${PHOTO(1)}.0`, [0.6, 0.3, 0.2, 0.25]]]));
     expect(store.needsBoxes()).toBe(false);
@@ -713,7 +711,7 @@ describe('reviewing faces picture by picture', () => {
   });
 
   it('says that none of a picture’s faces matter, keeps decided faces, and takes it back', async () => {
-    const path = join(await tempDir(), 'people.json');
+    const path = await peoplePath();
     const store = await peopleStore(path);
     const faces = [...crowd(1, 6), ...[2, 3, 4].map((n) => face(n, 'n1'))];
     store.regroup(faces);
@@ -749,7 +747,7 @@ describe('reviewing faces picture by picture', () => {
   });
 
   it('moves a box onto the real face and trusts nobody’s idea of the old one', async () => {
-    const path = join(await tempDir(), 'people.json');
+    const path = await peoplePath();
     const store = await peopleStore(path);
     const faces = [...[1, 2, 3].map((n) => face(n, 'n1')), ...crowd(4, 2)];
     store.regroup(faces);
@@ -1275,14 +1273,13 @@ describe('the insight service', () => {
 
   it('keeps the people as they are until Kuffe has said anything', async () => {
     const dir = await tempDir();
-    await writeFile(
-      join(dir, 'people.json'),
-      JSON.stringify({
-        version: 1,
+    await peopleFile(
+      {
         next: 3,
         people: { p2: { id: 'p2', name: null, confirmed: false } },
         faces: { [`${ID(1)}.0`]: { auto: 'p2' } },
-      }),
+      },
+      join(dir, 'people.json'),
     );
     const { insight } = await makeInsight({ cacheDir: dir });
     insight.sync([insightPhoto(1)]);
@@ -1292,14 +1289,13 @@ describe('the insight service', () => {
 
   it("lets decisions made on this machine follow their faces into Kuffe's numbering", async () => {
     const dir = await tempDir();
-    await writeFile(
-      join(dir, 'people.json'),
-      JSON.stringify({
-        version: 1,
+    await peopleFile(
+      {
         next: 2,
         people: { p1: { id: 'p1', name: 'Erik', confirmed: true } },
         faces: { [`${ID(1)}.0`]: { person: 'p1' } },
-      }),
+      },
+      join(dir, 'people.json'),
     );
     // What the old on-device analysis kept: boxes (and vectors, never read).
     await writeFile(

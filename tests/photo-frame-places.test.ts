@@ -32,17 +32,18 @@ const LOCATION =
   'YnBsaXN0MDDUAQIDBAUGBwhTYWx0U2xhdFNsb25Vc3BlZWQjQFLzMzMzMzMjQEvD0se4kNYjQCrBLXcxj8UjP+zMzMzMzM0IERUZHSMsNT4AAAAAAAABAQAAAAAAAAAJAAAAAAAAAAAAAAAAAAAARw==';
 
 const placesReads = () => reads.filter((path) => path.endsWith('places.tsv'));
+const frame = (cacheDir: string) => ({
+  albumUrl: 'https://photos.icloud.com/shared/album/ABCDEFGH12345678',
+  refreshMinutes: 30,
+  maxPhotos: 10,
+  cacheDir,
+  intelligence: { enabled: false },
+});
 
 describe('photo frame places', () => {
   it('are not read when the photo frame is created', () => {
     reads.length = 0;
-    createPhotoFrame({
-      albumUrl: 'https://photos.icloud.com/shared/album/ABCDEFGH12345678',
-      refreshMinutes: 30,
-      maxPhotos: 10,
-      cacheDir: join(tmpdir(), 'lugn-photo-frame-places-test'),
-      intelligence: { enabled: false },
-    });
+    createPhotoFrame(frame(join(tmpdir(), 'lugn-photo-frame-places-test')));
     expect(placesReads()).toEqual([]);
   });
 
@@ -99,22 +100,13 @@ describe('photo frame places', () => {
       ],
     };
     const cacheDir = await mkdtemp(join(tmpdir(), 'lugn-places-wiring-'));
-    const library = createPhotoFrame(
-      {
-        albumUrl: 'https://photos.icloud.com/shared/album/ABCDEFGH12345678',
-        refreshMinutes: 30,
-        maxPhotos: 10,
-        cacheDir,
-        intelligence: { enabled: false },
+    const library = createPhotoFrame(frame(cacheDir), {
+      fetch: async (url) => {
+        if (url.endsWith('/records/resolve')) return Response.json(resolved);
+        if (url.includes('/records/query')) return Response.json({ records });
+        return new Response(new Uint8Array(jpeg));
       },
-      {
-        fetch: async (url) => {
-          if (url.endsWith('/records/resolve')) return Response.json(resolved);
-          if (url.includes('/records/query')) return Response.json({ records });
-          return new Response(new Uint8Array(jpeg));
-        },
-      },
-    );
+    });
     try {
       await library.refresh();
       expect(library.snapshot().photos).toMatchObject([
