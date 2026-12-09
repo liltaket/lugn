@@ -143,6 +143,7 @@ impl OwnedLease {
         Instant::now() >= self.deadline || control::now_ms() >= self.wire.expires_at_ms
     }
 }
+#[derive(Default)]
 struct Record {
     owner: String,
     wire: Player,
@@ -165,25 +166,9 @@ impl Record {
             wire: Player {
                 player: name,
                 player_instance_id: id(),
-                content_id: None,
-                playback_status: None,
-                can_pause: false,
-                can_play: false,
-                can_go_next: false,
-                can_go_previous: false,
-                can_seek: false,
-                pause_lease: None,
+                ..Default::default()
             },
-            metadata: None,
-            can_control: None,
-            can_pause: None,
-            can_play: None,
-            can_go_next: None,
-            can_go_previous: None,
-            can_seek: None,
-            track: None,
-            generation: 0,
-            lease: None,
+            ..Default::default()
         }
     }
     fn revoke(&mut self) {
@@ -208,19 +193,20 @@ impl Record {
             Action::Resume => self.wire.can_play,
         }
     }
+    /// Forgets everything observed about the player except its identity, and
+    /// revokes ownership.
     fn unknown(&mut self) {
         self.revoke();
-        self.metadata = None;
-        self.wire.content_id = None;
-        self.wire.playback_status = None;
-        self.can_control = None;
-        self.can_pause = None;
-        self.can_play = None;
-        self.can_go_next = None;
-        self.can_go_previous = None;
-        self.can_seek = None;
-        self.track = None;
-        self.capabilities();
+        *self = Self {
+            owner: std::mem::take(&mut self.owner),
+            wire: Player {
+                player: std::mem::take(&mut self.wire.player),
+                player_instance_id: std::mem::take(&mut self.wire.player_instance_id),
+                ..Default::default()
+            },
+            generation: self.generation,
+            ..Default::default()
+        };
     }
     fn expire(&mut self) {
         if self.lease.as_ref().is_some_and(OwnedLease::expired) {

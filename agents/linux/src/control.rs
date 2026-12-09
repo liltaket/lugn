@@ -81,7 +81,7 @@ pub struct Lease {
     pub resume_token: String,
     pub expires_at_ms: u64,
 }
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub player: String,
     pub player_instance_id: String,
