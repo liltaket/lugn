@@ -275,7 +275,10 @@ function measureRust(dir) {
   const prefix = `rust.${crate.name}`;
   const build = run('cargo', ['build', '--release', '--locked'], { cwd });
   record(`${prefix}.build.ms`, build.ms, 'ms');
-  for (const target of crate.targets.filter((t) => t.kind.includes('bin')))
+  // A binary that needs a cargo feature is not part of the default build.
+  const built = (t) =>
+    t.kind.includes('bin') && (t['required-features'] ?? []).length === 0;
+  for (const target of crate.targets.filter(built))
     record(
       `${prefix}.${target.name}.bytes`,
       statSync(join(meta.target_directory, 'release', target.name)).size,
