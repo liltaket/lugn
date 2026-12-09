@@ -206,13 +206,6 @@ pub struct ReleaseTo {
     pub cursor: Option<(f64, f64)>,
 }
 
-/// The Hub edge a shown cursor left through. The bottom, left and right
-/// edges are walls: a sideways swipe on the Hub never leaves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exit {
-    Top,
-}
-
 /// Why a pending push did not enter the Hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abort {
@@ -244,8 +237,9 @@ impl Abort {
 /// How a capture ended on our side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
-    /// The cursor left the Hub; the page needs `leave` (already in `msgs`).
-    Exit(Exit),
+    /// The cursor left the Hub through its top (the bottom, left and right
+    /// edges are walls); the page needs `leave` (already in `msgs`).
+    Exit,
     /// A key press ended a shown cursor; the caller sends the page `leave`.
     Key,
     /// The push never entered; the page saw nothing.
@@ -559,25 +553,20 @@ impl Pointer {
                 a.top_push += -ny.max(f.dy * self.gain);
             }
             let needed = if held { TOP_EXIT_HELD_PX } else { TOP_EXIT_PX };
-            let exit = if ny < 0.0 && a.top_push >= needed {
+            if ny < 0.0 && a.top_push >= needed {
                 // Anywhere along the top: straight up onto the monitor.
-                Some((Exit::Top, map.return_point(nx)))
-            } else {
-                None
-            };
-            let ny = ny.max(0.0);
-            if let Some((edge, cursor)) = exit {
                 self.state = State::Idle;
                 out.msgs.push(AgentMsg::Leave);
                 out.release = Some((
                     ReleaseTo {
                         activation_id: a.activation_id,
-                        cursor: Some(cursor),
+                        cursor: Some(map.return_point(nx)),
                     },
-                    Ended::Exit(edge),
+                    Ended::Exit,
                 ));
                 return out;
             }
+            let ny = ny.max(0.0);
             if (nx, ny) != (a.x, a.y) {
                 (a.x, a.y) = (nx, ny);
                 out.msgs.push(AgentMsg::Move { x: nx, y: ny });
@@ -1043,7 +1032,7 @@ mod tests {
                     activation_id: Some(9),
                     cursor: Some((280.0, 980.0)),
                 },
-                Ended::Exit(Exit::Top)
+                Ended::Exit
             ))
         );
         assert!(!p.is_capturing());
@@ -1098,7 +1087,7 @@ mod tests {
         enter(&mut p, None, 0.0);
         p.motion(-5.0, -100.0);
         let out = p.frame(now);
-        assert_eq!(out.release.map(|r| r.1), Some(Ended::Exit(Exit::Top)));
+        assert_eq!(out.release.map(|r| r.1), Some(Ended::Exit));
         assert_eq!(out.release.unwrap().0.cursor, Some((0.0, 980.0)));
     }
 
@@ -1119,10 +1108,7 @@ mod tests {
         p.button(0x110, false);
         p.frame(now);
         p.motion(0.0, -40.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
         // Still held, a very long push up leaves anyway (a missed release
         // must never trap the pointer).
         let mut p = hub();
@@ -1130,10 +1116,7 @@ mod tests {
         p.button(0x110, true);
         p.frame(now);
         p.motion(0.0, -64.0 - 400.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
     }
 
     #[test]
@@ -1169,7 +1152,7 @@ mod tests {
             if step < 15 {
                 assert!(out.release.is_none(), "left after {step}");
             } else {
-                assert_eq!(out.release.map(|r| r.1), Some(Ended::Exit(Exit::Top)));
+                assert_eq!(out.release.map(|r| r.1), Some(Ended::Exit));
             }
         }
     }
@@ -1193,10 +1176,7 @@ mod tests {
         p.motion(0.0, -31.0);
         assert!(p.frame(now).release.is_none());
         p.motion(0.0, -1.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
     }
 
     #[test]
@@ -1222,10 +1202,7 @@ mod tests {
         // Release and push up in one frame: out at once.
         p.button(0x110, false);
         p.motion(0.0, -40.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
     }
 
     #[test]
@@ -1245,10 +1222,7 @@ mod tests {
         p.motion(0.0, -12.0);
         assert!(p.frame(now).release.is_none());
         p.motion(0.0, -1.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
     }
 
     #[test]
@@ -1261,10 +1235,7 @@ mod tests {
         p.motion(0.0, -32.0);
         assert!(p.frame(now).release.is_none());
         p.motion(0.0, -17.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
         // From 10 Hub px below the top, a 30 Hub px move up passes it by 20
         // only; 12 more leave.
         let mut p = hub();
@@ -1276,10 +1247,7 @@ mod tests {
         p.motion(0.0, -11.0);
         assert!(p.frame(now).release.is_none());
         p.motion(0.0, -1.0);
-        assert_eq!(
-            p.frame(now).release.map(|r| r.1),
-            Some(Ended::Exit(Exit::Top))
-        );
+        assert_eq!(p.frame(now).release.map(|r| r.1), Some(Ended::Exit));
     }
 
     #[test]
