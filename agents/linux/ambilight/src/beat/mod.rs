@@ -21,9 +21,12 @@ pub const DETECT_OFFSET_MS: f64 = 10.0;
 pub const SILENT_DB: f32 = -62.0;
 pub const SILENT_HOLD_S: f32 = 0.5;
 pub const PACKET_LEN: usize = 72;
-/// Frames a snare waits for its ring, and how much (ln units) it must ring.
+/// Frames a snare waits for its ring, and how much (ln units) it must ring
+/// in a quiet mix; denser mixes scale this floor down because log compression
+/// shrinks the delta of the same linear snare over loud guitars or vocals.
 const SNARE_CONFIRM: u64 = 6;
-const SNARE_RING: f32 = 0.7;
+const SNARE_RING_QUIET: f32 = 0.65;
+const SNARE_RING_DENSE: f32 = 0.22;
 const NOISE_HIST: usize = 8;
 pub const MAGIC: &[u8; 4] = b"LGAU";
 
@@ -49,11 +52,12 @@ pub struct Event {
 }
 
 /// Picker settings per kind: pre, post, mean window, delta, refractory (in
-/// 5 ms frames) and the smallest value that counts.
+/// 5 ms frames) and the smallest value that counts. Kick and snare use lower
+/// floors here and enforce stricter floors off the trusted beat grid.
 fn picker(kind: Kind) -> Picker {
     match kind {
-        Kind::Kick => Picker::new(8, 2, 50, 0.22, 20, 0.55),
-        Kind::Snare => Picker::new(8, 2, 50, 0.20, 8, 0.5),
+        Kind::Kick => Picker::new(8, 2, 50, 0.16, 20, 0.35),
+        Kind::Snare => Picker::new(8, 2, 50, 0.15, 8, 0.32),
         Kind::Hat => Picker::new(4, 2, 30, 0.18, 10, 0.45),
         Kind::Note => Picker::new(10, 2, 60, 0.22, 24, 0.30),
     }
@@ -112,6 +116,10 @@ fn correlate(a: &[f32; 12], profile: &[f32; 12], shift: usize) -> f32 {
 /// Where the downbeat is: evidence per phase (which beat number mod 4 is one).
 struct Bar {
     score: [f32; 4],
+    mean_kick: f32,
+    mean_snare: f32,
+    mean_change: f32,
+    seen: u32,
     pub phase: usize,
     pub confidence: f32,
 }
@@ -120,6 +128,10 @@ impl Bar {
     fn new() -> Self {
         Self {
             score: [0.0; 4],
+            mean_kick: 0.0,
+            mean_snare: 0.0,
+            mean_change: 0.0,
+            seen: 0,
             phase: 0,
             confidence: 0.0,
         }
@@ -127,13 +139,25 @@ impl Bar {
 
     /// Evidence of a finished beat: kick, snare and chord change at it.
     fn observe(&mut self, number: u32, kick: f32, snare: f32, change: f32) {
+        self.seen += 1;
+        let alpha = if self.seen <= 4 {
+            1.0 / self.seen as f32
+        } else {
+            0.12
+        };
+        self.mean_kick += (kick - self.mean_kick) * alpha;
+        self.mean_snare += (snare - self.mean_snare) * alpha;
+        self.mean_change += (change - self.mean_change) * alpha;
+        let dk = kick - self.mean_kick;
+        let ds = snare - self.mean_snare;
+        let dc = change - self.mean_change;
         for (p, s) in self.score.iter_mut().enumerate() {
-            *s *= 0.97;
+            *s *= 0.96;
             let pos = (number as usize + 4 - p) % 4;
             *s += match pos {
-                0 => 1.2 * change + 0.6 * kick - 0.4 * snare,
-                2 => 0.3 * kick - 0.2 * snare + 0.2 * change,
-                _ => 0.6 * snare - 0.2 * kick,
+                0 => 1.4 * dc + 0.7 * dk - 0.5 * ds,
+                2 => 0.4 * dk - 0.3 * ds + 0.1 * dc,
+                _ => 0.7 * ds - 0.3 * dk - 0.2 * dc,
             };
         }
         let (best, &bv) = self
@@ -143,13 +167,13 @@ impl Bar {
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap();
         let current = self.score[self.phase];
-        if best != self.phase && bv > current + 0.15 * current.abs() + 0.3 {
+        if best != self.phase && bv > current + 0.15 * current.abs() + 0.25 {
             self.phase = best;
         }
         let mut sorted = self.score;
         sorted.sort_by(|a, b| b.total_cmp(a));
-        let spread = (sorted[0] - sorted[1]) / (sorted[0].abs() + sorted[1].abs() + 1.0);
-        self.confidence += ((spread * 4.0).clamp(0.0, 1.0) - self.confidence) * 0.2;
+        let spread = (sorted[0] - sorted[1]) / (sorted[0].abs() + sorted[1].abs() + 0.5);
+        self.confidence += ((spread * 3.5).clamp(0.0, 1.0) - self.confidence) * 0.25;
     }
 
     /// Position in the bar of beat `number` (0 = downbeat).
@@ -172,7 +196,7 @@ pub struct Analyser {
     beat_odf_pair: BeatObs,
     events: Vec<Event>,
     next_id: u16,
-    pending_beat: Option<(f64, u32)>,
+    pending_beat: Option<(f64, u32, f32)>,
     prev_chroma: [f32; 12],
     beat_chroma: [f32; 12],
     key_chroma: [f32; 12],
@@ -365,8 +389,8 @@ impl Analyser {
                 Kind::Hat => odfs.hat,
                 Kind::Note => odfs.note,
             };
-            if let Some((back, v, _)) = p.push(if silent { 0.0 } else { x }) {
-                found.push((*kind, v, back));
+            if let Some((back, v, thr)) = p.push(if silent { 0.0 } else { x }) {
+                found.push((*kind, v, thr, back));
             }
         }
         // Snares wait 30 ms: their noise must still ring above the level
@@ -377,19 +401,28 @@ impl Analyser {
             if self.frames < frame + SNARE_CONFIRM {
                 return true;
             }
-            if noise_now - before >= SNARE_RING {
+            let density = ((*before - 2.5) / 2.5).clamp(0.0, 1.0);
+            let ring_min = SNARE_RING_QUIET + (SNARE_RING_DENSE - SNARE_RING_QUIET) * density;
+            if noise_now - before >= ring_min {
                 confirmed.push((*frame, *v));
             }
             false
         });
         for (frame, v) in confirmed {
-            if !self.shape_at(frame).snare() {
+            let t = self.frame_ms((self.frames - frame) as f64);
+            let on_beat = self.on_trusted_beat(t);
+            let shape = self.shape_at(frame);
+            let ok = if on_beat {
+                shape.snare_on_beat()
+            } else {
+                v >= 0.50 && shape.snare()
+            };
+            if !ok {
                 continue;
             }
-            let t = self.frame_ms((self.frames - frame) as f64);
             self.add_event(EventType::Snare, v, t);
         }
-        for (kind, v, back) in found {
+        for (kind, v, thr, back) in found {
             if kind == Kind::Snare {
                 let frame = self.frames - back as u64;
                 let before = self.noise_hist[(self.noise_pos + NOISE_HIST
@@ -399,10 +432,20 @@ impl Analyser {
                 self.snare_wait.push((frame, v, before));
                 continue;
             }
-            if kind == Kind::Kick && !self.shape_at(self.frames - back as u64).kick() {
-                continue;
-            }
             let t = self.frame_ms(back as f64);
+            if kind == Kind::Kick {
+                let shape = self.shape_at(self.frames - back as u64);
+                let ok = if self.on_trusted_beat(t) {
+                    shape.kick_on_beat()
+                } else {
+                    // Restore the full off-beat margin (0.22 vs 0.16) and floor
+                    // (0.55) so off-beat bass notes never count as kicks.
+                    v >= 0.55 && v >= thr + 0.06 && shape.kick()
+                };
+                if !ok {
+                    continue;
+                }
+            }
             self.add_event(event_type(kind), v, t);
             if kind == Kind::Hat {
                 self.hat_rate.v += 1.0 / 3.0;
@@ -432,8 +475,8 @@ impl Analyser {
                 // 100 fps frame j is 200 fps frames 2j and 2j + 1.
                 let f200 = b.frame * 2.0 + 1.0;
                 let t = (f200 + 1.0) * HOP as f64 * 1_000.0 / RATE as f64 - DETECT_OFFSET_MS;
-                if let Some((pt, pn)) = self.pending_beat.take() {
-                    self.finish_beat(pt, pn);
+                if let Some((pt, pn, pb)) = self.pending_beat.take() {
+                    self.finish_beat(pt, pn, pb);
                 }
                 let pos = self.bar.position(b.number);
                 let kind = if pos == 0 && self.bar.confidence > 0.3 {
@@ -444,7 +487,7 @@ impl Analyser {
                 if !silent && self.tracker.confidence > 0.05 {
                     self.add_event(kind, self.tracker.confidence, t);
                 }
-                self.pending_beat = Some((t, b.number));
+                self.pending_beat = Some((t, b.number, b.backbeat));
             }
         }
         if self.segment.len() < 400 {
@@ -477,8 +520,19 @@ impl Analyser {
         onset::Shape::of(sum)
     }
 
+    /// True when `t_ms` lies within ±45 ms of the trusted beat grid.
+    fn on_trusted_beat(&self, t_ms: f64) -> bool {
+        if self.tracker.confidence < 0.35 || self.tracker.bpm <= 1.0 {
+            return false;
+        }
+        let tau_ms = 60_000.0 / self.tracker.bpm as f64;
+        let next = self.state().next_beat_ms;
+        let phase = (t_ms - next).rem_euclid(tau_ms);
+        phase.min(tau_ms - phase) <= 45.0
+    }
+
     /// Bar evidence of the previous beat, now that its surroundings are known.
-    fn finish_beat(&mut self, t_ms: f64, number: u32) {
+    fn finish_beat(&mut self, t_ms: f64, number: u32, backbeat: f32) {
         let (mut kick, mut snare) = (0.0f32, 0.0f32);
         for e in &self.history {
             if (e.t_ms - t_ms).abs() <= 35.0 {
@@ -489,6 +543,24 @@ impl Analyser {
                 }
             }
         }
+        // Continuous beat-synchronous kick/snare energy from `recent` fills in
+        // dense mixes where discrete events may be sparse.
+        let beat_frame = ((t_ms + DETECT_OFFSET_MS) * RATE as f64 / (HOP as f64 * 1_000.0))
+            .round()
+            .max(1.0) as u64;
+        let n = self.recent.len() as u64;
+        let (mut k_cont, mut s_cont) = (0.0f32, 0.0f32);
+        for f in beat_frame.saturating_sub(6)..=(beat_frame + 6).min(self.frames) {
+            let back = self.frames.saturating_sub(f);
+            if back >= n || f == 0 {
+                continue;
+            }
+            let o = &self.recent[((self.recent_pos as u64 + n - 1 - back) % n) as usize];
+            k_cont = k_cont.max(o.kick);
+            s_cont = s_cont.max(o.snare);
+        }
+        kick = kick.max(k_cont * 0.7);
+        snare = snare.max(s_cont * 0.7) + (backbeat - 0.5).max(0.0) * 0.6;
         // Whitened chroma (flat drum noise removed), unit length.
         let norm = |c: &[f32; 12]| {
             let mean = c.iter().sum::<f32>() / 12.0;
@@ -586,7 +658,7 @@ impl Analyser {
             Some(f) => (f * 2.0 + 2.0) * 5.0 - DETECT_OFFSET_MS,
             None => self
                 .pending_beat
-                .map(|(t, _)| t + tau_ms)
+                .map(|(t, _, _)| t + tau_ms)
                 .unwrap_or(now + tau_ms),
         };
         let _ = ms_per_frame100;

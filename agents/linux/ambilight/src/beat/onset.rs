@@ -384,10 +384,21 @@ impl Shape {
     pub fn kick(&self) -> bool {
         self.lowness >= 0.62 && self.noise_over_low < 0.25
     }
+    /// Relaxed kick shape allowed when aligned with a trusted beat (dense mixes
+    /// often layer vocals, synths or hats over the kick).
+    pub fn kick_on_beat(&self) -> bool {
+        self.lowness >= 0.55 && self.noise_over_low < 0.28 && !self.snare()
+    }
     /// Body and noise, the noise not a hi-hat's (strong below 5 kHz).
     pub fn snare(&self) -> bool {
         self.lowness < 0.7
             && self.noise_over_hat >= 0.45
             && (self.noise_over_low >= 0.08 || self.body_over_low >= 0.6)
+    }
+    /// Relaxed snare shape when aligned with a trusted beat.
+    pub fn snare_on_beat(&self) -> bool {
+        self.lowness < 0.72
+            && self.noise_over_hat >= 0.35
+            && (self.noise_over_low >= 0.06 || self.body_over_low >= 0.5)
     }
 }
