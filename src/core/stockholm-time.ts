@@ -15,30 +15,27 @@ const format = new Intl.DateTimeFormat('en-GB', {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
-  weekday: 'short',
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
 });
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /** The Stockholm wall clock and calendar date at `at`. */
 export function stockholmParts(at: number): StockholmParts {
-  const parts: StockholmParts = {
-    year: 0,
-    month: 0,
-    day: 0,
-    hour: 0,
-    minute: 0,
-    weekday: 0,
-  };
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
   for (const part of format.formatToParts(at)) {
-    if (part.type === 'weekday')
-      parts.weekday = Math.max(0, WEEKDAYS.indexOf(part.value));
-    else if (part.type in parts)
-      parts[part.type as keyof StockholmParts] = Number(part.value);
+    if (part.type === 'year') year = Number(part.value);
+    else if (part.type === 'month') month = Number(part.value);
+    else if (part.type === 'day') day = Number(part.value);
+    else if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
   }
-  return parts;
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return { year, month, day, hour, minute, weekday };
 }
 
 /** The civil date `offset` days after `date`, with its weekday. */
