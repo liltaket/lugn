@@ -89,10 +89,6 @@ pub fn open(models_dir: &Path, threads: usize) -> Result<Box<dyn PictureAnalyzer
     ))?))
 }
 
-pub fn open_with(config: &InferConfig) -> Result<Box<dyn PictureAnalyzer>> {
-    Ok(Box::new(Analyzer::open_with(config)?))
-}
-
 /// Time spent per stage of the last [`Analyzer::analyse_picture`] call.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct Timings {
@@ -328,24 +324,14 @@ impl Analyzer {
     fn embed(&mut self, picture: &RgbImage) -> Result<Vec<f32>> {
         let input = Self::embed_input(&self.embed_model, picture)?;
         let size = self.embed_model.size as usize;
-        let name = self.embedder.inputs()[0].name().to_string();
-        let tensor =
-            TensorRef::from_array_view(([1usize, 3, size, size], &input[..])).map_err(ort_err)?;
-        let outputs = self
-            .embedder
-            .run(ort::inputs![name => tensor])
-            .map_err(ort_err)?;
-        let (_, data) = outputs[self.embed_output.as_str()]
-            .try_extract_tensor::<f32>()
-            .map_err(ort_err)?;
-        if data.len() != self.embed_model.dim {
-            bail!(
-                "embedding has {} values, models.toml says {}",
-                data.len(),
-                self.embed_model.dim
-            );
-        }
-        Ok(normalised(data))
+        run_embedding(
+            &mut self.embedder,
+            [1, 3, size, size],
+            &input,
+            Some(&self.embed_output),
+            self.embed_model.dim,
+            "embedding",
+        )
     }
 
     /// Multi-scale YuNet; boxes in the picture's pixels, best first by size.
@@ -515,23 +501,39 @@ impl Analyzer {
     fn recognise(&mut self, crop: &align::Crop) -> Result<Vec<f32>> {
         let model = &self.face_model;
         let input = crop.tensor(model.order == ChannelOrder::Bgr, model.mean, model.std);
-        let name = self.recogniser.inputs()[0].name().to_string();
-        let tensor =
-            TensorRef::from_array_view(([1usize, 3, CROP, CROP], &input[..])).map_err(ort_err)?;
-        let outputs = self
-            .recogniser
-            .run(ort::inputs![name => tensor])
-            .map_err(ort_err)?;
-        let (_, data) = outputs[0].try_extract_tensor::<f32>().map_err(ort_err)?;
-        if data.len() != model.dim {
-            bail!(
-                "face embedding has {} values, models.toml says {}",
-                data.len(),
-                model.dim
-            );
-        }
-        Ok(normalised(data))
+        run_embedding(
+            &mut self.recogniser,
+            [1, 3, CROP, CROP],
+            &input,
+            None,
+            model.dim,
+            "face embedding",
+        )
     }
+}
+
+/// Runs a single-input model on `input` and returns its `output` (default:
+/// the first) as a unit vector, which must have `dim` values.
+fn run_embedding(
+    session: &mut Session,
+    shape: [usize; 4],
+    input: &[f32],
+    output: Option<&str>,
+    dim: usize,
+    what: &str,
+) -> Result<Vec<f32>> {
+    let name = session.inputs()[0].name().to_string();
+    let tensor = TensorRef::from_array_view((shape, input)).map_err(ort_err)?;
+    let outputs = session.run(ort::inputs![name => tensor]).map_err(ort_err)?;
+    let value = match output {
+        Some(output) => &outputs[output],
+        None => &outputs[0],
+    };
+    let (_, data) = value.try_extract_tensor::<f32>().map_err(ort_err)?;
+    if data.len() != dim {
+        bail!("{what} has {} values, models.toml says {dim}", data.len());
+    }
+    Ok(normalised(data))
 }
 
 impl PictureAnalyzer for Analyzer {

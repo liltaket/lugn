@@ -114,8 +114,7 @@ mod tests {
             "q":{"sharp":80,"dark":3,"junk":null},"faces":[],"cand":[["b",74,90,60,71]],"du":[]}}}"#;
         let bundle: Bundle = serde_json::from_str(json).unwrap();
         assert_eq!(bundle.photos["a"].cand[0].1, 74);
-        let again: Bundle =
-            serde_json::from_str(&serde_json::to_string(&bundle).unwrap()).unwrap();
+        let again: Bundle = serde_json::from_str(&serde_json::to_string(&bundle).unwrap()).unwrap();
         assert_eq!(bundle, again);
     }
 }

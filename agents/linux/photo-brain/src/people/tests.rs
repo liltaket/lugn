@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use super::vector::{dot, normalized};
 use super::*;
+use crate::vector::{dot, normalized};
 
 const DIM: usize = 512;
 

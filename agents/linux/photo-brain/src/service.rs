@@ -574,6 +574,14 @@ impl Brain {
         })
     }
 
+    /// The models of the open analyser, else of the newest stored analysis.
+    fn models(&self) -> Result<Option<ModelIds>> {
+        match &self.analyzer {
+            Some(a) => Ok(Some(a.model_ids().clone())),
+            None => self.store.latest_models(),
+        }
+    }
+
     /// One pass. `slice`: stop analysing after this long (more work is reported).
     pub fn cycle(&mut self, slice: Option<Duration>) -> Result<CycleReport> {
         let deadline = slice.map(|s| Instant::now() + s);
@@ -600,11 +608,7 @@ impl Brain {
             }
             report.analysed = self.analyse(deadline, &mut report.more_work)?;
         }
-        let models = match &self.analyzer {
-            Some(a) => Some(a.model_ids().clone()),
-            None => self.store.latest_models()?,
-        };
-        if let Some(models) = models {
+        if let Some(models) = self.models()? {
             report.published = self.publish(&models)?;
         }
         if store_ready {
@@ -655,11 +659,7 @@ impl Brain {
     /// Writes the bundle the store would publish, without contacting Lugn
     /// (people decisions from the cache).
     pub fn export(&mut self, path: &Path) -> Result<usize> {
-        let models = match &self.analyzer {
-            Some(a) => Some(a.model_ids().clone()),
-            None => self.store.latest_models()?,
-        };
-        let models = models.context("nothing has been analysed yet")?;
+        let models = self.models()?.context("nothing has been analysed yet")?;
         let bundle = self
             .build(&models, false)?
             .context("nothing has been analysed yet")?;
