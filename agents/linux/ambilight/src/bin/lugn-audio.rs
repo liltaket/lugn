@@ -1,8 +1,10 @@
 //! `lugn-audio`: music features for Lugn's music-reactive lights.
 //!
 //! Records what the PC plays (the monitor of an output, through `pw-record`),
-//! turns it into band levels and onsets (`lugn_ambilight::audio`) and sends a
-//! 24-byte datagram per 10 ms (at once on an onset) to Lugn over UDP. Recording
+//! analyses it (`lugn_ambilight::beat`: drum onsets, tempo, the next beat
+//! ahead, bar position, section energy) and sends a 72-byte LGAU v2 datagram
+//! per 10 ms (at once on a new event) to Lugn over UDP. `--v1` sends the older
+//! 24-byte band-level datagram (`lugn_ambilight::audio`) instead. Recording
 //! runs only while some application plays to that output (an uncorked stream),
 //! checked once a second, so the output is never kept awake by this program and
 //! nothing is recorded while nothing plays. No audio is stored or sent.
@@ -10,11 +12,12 @@
 //! ```sh
 //! lugn-audio --to 192.0.2.10:21330                 # the default output
 //! lugn-audio --to lugn.local:21330 --sink alsa_output.optical-stereo
-//! lugn-audio --to 127.0.0.1:21330 --verbose        # prints every onset
+//! lugn-audio --to 127.0.0.1:21330 --verbose        # prints every beat
 //! ```
 
 use anyhow::{Context, Result, bail};
 use lugn_ambilight::audio::{Analyser, Features, HOP, Packet};
+use lugn_ambilight::beat::{self, EventType};
 use serde_json::Value;
 use std::io::Read;
 use std::net::{ToSocketAddrs, UdpSocket};
@@ -23,16 +26,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: lugn-audio --to HOST:PORT [--sink NAME] [--latency-ms 5] [--verbose]
+const USAGE: &str = "usage: lugn-audio --to HOST:PORT [--sink NAME] [--latency-ms 5] [--v1] [--verbose]
   --to          where Lugn listens (musicReactive.port in its config, default 21330)
   --sink        the output whose sound is analysed (default: the default output)
   --latency-ms  PipeWire buffer for the recording (default 5)
-  --verbose     print onsets and a line of numbers every 2 s";
+  --v1          send the older 24-byte band-level datagram (Lugn before music light v2)
+  --verbose     print beats (or v1 onsets) and a line of numbers every 2 s";
 
 struct Options {
     to: String,
     sink: Option<String>,
     latency_ms: u32,
+    v1: bool,
     verbose: bool,
 }
 
@@ -41,6 +46,7 @@ fn parse() -> Result<Options> {
         to: String::new(),
         sink: None,
         latency_ms: 5,
+        v1: false,
         verbose: false,
     };
     let mut args = std::env::args().skip(1);
@@ -50,6 +56,7 @@ fn parse() -> Result<Options> {
             "--to" => o.to = value()?,
             "--sink" => o.sink = Some(value()?),
             "--latency-ms" => o.latency_ms = value()?.parse()?,
+            "--v1" => o.v1 = true,
             "--verbose" => o.verbose = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -174,6 +181,119 @@ impl Out {
     }
 }
 
+/// LGAU v2: every second 5 ms frame, at once on a new event, twice a second
+/// while silent.
+struct OutV2 {
+    seq: u16,
+    frame: u64,
+    last_silent: Option<Instant>,
+    sent: u64,
+}
+
+impl OutV2 {
+    fn frame(&mut self, sock: &UdpSocket, a: &mut beat::Analyser) {
+        self.frame += 1;
+        let urgent = a.take_urgent();
+        let due = if a.silent() {
+            self.last_silent
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+        } else {
+            urgent || self.frame.is_multiple_of(2)
+        };
+        if !due {
+            return;
+        }
+        self.last_silent = a.silent().then(Instant::now);
+        self.seq = self.seq.wrapping_add(1);
+        let p = a.packet(self.seq);
+        if sock.send(&p).is_ok() {
+            self.sent += 1;
+        }
+    }
+}
+
+/// Analyses with `beat` and sends LGAU v2 until the recording ends or nothing
+/// plays any more.
+fn run_v2(
+    o: &Options,
+    stop: &AtomicBool,
+    sink: &str,
+    sock: &UdpSocket,
+    out: &mut OutV2,
+    pipe: &mut impl Read,
+) {
+    let mut a = beat::Analyser::new();
+    let mut buf = vec![0u8; HOP * 2 * 4];
+    let mut mono = vec![0f32; HOP];
+    let mut last_check = Instant::now();
+    let mut window = Instant::now();
+    let mut last_id: Option<u16> = None;
+    let mut counts = [0u32; 8];
+    while !stop.load(Ordering::Relaxed) {
+        if pipe.read_exact(&mut buf).is_err() {
+            eprintln!("lugn-audio: recording ended");
+            return;
+        }
+        for (i, m) in mono.iter_mut().enumerate() {
+            let l = f32::from_le_bytes(buf[i * 8..i * 8 + 4].try_into().expect("4 bytes"));
+            let r = f32::from_le_bytes(buf[i * 8 + 4..i * 8 + 8].try_into().expect("4 bytes"));
+            let x = 0.5 * (l + r);
+            // One bad sample would poison the filters for good.
+            *m = if x.is_finite() { x.clamp(-4.0, 4.0) } else { 0.0 };
+        }
+        a.feed(&mono, |a| {
+            out.frame(sock, a);
+            // Events newer than the last one seen, oldest first.
+            let new: Vec<beat::Event> = a
+                .events()
+                .iter()
+                .take_while(|e| Some(e.id) != last_id)
+                .copied()
+                .collect();
+            if let Some(e) = a.events().first() {
+                last_id = Some(e.id);
+            }
+            for e in new.iter().rev() {
+                counts[e.kind as usize % 8] += 1;
+                if o.verbose && matches!(e.kind, EventType::Beat | EventType::Downbeat) {
+                    let s = a.state();
+                    eprintln!(
+                        "  {} {:.1} BPM, trust {:.2}, bar {:.2}, energy {:.2}",
+                        if e.kind == EventType::Downbeat { "DOWNBEAT" } else { "beat    " },
+                        s.bpm,
+                        s.beat_confidence,
+                        s.bar_confidence,
+                        s.energy
+                    );
+                }
+            }
+        });
+        if o.verbose && window.elapsed() >= Duration::from_secs(2) {
+            let s = a.state();
+            eprintln!(
+                "  2 s: kick {} snare {} hat {} note {} beats {}, {:.1} dBFS, {:.1} BPM, {} sent",
+                counts[EventType::Kick as usize],
+                counts[EventType::Snare as usize],
+                counts[EventType::Hat as usize],
+                counts[EventType::Note as usize],
+                counts[EventType::Beat as usize] + counts[EventType::Downbeat as usize],
+                s.loud_db,
+                s.bpm,
+                out.sent
+            );
+            (window, counts) = (Instant::now(), [0; 8]);
+        }
+        // Stop recording once nothing plays any more (checked once a second).
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            if a.silent() && !playing(sink).unwrap_or(true) {
+                eprintln!("lugn-audio: nothing plays, recording stopped");
+                return;
+            }
+        }
+    }
+}
+
 fn run(o: &Options, stop: &AtomicBool) -> Result<()> {
     let addr =
         o.to.to_socket_addrs()
@@ -182,8 +302,14 @@ fn run(o: &Options, stop: &AtomicBool) -> Result<()> {
             .context("no address")?;
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.connect(addr)?;
+    let mut out2 = OutV2 {
+        seq: 0,
+        frame: 0,
+        last_silent: None,
+        sent: 0,
+    };
     let mut out = Out {
-        sock,
+        sock: sock.try_clone()?,
         seq: 0,
         hop: 0,
         last_silent: None,
@@ -207,6 +333,12 @@ fn run(o: &Options, stop: &AtomicBool) -> Result<()> {
         eprintln!("lugn-audio: something plays, recording");
         let mut child = record(&sink, o.latency_ms)?;
         let mut pipe = child.stdout.take().context("pw-record stdout")?;
+        if !o.v1 {
+            run_v2(o, stop, &sink, &sock, &mut out2, &mut pipe);
+            let _ = child.kill();
+            let _ = child.wait();
+            continue;
+        }
         let mut analyser = Analyser::new();
         let mut buf = vec![0u8; HOP * 2 * 4];
         let mut mono = vec![0f32; HOP];
