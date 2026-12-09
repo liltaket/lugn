@@ -484,7 +484,48 @@ fn packet_layout() {
         .map(|i| u16::from_le_bytes([p[24 + i * 6 + 2], p[24 + i * 6 + 3]]))
         .collect();
     assert!(ages.windows(2).all(|w| w[0] <= w[1]), "{ages:?}");
-    assert!(p[64..].iter().all(|b| *b == 0));
+}
+
+fn tone(hz: f32, amp: f32, secs: f32) -> Vec<f32> {
+    let n = (secs * RATE) as usize;
+    (0..n)
+        .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / RATE).sin())
+        .collect()
+}
+
+#[test]
+fn spectrum_bytes_follow_the_sound_at_any_volume() {
+    for amp in [0.5, 0.02] {
+        let mut a = Analyser::new();
+        a.feed(&tone(90.0, amp, 2.0), |_| {});
+        let low = a.packet(1);
+        assert_eq!(
+            low[64 + 1],
+            255,
+            "90 Hz tops band 1 at {amp}: {:?}",
+            &low[64..]
+        );
+        assert!(
+            low[64 + 6] < 60,
+            "2-5 kHz stays low at {amp}: {:?}",
+            &low[64..]
+        );
+        // After a second at 3 kHz the high band leads and the bass has gone.
+        a.feed(&tone(3_000.0, amp, 1.0), |_| {});
+        let _ = a.packet(2);
+        a.feed(&tone(3_000.0, amp, 0.05), |_| {});
+        let high = a.packet(3);
+        assert_eq!(
+            high[64 + 6],
+            255,
+            "3 kHz tops band 6 at {amp}: {:?}",
+            &high[64..]
+        );
+        assert!(high[64 + 1] < 60, "bass gone at {amp}: {:?}", &high[64..]);
+    }
+    let mut a = Analyser::new();
+    a.feed(&vec![0.0; 9_600], |_| {});
+    assert!(a.packet(4)[64..].iter().all(|b| *b == 0));
 }
 
 /// Writes the synthetic songs as WAV files for `beatbench` (with a reference

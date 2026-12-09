@@ -29,6 +29,12 @@ const SNARE_RING_QUIET: f32 = 0.65;
 const SNARE_RING_DENSE: f32 = 0.22;
 const NOISE_HIST: usize = 8;
 pub const MAGIC: &[u8; 4] = b"LGAU";
+/// Band edges (Hz) of the spectrum bytes 64..72 (and of the band flux).
+pub const SPECTRUM_EDGES: [f32; 9] = [
+    30.0, 60.0, 120.0, 250.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 16_500.0,
+];
+/// The spectrum bytes span this many dB below the running top level.
+pub const SPECTRUM_RANGE_DB: f32 = 45.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -218,6 +224,10 @@ pub struct Analyser {
     build: f32,
     band8_max: [f32; 8],
     band8_scale: [onset::Scale; 8],
+    /// Spectrum for level displays: dB per band (pink tilt removed), the
+    /// highest since the last datagram, and the running top level.
+    spec_db: [f32; 8],
+    spec_top_db: f32,
     key: (u8, bool, f32),
     /// True when an event arrived since the last `take_urgent`.
     urgent: bool,
@@ -291,6 +301,8 @@ impl Analyser {
             build: 0.0,
             band8_max: [0.0; 8],
             band8_scale: std::array::from_fn(|_| onset::Scale::new(4.0, 0.3, FPS)),
+            spec_db: [-120.0; 8],
+            spec_top_db: -60.0,
             key: (0, false, 0.0),
             urgent: false,
             snare_wait: Vec::new(),
@@ -499,6 +511,7 @@ impl Analyser {
         if self.frames.is_multiple_of(100) {
             self.update_key();
         }
+        self.spectrum(dt);
         self.section(dt, odfs);
     }
 
@@ -601,6 +614,26 @@ impl Analyser {
             }
         }
         self.key = (best.0 as u8, best.1, best.2.clamp(0.0, 1.0));
+    }
+
+    /// Band levels for a spectrum display: power per band in dB, +3 dB per
+    /// octave so pink noise reads flat, the maximum over the datagram period.
+    fn spectrum(&mut self, dt: f32) {
+        const BIN_HZ: f32 = RATE / frontend::N as f32;
+        let mags = &self.front.mags;
+        let mut top = -120.0f32;
+        for (i, w) in SPECTRUM_EDGES.windows(2).enumerate() {
+            let lo = ((w[0] / BIN_HZ).round() as usize).max(1);
+            let hi = ((w[1] / BIN_HZ).round() as usize).clamp(lo + 1, mags.len());
+            let power: f32 = mags[lo..hi].iter().map(|m| m * m).sum();
+            let centre = (w[0] * w[1]).sqrt();
+            let db = 10.0 * power.max(1e-12).log10() + 3.0 * (centre / 1_000.0).log2();
+            self.spec_db[i] = self.spec_db[i].max(db);
+            top = top.max(db);
+        }
+        // The top follows a louder passage at once and a quieter one at
+        // 3 dB/s, so the display uses its range at any volume.
+        self.spec_top_db = (self.spec_top_db - 3.0 * dt).max(top).max(SILENT_DB);
     }
 
     fn section(&mut self, dt: f32, odfs: Odfs) {
@@ -726,6 +759,11 @@ impl Analyser {
             let v = self.band8_scale[i].norm(self.band8_max[i]);
             p[56 + i] = unit(v);
             self.band8_max[i] = 0.0;
+        }
+        for i in 0..8 {
+            let v = (self.spec_db[i] - (self.spec_top_db - SPECTRUM_RANGE_DB)) / SPECTRUM_RANGE_DB;
+            p[64 + i] = if s.silent { 0 } else { unit(v) };
+            self.spec_db[i] = -120.0;
         }
         p
     }

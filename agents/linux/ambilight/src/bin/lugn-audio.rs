@@ -26,7 +26,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: lugn-audio --to HOST:PORT [--sink NAME] [--latency-ms 5] [--v1] [--verbose]
+const USAGE: &str =
+    "usage: lugn-audio --to HOST:PORT [--sink NAME] [--latency-ms 5] [--v1] [--verbose]
   --to          where Lugn listens (musicReactive.port in its config, default 21330)
   --sink        the output whose sound is analysed (default: the default output)
   --latency-ms  PipeWire buffer for the recording (default 5)
@@ -239,7 +240,11 @@ fn run_v2(
             let r = f32::from_le_bytes(buf[i * 8 + 4..i * 8 + 8].try_into().expect("4 bytes"));
             let x = 0.5 * (l + r);
             // One bad sample would poison the filters for good.
-            *m = if x.is_finite() { x.clamp(-4.0, 4.0) } else { 0.0 };
+            *m = if x.is_finite() {
+                x.clamp(-4.0, 4.0)
+            } else {
+                0.0
+            };
         }
         a.feed(&mono, |a| {
             out.frame(sock, a);
@@ -259,7 +264,11 @@ fn run_v2(
                     let s = a.state();
                     eprintln!(
                         "  {} {:.1} BPM, trust {:.2}, bar {:.2}, energy {:.2}",
-                        if e.kind == EventType::Downbeat { "DOWNBEAT" } else { "beat    " },
+                        if e.kind == EventType::Downbeat {
+                            "DOWNBEAT"
+                        } else {
+                            "beat    "
+                        },
                         s.bpm,
                         s.beat_confidence,
                         s.bar_confidence,
