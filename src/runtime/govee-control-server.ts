@@ -47,8 +47,10 @@ export const GoveeControlRequestSchema = z
       .strict()
       .refine((zones) => zones.main || zones.ring)
       .optional(),
-    /** Staged or already-lit masks may disable the unwanted zone first. */
-    /** disable-only sends only OFF toggles, for a fixture whose wanted zones are lit. */
+    /**
+     * Staged or already-lit masks may disable the unwanted zone first.
+     * disable-only sends only OFF toggles, for a fixture whose wanted zones are lit.
+     */
     zoneOrder: z
       .enum(['disable-first', 'disable-only', 'enable-only'])
       .optional(),
@@ -123,32 +125,21 @@ export class GoveeWriteCoordinator {
     isCurrent: () => boolean | Promise<boolean>,
     operation: (guard: GoveeWriteGuard) => Promise<T>,
   ): Promise<T> {
-    if (this.stopped)
+    const queue = this.stopped ? undefined : this.queue(target);
+    if (!queue)
       return Promise.reject(new GoveeControlError(503, 'unavailable'));
-    let queue = this.targets.get(target);
-    if (!queue) {
-      if (this.targets.size >= 64)
-        return Promise.reject(new GoveeControlError(503, 'unavailable'));
-      queue = {
-        tail: Promise.resolve(),
-        jobs: new Set(),
-        cancelled: new Set(),
-      };
-      this.targets.set(target, queue);
-    }
     if (queue.cancelled.has(controlId))
       return Promise.reject(new GoveeControlError(409, 'stale'));
     if (queue.jobs.size >= this.maxPendingPerTarget)
       return Promise.reject(new GoveeControlError(503, 'unavailable'));
-    const targetQueue = queue;
-    targetQueue.lastControlId = controlId;
+    queue.lastControlId = controlId;
     const job: WriteJob = {
       controlId,
       revoked: false,
       done: Promise.resolve(),
     };
     const assertCurrent = () => {
-      if (this.stopped || job.revoked || targetQueue.cancelled.has(controlId))
+      if (this.stopped || job.revoked || queue.cancelled.has(controlId))
         throw new GoveeControlError(409, 'stale');
     };
     const guard: GoveeWriteGuard = async () => {
@@ -162,7 +153,7 @@ export class GoveeWriteCoordinator {
       assertCurrent();
       if (!current) throw new GoveeControlError(409, 'stale');
     };
-    const result = targetQueue.tail
+    const result = queue.tail
       .catch(() => undefined)
       .then(async () => {
         await guard();
@@ -170,28 +161,19 @@ export class GoveeWriteCoordinator {
         await guard();
         return value;
       })
-      .finally(() => targetQueue.jobs.delete(job));
+      .finally(() => queue.jobs.delete(job));
     job.done = result;
-    targetQueue.jobs.add(job);
+    queue.jobs.add(job);
     // Attach a rejection handler now, including for a queued request whose caller
     // disconnects. Individual callers still receive the original rejection.
-    targetQueue.tail = result.catch(() => undefined);
+    queue.tail = result.catch(() => undefined);
     return result;
   }
 
   async cancel(target: string, controlId?: string): Promise<void> {
-    let queue = this.targets.get(target);
-    if (!queue) {
-      if (controlId === undefined) return;
-      if (this.targets.size >= 64)
-        throw new GoveeControlError(503, 'unavailable');
-      queue = {
-        tail: Promise.resolve(),
-        jobs: new Set(),
-        cancelled: new Set(),
-      };
-      this.targets.set(target, queue);
-    }
+    if (controlId === undefined && !this.targets.has(target)) return;
+    const queue = this.queue(target);
+    if (!queue) throw new GoveeControlError(503, 'unavailable');
     const jobs = [...queue.jobs].filter(
       (job) => controlId === undefined || job.controlId === controlId,
     );
@@ -211,6 +193,20 @@ export class GoveeWriteCoordinator {
     }
     for (const job of jobs) job.revoked = true;
     await Promise.allSettled(jobs.map((job) => job.done));
+  }
+
+  /** Undefined when a new target would exceed the bounded target table. */
+  private queue(target: string): TargetQueue | undefined {
+    let queue = this.targets.get(target);
+    if (!queue && this.targets.size < 64) {
+      queue = {
+        tail: Promise.resolve(),
+        jobs: new Set(),
+        cancelled: new Set(),
+      };
+      this.targets.set(target, queue);
+    }
+    return queue;
   }
 
   async stop(): Promise<void> {
@@ -289,8 +285,12 @@ function reply(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value));
 }
 
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+function lstatIfPresent(path: string) {
+  return lstat(path).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+      return undefined;
+    throw error;
+  });
 }
 
 async function prepareSocket(path: string): Promise<void> {
@@ -304,34 +304,25 @@ async function prepareSocket(path: string): Promise<void> {
     (directory.mode & 0o077) !== 0
   )
     throw new GoveeControlError(503, 'unavailable');
-  const existing = await lstat(path).catch((error: unknown) => {
-    if (isMissing(error)) return undefined;
-    throw error;
-  });
+  const existing = await lstatIfPresent(path);
   if (!existing) return;
   if (!existing.isSocket() || existing.uid !== process.getuid?.())
     throw new GoveeControlError(503, 'unavailable');
   const stale = await new Promise<boolean>((resolve) => {
     const socket = createConnection({ path });
+    const settle = (stale: boolean) => {
+      socket.destroy();
+      resolve(stale);
+    };
     socket.setTimeout(300);
-    socket.once('connect', () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once('timeout', () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once('error', (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      resolve(error.code === 'ECONNREFUSED' || error.code === 'ENOENT');
-    });
+    socket.once('connect', () => settle(false));
+    socket.once('timeout', () => settle(false));
+    socket.once('error', (error: NodeJS.ErrnoException) =>
+      settle(error.code === 'ECONNREFUSED' || error.code === 'ENOENT'),
+    );
   });
   if (!stale) throw new GoveeControlError(503, 'unavailable');
-  const current = await lstat(path).catch((error: unknown) => {
-    if (isMissing(error)) return undefined;
-    throw error;
-  });
+  const current = await lstatIfPresent(path);
   if (!current) return;
   if (current.dev !== existing.dev || current.ino !== existing.ino)
     throw new GoveeControlError(503, 'unavailable');
@@ -466,12 +457,7 @@ export async function startGoveeControlServer(
         await coordinator.stop();
         for (const socket of sockets) socket.destroy();
         await closed;
-        const current = await lstat(options.socketPath).catch(
-          (error: unknown) => {
-            if (isMissing(error)) return undefined;
-            throw error;
-          },
-        );
+        const current = await lstatIfPresent(options.socketPath);
         if (
           current?.dev === socketIdentity?.dev &&
           current?.ino === socketIdentity?.ino

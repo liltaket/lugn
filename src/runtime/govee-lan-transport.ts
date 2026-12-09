@@ -53,15 +53,12 @@ type Dependencies = {
   onError?: () => void;
 };
 type LanDevice = { ip: string; seenAt: number; discoveredAt: number };
-type AddressWaiter = {
-  promise: Promise<string>;
-  resolve: (ip: string) => void;
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
   reject: (error: Error) => void;
 };
-type Discovery = {
-  promise: Promise<void>;
-  resolve: () => void;
-  reject: (error: Error) => void;
+type Discovery = Deferred<void> & {
   seen: Set<string>;
   sent: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -74,6 +71,16 @@ type StatusJob = {
   settled: boolean;
 };
 type StatusQueue = { active?: StatusJob; pending: StatusJob[] };
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
 
 /**
  * One reply socket for all configured fixtures. Only discovery and status reads
@@ -93,7 +100,7 @@ export class GoveeLanTransport {
   private readonly cacheTtlMs: number;
   private readonly refreshAfterMs: number;
   private readonly devices = new Map<string, LanDevice>();
-  private readonly addressWaiters = new Map<string, AddressWaiter>();
+  private readonly addressWaiters = new Map<string, Deferred<string>>();
   private readonly statusQueues = new Map<string, StatusQueue>();
   private readonly pendingSends = new Set<(error: Error) => void>();
   private statusCount = 0;
@@ -192,16 +199,8 @@ export class GoveeLanTransport {
       return Promise.reject(error);
     }
     if (this.discovery) return this.discovery.promise;
-    let resolve!: () => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<void>((ok, fail) => {
-      resolve = ok;
-      reject = fail;
-    });
     const scan: Discovery = {
-      promise,
-      resolve,
-      reject,
+      ...deferred<void>(),
       seen: new Set(),
       sent: false,
       timer: setTimeout(
@@ -226,7 +225,7 @@ export class GoveeLanTransport {
       if (scan.seen.size === this.config.devices.length)
         this.finishDiscovery(scan);
     });
-    return promise;
+    return scan.promise;
   }
 
   /** Fresh identity evidence is required after the cache's hard deadline. */
@@ -256,27 +255,16 @@ export class GoveeLanTransport {
     }
     const existing = this.addressWaiters.get(id);
     if (existing) return existing.promise;
-    let resolve!: (ip: string) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<string>((ok, fail) => {
-      resolve = ok;
-      reject = fail;
-    });
-    const waiter = { promise, resolve, reject };
+    const waiter = deferred<string>();
     this.addressWaiters.set(id, waiter);
-    void this.discover().then(
-      () => {
-        if (this.addressWaiters.get(id) !== waiter) return;
-        this.addressWaiters.delete(id);
-        reject(new GoveeLanTransportError('not_discovered'));
-      },
-      () => {
-        if (this.addressWaiters.get(id) !== waiter) return;
-        this.addressWaiters.delete(id);
-        reject(new GoveeLanTransportError('send_failed'));
-      },
-    );
-    return promise;
+    // A scan that ends without this ID's reply settles its waiter.
+    const fail = (code: 'not_discovered' | 'send_failed') => () => {
+      if (this.addressWaiters.get(id) !== waiter) return;
+      this.addressWaiters.delete(id);
+      waiter.reject(new GoveeLanTransportError(code));
+    };
+    void this.discover().then(fail('not_discovered'), fail('send_failed'));
+    return waiter.promise;
   }
 
   /** A new wire query per call, serialized per IP; never a cached snapshot. */
@@ -305,12 +293,15 @@ export class GoveeLanTransport {
   async ensureReachable(
     id: string,
   ): Promise<{ ip: string; status: GoveeLanStatus }> {
-    const ip = await this.address(id);
-    try {
+    const read = async (ip: string) => {
       const status = await this.status(ip);
       if (this.devices.get(id)?.ip !== ip)
         throw new GoveeLanTransportError('not_discovered');
       return { ip, status };
+    };
+    const ip = await this.address(id);
+    try {
+      return await read(ip);
     } catch (error) {
       if (
         !(error instanceof GoveeLanTransportError) ||
@@ -321,11 +312,7 @@ export class GoveeLanTransport {
         throw error;
       this.assertRunning();
       if (this.devices.get(id)?.ip === ip) this.devices.delete(id);
-      const rediscovered = await this.address(id);
-      const status = await this.status(rediscovered);
-      if (this.devices.get(id)?.ip !== rediscovered)
-        throw new GoveeLanTransportError('not_discovered');
-      return { ip: rediscovered, status };
+      return read(await this.address(id));
     }
   }
 
@@ -432,13 +419,7 @@ export class GoveeLanTransport {
         const queue = this.statusQueues.get(peer.address);
         const active = queue?.active;
         if (queue && active?.sent)
-          this.finishStatus(
-            peer.address,
-            queue,
-            active,
-            undefined,
-            status.data,
-          );
+          this.finishStatus(peer.address, queue, active, status.data);
       }
     } catch {
       // UDP framing and unconfigured local traffic are untrusted input.
@@ -479,8 +460,7 @@ export class GoveeLanTransport {
     ip: string,
     queue: StatusQueue,
     job: StatusJob,
-    error?: Error,
-    status?: GoveeLanStatus,
+    result: Error | GoveeLanStatus,
   ): void {
     if (job.settled) return;
     job.settled = true;
@@ -488,8 +468,8 @@ export class GoveeLanTransport {
     this.statusCount--;
     if (queue.active === job) delete queue.active;
     else queue.pending = queue.pending.filter((candidate) => candidate !== job);
-    if (error) job.reject(error);
-    else if (status) job.resolve(status);
+    if (result instanceof Error) job.reject(result);
+    else job.resolve(result);
     queueMicrotask(() => this.pumpStatus(ip, queue));
   }
 

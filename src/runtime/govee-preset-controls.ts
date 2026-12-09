@@ -26,16 +26,13 @@ export function combineGoveePresetControls(
         platform?.capabilities() ?? {},
       )) {
         const lan = result[target];
+        const colorTemperature =
+          capability.colorTemperature ?? lan?.colorTemperature;
         result[target] = {
           effects: lan?.effects.length ? lan.effects : capability.effects,
           zones: Boolean(lan?.zones || capability.zones),
           ...(capability.staticColor ? { staticColor: true } : {}),
-          ...((capability.colorTemperature ?? lan?.colorTemperature)
-            ? {
-                colorTemperature:
-                  capability.colorTemperature ?? lan!.colorTemperature!,
-              }
-            : {}),
+          ...(colorTemperature ? { colorTemperature } : {}),
         };
       }
       return result;
@@ -50,6 +47,13 @@ export function combineGoveePresetControls(
         await guard();
         return platform.apply(command, guard);
       }
+      // Each writer gets only its own part of the command.
+      const request = {
+        requestId: command.requestId,
+        target: command.target,
+        controlId: command.controlId,
+        ...(command.modeOnly ? { modeOnly: true as const } : {}),
+      };
       let effect: GoveeControlDelivery | undefined;
       let zones: GoveeControlDelivery | undefined;
       if (command.effect !== undefined) {
@@ -57,13 +61,7 @@ export function combineGoveePresetControls(
         const source = lan?.effects.includes(command.effect) ? local : platform;
         if (!source) throw new Error('Govee effect unavailable');
         effect = await source.apply(
-          {
-            requestId: command.requestId,
-            target: command.target,
-            controlId: command.controlId,
-            effect: command.effect,
-            ...(command.modeOnly ? { modeOnly: true as const } : {}),
-          },
+          { ...request, effect: command.effect },
           guard,
         );
       }
@@ -73,12 +71,9 @@ export function combineGoveePresetControls(
         if (!source) throw new Error('Govee zones unavailable');
         zones = await source.apply(
           {
-            requestId: command.requestId,
-            target: command.target,
-            controlId: command.controlId,
+            ...request,
             zones: command.zones,
             ...(command.zoneOrder ? { zoneOrder: command.zoneOrder } : {}),
-            ...(command.modeOnly ? { modeOnly: true as const } : {}),
           },
           guard,
         );
