@@ -7,6 +7,8 @@ import { MusicAutomation } from '../src/application/music-automation.js';
 import { MusicController } from '../src/application/music-controller.js';
 import { FakeClock } from '../src/core/clock.js';
 import { applyStateUpdate } from '../src/core/event-stream.js';
+import { flush } from './support/async.js';
+import { musicRoom } from './support/music.js';
 
 const actor = {
   actor: { type: 'user' as const },
@@ -20,33 +22,44 @@ const values = {
   title: 'Track',
 };
 function setup() {
-  const clock = new FakeClock();
-  const adapter = new SimulatedMusicAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: {
-      targets: { 'music.room': ['Optical', 'Bluetooth'], 'music.desk': [] },
-      adapter,
-      feedbackTimeoutMs: 100,
-    },
+  const s = musicRoom({
+    start: 0,
+    targets: { 'music.room': ['Optical', 'Bluetooth'], 'music.desk': [] },
+    music: { feedbackTimeoutMs: 100 },
   });
-  return { clock, adapter, engine, registry: new CapabilityRegistry(engine) };
+  return { ...s, registry: new CapabilityRegistry(s.engine) };
 }
 
-function controllerInternals(controller: MusicController) {
-  return controller as unknown as {
-    issuedSequence: Map<string, number>;
-  };
-}
-
-function automationSetup(startAt = 0, feedbackTimeoutMs = 100) {
+/** A bare MusicController, for command history and tracking cleanup. */
+function controllerSetup(
+  targets: Record<string, string[]>,
+  {
+    startAt = 0,
+    feedbackTimeoutMs,
+  }: { startAt?: number; feedbackTimeoutMs?: number } = {},
+) {
   const clock = new FakeClock(startAt);
   const adapter = new SimulatedMusicAdapter(clock);
   const controller = new MusicController(
     clock,
-    { targets: { 'music.room': ['Optical'] }, adapter, feedbackTimeoutMs },
+    {
+      targets,
+      adapter,
+      ...(feedbackTimeoutMs === undefined ? {} : { feedbackTimeoutMs }),
+    },
     () => {},
+  );
+  // Command tracking must not outlive the command (a leak otherwise).
+  const issued = () =>
+    (controller as unknown as { issuedSequence: Map<string, number> })
+      .issuedSequence;
+  return { clock, adapter, controller, issued };
+}
+
+function automationSetup(startAt = 0, feedbackTimeoutMs = 100) {
+  const { clock, adapter, controller } = controllerSetup(
+    { 'music.room': ['Optical'] },
+    { startAt, feedbackTimeoutMs },
   );
   const automation = new MusicAutomation({
     targets: ['music.room'],
@@ -75,10 +88,7 @@ function automationInternals(automation: MusicAutomation) {
   };
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-}
+const flushMicrotasks = () => flush(2);
 
 describe('semantic music control', () => {
   it('keeps HA acceptance separate from observation and does not confirm from cached state', async () => {
@@ -99,7 +109,6 @@ describe('semantic music control', () => {
       engine.getMusicState('music.room').observedProvenance?.actor.type,
     ).toBe('home_assistant');
     expect(engine.getMusicState('music.room')).not.toHaveProperty('ownership');
-    engine.dispose();
   });
   it('tracks independent properties and supersedes only the same property on the same target', async () => {
     const { registry, engine, adapter } = setup();
@@ -129,10 +138,9 @@ describe('semantic music control', () => {
     expect(
       engine.state.music.commands.map((command) => command.status),
     ).toEqual(['confirmed', 'superseded', 'confirmed', 'pending']);
-    engine.dispose();
   });
   it('rejects invalid target, source, out-of-range volume and arbitrary fields before dispatch', async () => {
-    const { registry, adapter, engine } = setup();
+    const { registry, adapter } = setup();
     await expect(
       registry.invoke('music.play', { target: 'music.other' }, actor),
     ).rejects.toThrow('target_not_configured');
@@ -158,7 +166,6 @@ describe('semantic music control', () => {
       ),
     ).rejects.toThrow();
     expect(adapter.dispatched).toHaveLength(0);
-    engine.dispose();
   });
   it('keeps unavailable and wrong-value feedback unconfirmed and never retries', async () => {
     const { registry, adapter, clock, engine } = setup();
@@ -192,7 +199,6 @@ describe('semantic music control', () => {
       engine.getMusicState('music.room').requested.playback,
     ).toBeUndefined();
     expect(JSON.stringify(engine.state)).not.toContain('private-token');
-    engine.dispose();
   });
   it('accepts feedback during HTTP request only after successful dispatch and replays state', async () => {
     const { registry, engine, adapter } = setup();
@@ -209,7 +215,6 @@ describe('semantic music control', () => {
         .status,
     ).toBe('confirmed');
     expect(replay).toEqual(engine.state);
-    engine.dispose();
   });
   it('leaves absent music config empty and rejects calls cleanly', async () => {
     const engine = new LugnEngine(new FakeClock(), {
@@ -232,13 +237,9 @@ describe('semantic music control', () => {
   });
 
   it('retains only the newest 128 terminal commands', async () => {
-    const clock = new FakeClock();
-    const adapter = new SimulatedMusicAdapter(clock);
-    const controller = new MusicController(
-      clock,
-      { targets: { 'music.room': [] }, adapter },
-      () => {},
-    );
+    const { clock, adapter, controller, issued } = controllerSetup({
+      'music.room': [],
+    });
 
     for (let index = 1; index <= 130; index += 1) {
       const volume = index % 2 === 0 ? 0.4 : 0.3;
@@ -257,18 +258,15 @@ describe('semantic music control', () => {
       controller.state.commands.every(({ status }) => status === 'confirmed'),
     ).toBe(true);
     expect(clock.pendingTimers()).toBe(0);
-    expect(controllerInternals(controller).issuedSequence.size).toBe(0);
+    expect(issued().size).toBe(0);
     controller.dispose();
   });
 
   it('keeps a pending command attributable while pruning terminal history', async () => {
-    const clock = new FakeClock();
-    const adapter = new SimulatedMusicAdapter(clock);
-    const controller = new MusicController(
-      clock,
-      { targets: { 'music.room': [], 'music.desk': [] }, adapter },
-      () => {},
-    );
+    const { clock, adapter, controller, issued } = controllerSetup({
+      'music.room': [],
+      'music.desk': [],
+    });
 
     const pending = await controller.request(
       'music.room',
@@ -289,9 +287,7 @@ describe('semantic music control', () => {
       ({ id }) => id === pending.id,
     );
     expect(pendingRecord?.status).toBe('pending');
-    expect(controllerInternals(controller).issuedSequence.has(pending.id)).toBe(
-      true,
-    );
+    expect(issued().has(pending.id)).toBe(true);
     expect(clock.pendingTimers()).toBeGreaterThan(0);
     expect(
       controller.state.commands.filter(({ status }) => status !== 'pending'),
@@ -302,26 +298,16 @@ describe('semantic music control', () => {
     expect(pendingRecord?.status).toBe('confirmed');
     expect(controller.state.commands).toContain(pendingRecord);
     expect(controller.state.commands).toHaveLength(128);
-    expect(controllerInternals(controller).issuedSequence.has(pending.id)).toBe(
-      false,
-    );
+    expect(issued().has(pending.id)).toBe(false);
     expect(clock.pendingTimers()).toBe(0);
     controller.dispose();
   });
 
   it('cleans command tracking after timeout, failure, supersession and disposal', async () => {
-    const clock = new FakeClock();
-    const adapter = new SimulatedMusicAdapter(clock);
-    const controller = new MusicController(
-      clock,
-      {
-        targets: { 'music.room': ['Optical', 'Bluetooth'] },
-        adapter,
-        feedbackTimeoutMs: 100,
-      },
-      () => {},
+    const { clock, adapter, controller, issued } = controllerSetup(
+      { 'music.room': ['Optical', 'Bluetooth'] },
+      { feedbackTimeoutMs: 100 },
     );
-    const internals = controllerInternals(controller);
 
     await controller.request(
       'music.room',
@@ -330,7 +316,7 @@ describe('semantic music control', () => {
     );
     clock.advanceBy(100);
     expect(controller.state.commands[0]?.status).toBe('unconfirmed');
-    expect(internals.issuedSequence.size).toBe(0);
+    expect(issued().size).toBe(0);
     expect(clock.pendingTimers()).toBe(0);
 
     vi.spyOn(adapter, 'dispatch').mockRejectedValueOnce(
@@ -344,7 +330,7 @@ describe('semantic music control', () => {
       ),
     ).rejects.toThrow('Music command failed');
     expect(controller.state.commands.at(-1)?.status).toBe('failed');
-    expect(internals.issuedSequence.size).toBe(0);
+    expect(issued().size).toBe(0);
     expect(clock.pendingTimers()).toBe(0);
 
     const superseded = await controller.request(
@@ -360,11 +346,11 @@ describe('semantic music control', () => {
     expect(
       controller.state.commands.find(({ id }) => id === superseded.id)?.status,
     ).toBe('superseded');
-    expect(internals.issuedSequence.size).toBe(1);
-    expect(internals.issuedSequence.has(current.id)).toBe(true);
+    expect(issued().size).toBe(1);
+    expect(issued().has(current.id)).toBe(true);
     expect(clock.pendingTimers()).toBeGreaterThan(0);
     controller.dispose();
-    expect(internals.issuedSequence.size).toBe(0);
+    expect(issued().size).toBe(0);
     expect(clock.pendingTimers()).toBe(0);
   });
 
@@ -672,15 +658,19 @@ describe('music automation fade lifecycle', () => {
       actor,
     );
     setup.automation.handlePresence('unknown', 'occupied', 1);
-    return setup;
+    /** An explicit human fade, as the engine starts one. */
+    const fade = (volume: number, durationMs: number) => {
+      const request = { target: 'music.room', volume, durationMs };
+      setup.controller.startFade(request, actor);
+      setup.automation.noteExplicitFade(request, actor);
+    };
+    return { ...setup, fade };
   }
 
   it('blocks minute policy ticks until the actual fade ends, not its requested duration', async () => {
-    const { clock, adapter, controller, automation } = prepare(57_000);
+    const { clock, adapter, controller, automation, fade } = prepare(57_000);
     const before = automation.getVolumePolicySnapshot('music.room');
-    const fade = { target: 'music.room', volume: 0.6, durationMs: 2_500 };
-    controller.startFade(fade, actor);
-    automation.noteExplicitFade(fade, actor);
+    fade(0.6, 2_500);
 
     expect(automation.getVolumePolicySnapshot('music.room').automatic).toBe(
       false,
@@ -732,15 +722,12 @@ describe('music automation fade lifecycle', () => {
     expect(
       engine.getMusicVolumePolicySnapshots()['music.room']?.manualReference,
     ).toBeCloseTo(0.519);
-    engine.dispose();
   });
 
   it('commits the destination only after successful settling', async () => {
-    const { clock, adapter, controller, automation } = prepare();
+    const { clock, adapter, controller, automation, fade } = prepare();
     const before = automation.getVolumePolicySnapshot('music.room');
-    const fade = { target: 'music.room', volume: 0.519, durationMs: 1_000 };
-    controller.startFade(fade, actor);
-    automation.noteExplicitFade(fade, actor);
+    fade(0.519, 1_000);
 
     clock.advanceBy(1_000);
     await flushMicrotasks();
@@ -774,13 +761,7 @@ describe('music automation fade lifecycle', () => {
 
   it('uses actual terminal volume for cancelled and unconfirmed fades without later playing the old target', async () => {
     const cancelled = prepare();
-    const cancelledFade = {
-      target: 'music.room',
-      volume: 0.8,
-      durationMs: 7_500,
-    };
-    cancelled.controller.startFade(cancelledFade, actor);
-    cancelled.automation.noteExplicitFade(cancelledFade, actor);
+    cancelled.fade(0.8, 7_500);
     cancelled.controller.cancelFade('music.room');
     expect(
       cancelled.automation.getVolumePolicySnapshot('music.room')
@@ -793,13 +774,7 @@ describe('music automation fade lifecycle', () => {
     cancelled.controller.dispose();
 
     const unconfirmed = prepare(0, 100);
-    const unconfirmedFade = {
-      target: 'music.room',
-      volume: 0.7,
-      durationMs: 2_500,
-    };
-    unconfirmed.controller.startFade(unconfirmedFade, actor);
-    unconfirmed.automation.noteExplicitFade(unconfirmedFade, actor);
+    unconfirmed.fade(0.7, 2_500);
     unconfirmed.clock.advanceBy(250);
     await flushMicrotasks();
     expect(unconfirmed.controller.getState('music.room').requested.volume).toBe(
@@ -825,13 +800,7 @@ describe('music automation fade lifecycle', () => {
 
   it('commits actual volume after interrupted or failed fades', async () => {
     const interrupted = prepare(0, 1_000);
-    const interruptedFade = {
-      target: 'music.room',
-      volume: 0.8,
-      durationMs: 4_000,
-    };
-    interrupted.controller.startFade(interruptedFade, actor);
-    interrupted.automation.noteExplicitFade(interruptedFade, actor);
+    interrupted.fade(0.8, 4_000);
     interrupted.clock.advanceBy(267);
     await flushMicrotasks();
     interrupted.adapter.observe('music.room', {
@@ -854,13 +823,7 @@ describe('music automation fade lifecycle', () => {
     vi.spyOn(failed.adapter, 'dispatch')
       .mockRejectedValueOnce(new Error('offline'))
       .mockImplementation((command) => dispatch(command));
-    const failedFade = {
-      target: 'music.room',
-      volume: 0.519,
-      durationMs: 1_000,
-    };
-    failed.controller.startFade(failedFade, actor);
-    failed.automation.noteExplicitFade(failedFade, actor);
+    failed.fade(0.519, 1_000);
     failed.clock.advanceBy(1_000);
     await flushMicrotasks();
     expect(failed.controller.state.fades['music.room']?.status).toBe('failed');
@@ -893,41 +856,17 @@ describe('Home Assistant music adapter', () => {
       transport,
       new FakeClock(),
     );
-    await adapter.dispatch({
-      id: '1',
-      target: 'music.room',
-      requested: { property: 'playback', value: 'playing' },
-    });
-    await adapter.dispatch({
-      id: '2',
-      target: 'music.room',
-      requested: { property: 'playback', value: 'paused' },
-    });
-    await adapter.dispatch({
-      id: '3',
-      target: 'music.desk',
-      requested: { property: 'volume', value: 0.4 },
-    });
-    await adapter.dispatch({
-      id: '4',
-      target: 'music.room',
-      requested: { property: 'source', value: 'Optical' },
-    });
-    await adapter.dispatch({
-      id: '4n',
-      target: 'music.room',
-      requested: { property: 'track', value: 'next' },
-    });
-    await adapter.dispatch({
-      id: '4p',
-      target: 'music.room',
-      requested: { property: 'track', value: 'previous' },
-    });
-    await adapter.dispatch({
-      id: '4s',
-      target: 'music.room',
-      requested: { property: 'seek', value: 83 },
-    });
+    const requests = [
+      ['music.room', { property: 'playback', value: 'playing' }],
+      ['music.room', { property: 'playback', value: 'paused' }],
+      ['music.desk', { property: 'volume', value: 0.4 }],
+      ['music.room', { property: 'source', value: 'Optical' }],
+      ['music.room', { property: 'track', value: 'next' }],
+      ['music.room', { property: 'track', value: 'previous' }],
+      ['music.room', { property: 'seek', value: 83 }],
+    ] as const;
+    for (const [index, [target, requested]] of requests.entries())
+      await adapter.dispatch({ id: String(index + 1), target, requested });
     expect(transport.mock.calls.map(([url]) => url)).toEqual(
       [
         'media_play',
@@ -968,6 +907,37 @@ describe('Home Assistant music adapter', () => {
     ).rejects.toThrow('No Home Assistant music');
     expect(transport).toHaveBeenCalledTimes(7);
   });
+  it.each([
+    ['spotify_dj', 1],
+    ['optical', 4],
+  ] as const)(
+    'starts the configured %s preset with Home Assistant WiiM action',
+    async (preset, presetId) => {
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response('[]', { status: 200 }));
+      const adapter = new HomeAssistantMusicAdapter(
+        config,
+        transport,
+        new FakeClock(),
+      );
+      await adapter.dispatch({
+        id: `preset-${preset}`,
+        target: 'music.room',
+        requested: { property: 'preset', value: preset },
+      });
+      expect(transport).toHaveBeenCalledWith(
+        'http://ha.local/api/services/wiim/play_preset',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            entity_id: 'media_player.room',
+            preset: presetId,
+          }),
+        }),
+      );
+    },
+  );
   it('normalizes startup and event observations, unavailable entities and malformed attributes', () => {
     const adapter = new HomeAssistantMusicAdapter(
       config,
@@ -1039,36 +1009,24 @@ describe('Home Assistant music adapter', () => {
       }),
     ).toBe(false);
   });
-  it('rejects duplicate mappings, invalid sources/entities and credential URLs', () => {
+  it.each([
+    [
+      'duplicate mappings',
+      {
+        'music.one': { entityId: 'media_player.room', sources: [] },
+        'music.two': { entityId: 'media_player.room', sources: [] },
+      },
+    ],
+    [
+      'a non-player entity',
+      { 'music.one': { entityId: 'switch.desk', sources: [] } },
+    ],
+    ['a credential URL', config.entities, 'http://user:secret@ha.local'],
+  ])('rejects %s', (_, entities, baseUrl = config.baseUrl) => {
     expect(
       () =>
         new HomeAssistantMusicAdapter(
-          {
-            ...config,
-            entities: {
-              'music.one': { entityId: 'media_player.room', sources: [] },
-              'music.two': { entityId: 'media_player.room', sources: [] },
-            },
-          },
-          fetch,
-          new FakeClock(),
-        ),
-    ).toThrow();
-    expect(
-      () =>
-        new HomeAssistantMusicAdapter(
-          {
-            ...config,
-            entities: { 'music.one': { entityId: 'switch.desk', sources: [] } },
-          },
-          fetch,
-          new FakeClock(),
-        ),
-    ).toThrow();
-    expect(
-      () =>
-        new HomeAssistantMusicAdapter(
-          { ...config, baseUrl: 'http://user:secret@ha.local' },
+          { ...config, baseUrl, entities },
           fetch,
           new FakeClock(),
         ),

@@ -1,26 +1,31 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { startRuntime } from '../src/runtime/main.js';
 import { SimulatedMusicAdapter } from '../src/adapters/simulated-music.js';
-import { LugnEngine } from '../src/application/lugn-engine.js';
+import {
+  LugnEngine,
+  type EngineOptions,
+} from '../src/application/lugn-engine.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
 import {
   calculateMusicVolume,
   defaultMusicVolumeSettings,
   MusicVolumeSettingsSchema,
 } from '../src/core/music-volume-settings.js';
-import { FakeClock } from '../src/core/clock.js';
+import type { FakeClock } from '../src/core/clock.js';
 import { MusicVolumeSettingsStore } from '../src/runtime/music-volume-settings-store.js';
 import { LugnHttpServer } from '../src/runtime/http-server.js';
+import { musicRoom, ROOM } from './support/music.js';
+import { freePort } from './support/net.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof filesystem>()),
 }));
 
+const user = { actor: { type: 'user' as const }, source: 'test' };
 const directories: string[] = [];
 const engines: LugnEngine[] = [];
 const servers: LugnHttpServer[] = [];
@@ -38,36 +43,53 @@ afterEach(async () => {
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'lugn-volume-settings-'));
   directories.push(directory);
-  const clock = new FakeClock(Date.parse('2026-10-04T12:00:00+02:00'));
-  const adapter = new SimulatedMusicAdapter(clock);
-  const engine = new LugnEngine(clock, {
-    deviceIds: [],
+  const s = musicRoom({
+    targets: { [ROOM]: ['Spotify', 'Optical'] },
     scenes: [
       { id: 'scene.cozy', name: 'Cozy', lighting: {} },
       { id: 'scene.all_off', name: 'Off', lighting: {} },
     ],
-    music: { targets: { 'music.room': ['Spotify', 'Optical'] }, adapter },
     musicVolumeSettings: {
       ...defaultMusicVolumeSettings,
-      autoBaseVolumes: { 'music.room': 0.4 },
+      autoBaseVolumes: { [ROOM]: 0.4 },
+    },
+    observe: {
+      playback: 'paused',
+      volume: 0.4,
+      source: 'Spotify',
+      title: null,
     },
   });
-  engines.push(engine);
   const path = join(directory, 'volume.json');
   const store = new MusicVolumeSettingsStore(path);
   await store.load();
-  adapter.observe('music.room', {
-    playback: 'paused',
-    volume: 0.4,
-    source: 'Spotify',
-    title: null,
+  await s.presence('occupied');
+  return { ...s, directory, path, store };
+}
+/** Restarts on the saved settings file and the engine's current intent. */
+async function restartFromDisk(
+  f: Awaited<ReturnType<typeof fixture>>,
+  options: EngineOptions = {},
+) {
+  const durable = JSON.parse(await readFile(f.path, 'utf8'));
+  const restored = restart(f.clock, {
+    musicVolumeSettings: durable.settings,
+    musicVolumeSettingsGeneration: durable.generation,
+    restoredMusicIntent: f.engine.getMusicIntentSnapshot(),
+    ...options,
   });
-  await engine.handlePresence({
-    type: 'presence.changed',
-    presence: 'occupied',
-    personCount: 1,
+  return { durable, restored };
+}
+/** A restarted engine on the same clock, with the player but no adapter. */
+function restart(clock: FakeClock, options: EngineOptions) {
+  const engine = new LugnEngine(clock, {
+    deviceIds: [],
+    scenes: [],
+    music: { targets: { [ROOM]: [] } },
+    ...options,
   });
-  return { directory, clock, adapter, engine, path, store };
+  engines.push(engine);
+  return engine;
 }
 
 it.each([
@@ -168,21 +190,16 @@ it('persists and applies edits, preserves baseline, and uses them after restart'
     property: 'volume',
     value: 0.25,
   });
-  expect(engine.getMusicVolumePolicySnapshots()['music.room']?.baseline).toBe(
-    0.4,
-  );
+  expect(engine.getMusicVolumePolicySnapshots()[ROOM]?.baseline).toBe(0.4);
   const saved = await new MusicVolumeSettingsStore(path).load();
   expect(saved).toEqual(settings);
   const restoredAdapter = new SimulatedMusicAdapter(clock);
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] }, adapter: restoredAdapter },
+  const restored = restart(clock, {
+    music: { targets: { [ROOM]: [] }, adapter: restoredAdapter },
     restoredMusicIntent: engine.getMusicIntentSnapshot(),
   });
-  engines.push(restored);
   restored.applyMusicVolumeSettings(saved!);
-  restoredAdapter.observe('music.room', {
+  restoredAdapter.observe(ROOM, {
     playback: 'paused',
     volume: 0.25,
     source: null,
@@ -193,9 +210,9 @@ it('persists and applies edits, preserves baseline, and uses them after restart'
     presence: 'occupied',
     personCount: 2,
   });
-  expect(
-    restored.getMusicVolumePolicySnapshots()['music.room']?.target,
-  ).toBeCloseTo(0.1);
+  expect(restored.getMusicVolumePolicySnapshots()[ROOM]?.target).toBeCloseTo(
+    0.1,
+  );
   expect(
     restoredAdapter.dispatched.every(
       (command) => command.requested.property === 'volume',
@@ -204,19 +221,14 @@ it('persists and applies edits, preserves baseline, and uses them after restart'
 });
 it('saving disabled/enabled, caps and offsets preserves manual volume and Pause without playback commands', async () => {
   const { engine, adapter, store, clock } = await fixture();
-  const user = { actor: { type: 'user' as const }, source: 'test' };
+  await engine.requestMusic(ROOM, { property: 'volume', value: 0.95 }, user);
   await engine.requestMusic(
-    'music.room',
-    { property: 'volume', value: 0.95 },
-    user,
-  );
-  await engine.requestMusic(
-    'music.room',
+    ROOM,
     { property: 'playback', value: 'paused' },
     user,
   );
   const before = adapter.dispatched.length;
-  const hold = engine.getMusicVolumePolicySnapshots()['music.room']?.manualHold;
+  const hold = engine.getMusicVolumePolicySnapshots()[ROOM]?.manualHold;
   for (const enabled of [false, true]) {
     const settings = {
       ...engine.getMusicVolumeSettings(),
@@ -225,14 +237,14 @@ it('saving disabled/enabled, caps and offsets preserves manual volume and Pause 
       personOffset: -0.5,
     };
     await store.save(engine, settings, engine.getMusicVolumeSettings());
-    expect(engine.getMusicVolumePolicySnapshots()['music.room']).toMatchObject({
+    expect(engine.getMusicVolumePolicySnapshots()[ROOM]).toMatchObject({
       manualHold: hold,
       effectiveTarget: 0.95,
       activeOwner: 'manual',
       policyEnabled: enabled,
     });
     expect(
-      engine.getMusicPolicySnapshot('music.room').playback.manualPause,
+      engine.getMusicPolicySnapshot(ROOM).playback.manualPause,
     ).not.toBeNull();
   }
   clock.advanceBy(60_000);
@@ -298,10 +310,7 @@ it('reports persistence errors without changing the running policy', async () =>
 });
 it('authenticates preview/save with existing session, origin and CSRF boundaries; preview sends no commands', async () => {
   const { engine, adapter, store, path } = await fixture();
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const port = await freePort();
   const server = new LugnHttpServer({
     host: '127.0.0.1',
     port,
@@ -315,7 +324,7 @@ it('authenticates preview/save with existing session, origin and CSRF boundaries
   await server.start();
   const base = `http://127.0.0.1:${port}`;
   const settings = engine.getMusicVolumeSettings();
-  const body = { settings, target: 'music.room', minute: 0, personCount: 2 };
+  const body = { settings, target: ROOM, minute: 0, personCount: 2 };
   expect(
     (
       await fetch(`${base}/ui/api/music-settings/preview`, {
@@ -374,7 +383,7 @@ it('authenticates preview/save with existing session, origin and CSRF boundaries
     settings: {
       ...settings,
       opticalOffsets: {
-        'music.room': { enabled: true, source: 'Spotify', offset: 0.07 },
+        [ROOM]: { enabled: true, source: 'Spotify', offset: 0.07 },
       },
     },
   });
@@ -383,37 +392,18 @@ it('authenticates preview/save with existing session, origin and CSRF boundaries
     sourceOffset: 0.07,
     target: 0.22,
   });
-  for (const suffix of ['', '/preview']) {
-    const invalidSource = await post(
-      suffix,
-      suffix
-        ? {
-            ...body,
-            settings: {
-              ...settings,
-              opticalOffsets: {
-                'music.room': {
-                  enabled: true,
-                  source: 'optical',
-                  offset: 0.07,
-                },
-              },
-            },
-          }
-        : {
-            expectedSettings: settings,
-            settings: {
-              ...settings,
-              opticalOffsets: {
-                'music.room': {
-                  enabled: true,
-                  source: 'optical',
-                  offset: 0.07,
-                },
-              },
-            },
-          },
-    );
+  // The source must name one of the player's own sources, case and all.
+  const wrongSource = {
+    ...settings,
+    opticalOffsets: {
+      [ROOM]: { enabled: true, source: 'optical', offset: 0.07 },
+    },
+  };
+  for (const [suffix, data] of [
+    ['', { expectedSettings: settings, settings: wrongSource }],
+    ['/preview', { ...body, settings: wrongSource }],
+  ] as const) {
+    const invalidSource = await post(suffix, data);
     expect(invalidSource.status).toBe(400);
     expect(await invalidSource.json()).toEqual({
       error: 'invalid_optical_offset_source',
@@ -474,15 +464,12 @@ it.each([false, true])(
     );
     const intent = engine.getMusicIntentSnapshot();
     expect(intent.volumeAutomationEnabled).toBe(false);
-    const restored = new LugnEngine(clock, {
-      deviceIds: [],
+    const restored = restart(clock, {
       scenes: [...engine.scenes.values()],
-      music: { targets: { 'music.room': [] } },
       restoredMusicIntent: intent,
       musicVolumeSettings: settings,
       musicVolumeSettingsGeneration: store.generation!,
     });
-    engines.push(restored);
     expect(restored.getMusicVolumeSettings().enabled).toBe(false);
     if (temporary) {
       await restored.handleBilresaPress('2', 'long_press');
@@ -492,11 +479,7 @@ it.each([false, true])(
 );
 it('new durable preferences win over stale intent after a save/crash window while retaining holds', async () => {
   const { engine, store, clock } = await fixture();
-  await engine.requestMusic(
-    'music.room',
-    { property: 'volume', value: 0.95 },
-    { actor: { type: 'user' }, source: 'test' },
-  );
+  await engine.requestMusic(ROOM, { property: 'volume', value: 0.95 }, user);
   const staleIntent = engine.getMusicIntentSnapshot();
   const settings = {
     ...engine.getMusicVolumeSettings(),
@@ -504,16 +487,12 @@ it('new durable preferences win over stale intent after a save/crash window whil
     maximum: 0.2,
   };
   await store.save(engine, settings, engine.getMusicVolumeSettings());
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] } },
+  const restored = restart(clock, {
     restoredMusicIntent: staleIntent,
     musicVolumeSettings: settings,
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings()).toEqual(settings);
-  expect(restored.getMusicVolumePolicySnapshots()['music.room']).toMatchObject({
+  expect(restored.getMusicVolumePolicySnapshots()[ROOM]).toMatchObject({
     activeOwner: 'manual',
     manualHold: { volume: 0.95 },
     policyEnabled: false,
@@ -531,10 +510,7 @@ it('runtime loads the persisted policy before HA seeding and publishes it after 
   await store.save(engine, saved, engine.getMusicVolumeSettings());
   const statePath = join(directory, 'intent.json');
   await writeFile(`${statePath}.volume.json`, await readFile(path));
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const port = await freePort();
   vi.stubEnv('LUGN_TEST_VOLUME_TOKEN', 'fixture-only');
   const configPath = join(directory, 'runtime.json');
   await writeFile(
@@ -546,7 +522,7 @@ it('runtime loads the persisted policy before HA seeding and publishes it after 
         baseUrl: 'http://home-assistant.invalid:8123',
         tokenEnv: 'LUGN_TEST_VOLUME_TOKEN',
         entities: { 'lighting.ceiling': 'light.ceiling' },
-        music: { 'music.room': { entityId: 'media_player.room' } },
+        music: { [ROOM]: { entityId: 'media_player.room' } },
       },
     }),
   );
@@ -572,42 +548,28 @@ it('distinguishes identical disabled saves across an ABA enable and a crash befo
   const disabled = { ...engine.getMusicVolumeSettings(), enabled: false };
   await store.save(engine, disabled, engine.getMusicVolumeSettings());
   await engine.handleBilresaPress('2', 'multi_press_1');
+  await engine.requestMusic(ROOM, { property: 'volume', value: 0.95 }, user);
   await engine.requestMusic(
-    'music.room',
-    { property: 'volume', value: 0.95 },
-    {
-      actor: { type: 'user' },
-      source: 'test',
-    },
-  );
-  await engine.requestMusic(
-    'music.room',
+    ROOM,
     { property: 'playback', value: 'paused' },
-    {
-      actor: { type: 'user' },
-      source: 'test',
-    },
+    user,
   );
   // The previous intent flush records the first save plus a later human enable.
   const staleIntent = engine.getMusicIntentSnapshot();
   expect(staleIntent.volumeAutomationEnabled).toBe(true);
   await store.save(engine, disabled, engine.getMusicVolumeSettings());
   const durable = JSON.parse(await readFile(path, 'utf8'));
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] } },
+  const restored = restart(clock, {
     musicVolumeSettings: durable.settings,
     musicVolumeSettingsGeneration: durable.generation,
     restoredMusicIntent: staleIntent,
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings().enabled).toBe(false);
   expect(
-    restored.getMusicVolumePolicySnapshots()['music.room']?.manualHold?.volume,
+    restored.getMusicVolumePolicySnapshots()[ROOM]?.manualHold?.volume,
   ).toBe(0.95);
   expect(
-    restored.getMusicPolicySnapshot('music.room').playback.manualPause,
+    restored.getMusicPolicySnapshot(ROOM).playback.manualPause,
   ).not.toBeNull();
 });
 
@@ -642,7 +604,8 @@ it.each([1, 2])(
 it.each(['rename', 'cleanup', 'directory-sync', 'directory-close'] as const)(
   'preserves newer BILRESA intent during %s while applying unrelated saved settings',
   async (boundary) => {
-    const { engine, store, path, directory, clock } = await fixture();
+    const f = await fixture();
+    const { engine, store, directory } = f;
     const original = engine.getMusicVolumeSettings();
     const changed = { ...original, minimum: 0.1 };
     if (boundary === 'rename') {
@@ -680,17 +643,8 @@ it.each(['rename', 'cleanup', 'directory-sync', 'directory-close'] as const)(
       ...changed,
       enabled: false,
     });
-    const durable = JSON.parse(await readFile(path, 'utf8'));
+    const { durable, restored } = await restartFromDisk(f);
     expect(durable.settings).toEqual(changed);
-    const restored = new LugnEngine(clock, {
-      deviceIds: [],
-      scenes: [],
-      music: { targets: { 'music.room': [] } },
-      musicVolumeSettings: durable.settings,
-      musicVolumeSettingsGeneration: durable.generation,
-      restoredMusicIntent: engine.getMusicIntentSnapshot(),
-    });
-    engines.push(restored);
     expect(restored.getMusicVolumeSettings()).toEqual({
       ...changed,
       enabled: false,
@@ -701,12 +655,13 @@ it.each(['rename', 'cleanup', 'directory-sync', 'directory-close'] as const)(
 it.each(['preparation', 'rename'] as const)(
   'retains explicit Auto during settings %s and after restart',
   async (boundary) => {
-    const { engine, store, path, clock } = await fixture();
+    const f = await fixture();
+    const { engine, store } = f;
     const original = engine.getMusicVolumeSettings();
     const changed = { ...original, enabled: false, minimum: 0.1 };
     const selectAuto = () =>
       engine.setMusicVolumeAuthority(
-        { target: 'music.room', mode: 'auto' },
+        { target: ROOM, mode: 'auto' },
         { actor: { type: 'user' }, source: 'dashboard' },
       );
     await store.save(engine, original, original);
@@ -730,22 +685,14 @@ it.each(['preparation', 'rename'] as const)(
       ).resolves.toMatchObject({ enabled: true });
     }
     expect(engine.getMusicVolumeSettings().enabled).toBe(true);
-    const durable = JSON.parse(await readFile(path, 'utf8'));
-    const restored = new LugnEngine(clock, {
-      deviceIds: [],
-      scenes: [],
-      music: { targets: { 'music.room': [] } },
-      musicVolumeSettings: durable.settings,
-      musicVolumeSettingsGeneration: durable.generation,
-      restoredMusicIntent: engine.getMusicIntentSnapshot(),
-    });
-    engines.push(restored);
+    const { restored } = await restartFromDisk(f);
     expect(restored.getMusicVolumeSettings().enabled).toBe(true);
   },
 );
 
 it('retains newer temporary BILRESA suspension and its restore state during rename', async () => {
-  const { engine, store, clock, path } = await fixture();
+  const f = await fixture();
+  const { engine, store } = f;
   const original = engine.getMusicVolumeSettings();
   const changed = { ...original, minimum: 0.1 };
   const rename = filesystem.rename;
@@ -757,16 +704,9 @@ it('retains newer temporary BILRESA suspension and its restore state during rena
     ...changed,
     enabled: false,
   });
-  const durable = JSON.parse(await readFile(path, 'utf8'));
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
+  const { restored } = await restartFromDisk(f, {
     scenes: [...engine.scenes.values()],
-    music: { targets: { 'music.room': [] } },
-    musicVolumeSettings: durable.settings,
-    musicVolumeSettingsGeneration: durable.generation,
-    restoredMusicIntent: engine.getMusicIntentSnapshot(),
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings()).toEqual({
     ...changed,
     enabled: false,
@@ -791,15 +731,11 @@ it('keeps the previous generation and preferences when rename fails, allowing la
   expect(store.generation).toBe(generation);
   expect(engine.getMusicVolumeSettings()).toEqual(original);
   await engine.handleBilresaPress('2', 'multi_press_1');
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] } },
+  const restored = restart(clock, {
     musicVolumeSettings: original,
     musicVolumeSettingsGeneration: generation!,
     restoredMusicIntent: engine.getMusicIntentSnapshot(),
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings().enabled).toBe(false);
 });
 
@@ -838,15 +774,11 @@ it('publishes the committed generation before a directory-sync warning and retai
   const reloaded = new MusicVolumeSettingsStore(path);
   expect(await reloaded.load()).toEqual(changed);
   expect(reloaded.generation).toBe(store.generation);
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] } },
+  const restored = restart(clock, {
     musicVolumeSettings: changed,
     musicVolumeSettingsGeneration: reloaded.generation!,
     restoredMusicIntent: engine.getMusicIntentSnapshot(),
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings()).toEqual({
     ...changed,
     enabled: false,
@@ -863,13 +795,9 @@ it('loads legacy preferences and restores matching legacy enable intent without 
   await engine.handleBilresaPress('2', 'multi_press_1');
   const intent = engine.getMusicIntentSnapshot();
   expect(intent.volumeSettingsGeneration).toBeUndefined();
-  const restored = new LugnEngine(clock, {
-    deviceIds: [],
-    scenes: [],
-    music: { targets: { 'music.room': [] } },
+  const restored = restart(clock, {
     musicVolumeSettings: settings,
     restoredMusicIntent: intent,
   });
-  engines.push(restored);
   expect(restored.getMusicVolumeSettings().enabled).toBe(false);
 });

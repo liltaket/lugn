@@ -1,8 +1,6 @@
-import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LugnEngine } from '../src/application/lugn-engine.js';
 import { CapabilityRegistry } from '../src/application/capabilities.js';
-import { HomeAssistantMusicAdapter } from '../src/adapters/home-assistant-music.js';
 import { FakeClock } from '../src/core/clock.js';
 import { parseLrc, type LyricsProvider } from '../src/core/lyrics.js';
 import { LrclibLyrics } from '../src/runtime/lrclib-lyrics.js';
@@ -16,11 +14,15 @@ import {
   type CoverProvider,
   type CoverTransport,
 } from '../src/runtime/spotify-covers.js';
+import { haMusicAdapter } from './support/music.js';
+import { freePort } from './support/net.js';
 
 const synced = '[00:10.00] First line\n[00:14.50] Second line';
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 const track = { title: 'Song', artist: 'Band', durationSeconds: 200.4 };
+/** Lets a cover fetch behind an answer finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('LRC lines', () => {
   it('reads repeated timestamps, offsets and pauses, in time order', () => {
@@ -184,10 +186,10 @@ describe('the WiiM playhead', () => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0x00]);
   const id = 'ab'.repeat(20);
   const spotify = `https://i.scdn.co/image/${id}`;
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   const players: WiimPlayhead[] = [];
   afterEach(() => {
     for (const player of players.splice(0)) player.dispose();
+    vi.useRealTimers();
   });
 
   function watched(
@@ -244,55 +246,47 @@ describe('the WiiM playhead', () => {
 
   it('watches a player for a while after it was asked about', async () => {
     vi.useFakeTimers();
-    try {
-      const sendCommand = vi.fn(async () => status());
-      const playhead = new WiimPlayhead(
-        { 'music.room': '192.168.1.5' },
-        { sendCommand },
-        () => Date.now(),
-      );
-      players.push(playhead);
-      await playhead.read('music.room');
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(sendCommand.mock.calls.length).toBeGreaterThan(6);
-      await vi.advanceTimersByTimeAsync(20_000);
-      const rested = sendCommand.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(sendCommand).toHaveBeenCalledTimes(rested);
-    } finally {
-      vi.useRealTimers();
-    }
+    const sendCommand = vi.fn(async () => status());
+    const playhead = new WiimPlayhead(
+      { 'music.room': '192.168.1.5' },
+      { sendCommand },
+      () => Date.now(),
+    );
+    players.push(playhead);
+    await playhead.read('music.room');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sendCommand.mock.calls.length).toBeGreaterThan(6);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const rested = sendCommand.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sendCommand).toHaveBeenCalledTimes(rested);
   });
 
   it('watches a paused player once a second', async () => {
     vi.useFakeTimers();
-    try {
-      let playing = false;
-      const sendCommand = vi.fn(async () =>
-        status({ status: playing ? 'play' : 'pause' }),
-      );
-      const playhead = new WiimPlayhead(
-        { 'music.room': '192.168.1.5' },
-        { sendCommand },
-        () => Date.now(),
-      );
-      players.push(playhead);
-      await playhead.read('music.room');
-      await vi.advanceTimersByTimeAsync(3_000);
-      // The first answer and one a second after it.
-      expect(sendCommand).toHaveBeenCalledTimes(4);
-      // A page that asks is still answered by the player at once.
-      playing = true;
-      await vi.advanceTimersByTimeAsync(500);
-      await expect(playhead.read('music.room')).resolves.toMatchObject({
-        playing: true,
-      });
-      const resumed = sendCommand.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(sendCommand).toHaveBeenCalledTimes(resumed + 4);
-    } finally {
-      vi.useRealTimers();
-    }
+    let playing = false;
+    const sendCommand = vi.fn(async () =>
+      status({ status: playing ? 'play' : 'pause' }),
+    );
+    const playhead = new WiimPlayhead(
+      { 'music.room': '192.168.1.5' },
+      { sendCommand },
+      () => Date.now(),
+    );
+    players.push(playhead);
+    await playhead.read('music.room');
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The first answer and one a second after it.
+    expect(sendCommand).toHaveBeenCalledTimes(4);
+    // A page that asks is still answered by the player at once.
+    playing = true;
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(playhead.read('music.room')).resolves.toMatchObject({
+      playing: true,
+    });
+    const resumed = sendCommand.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendCommand).toHaveBeenCalledTimes(resumed + 4);
   });
 
   it("waits for the metadata to be the track's", async () => {
@@ -332,7 +326,6 @@ describe('the WiiM playhead', () => {
 describe('the cover store', () => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
   const id = 'cd'.repeat(20);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   it('keeps only JPEGs, and asks again after a failure', async () => {
     let now = 0;
@@ -393,24 +386,9 @@ describe('the Hub lyrics route', () => {
     playhead?: PlayheadProvider,
     covers?: CoverProvider,
   ) {
-    const finder = createServer();
-    await new Promise<void>((resolve) =>
-      finder.listen(0, '127.0.0.1', resolve),
-    );
-    const address = finder.address();
-    if (!address || typeof address === 'string') throw new Error('No port');
-    const port = address.port;
-    await new Promise<void>((resolve) => finder.close(() => resolve()));
+    const port = await freePort();
     const clock = new FakeClock();
-    const adapter = new HomeAssistantMusicAdapter(
-      {
-        baseUrl: 'http://ha.test',
-        token: 'private',
-        entities: { 'music.room': { entityId: 'media_player.room' } },
-      },
-      vi.fn(),
-      clock,
-    );
+    const adapter = haMusicAdapter(clock, { transport: vi.fn() });
     const engine = new LugnEngine(clock, {
       music: { targets: { 'music.room': [] }, adapter },
     });

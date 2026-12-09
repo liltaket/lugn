@@ -1,6 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { browserSource } from './support/browser-script.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 class Element {
   textContent = '';
@@ -25,10 +29,7 @@ class Element {
 }
 
 function webPanel() {
-  const source = readFileSync(
-    new URL('../web/app.js', import.meta.url),
-    'utf8',
-  );
+  const source = browserSource('web/app.js');
   // Run production functions with a small DOM, without login/network startup.
   const functions = [
     ...source.matchAll(/^(?:async )?function \w+\([\s\S]*?^\}/gm),
@@ -85,6 +86,22 @@ function texts(element: Element): string[] {
   );
 }
 
+function descendants(item: Element): Element[] {
+  return [item, ...item.children.flatMap(descendants)];
+}
+
+/** The desktop panel's player card for `music.room`. */
+function renderPlayer(
+  ui: ReturnType<typeof webPanel>,
+  value: unknown = device,
+  commands: unknown[] = [],
+) {
+  return runInContext(
+    `renderMusicPlayer('music.room', ${JSON.stringify(value)}, ${JSON.stringify(commands)})`,
+    ui.context,
+  ) as Element;
+}
+
 it('keeps desktop Manual selected during suspension and sends explicit Auto hand-back', () => {
   const ui = webPanel();
   runInContext(
@@ -95,14 +112,7 @@ it('keeps desktop Manual selected during suspension and sends explicit Auto hand
   );
   const invoke = vi.fn();
   Object.assign(ui.context, { invokeCapability: invoke });
-  const article = runInContext(
-    `renderMusicPlayer('music.room', ${JSON.stringify(device)}, [])`,
-    ui.context,
-  ) as Element;
-  const descendants = (item: Element): Element[] => [
-    item,
-    ...item.children.flatMap(descendants),
-  ];
+  const article = renderPlayer(ui);
   const auto = descendants(article).find(
     (item) => item.textContent === 'Auto',
   )!;
@@ -216,10 +226,7 @@ describe('web music observation labels', () => {
   ])('qualifies titles for %s', (playback, label, titleLabel) => {
     const ui = webPanel();
     const value = { ...device, observed: { ...device.observed, playback } };
-    const article = runInContext(
-      `renderMusicPlayer('music.room', ${JSON.stringify(value)}, [])`,
-      ui.context,
-    ) as Element;
+    const article = renderPlayer(ui, value);
     const content = texts(article);
     expect(content).toContain(label);
     expect(content).toContain(titleLabel);
@@ -235,16 +242,9 @@ describe('web music observation labels', () => {
         availability: state === 'unavailable' ? state : 'available',
       };
       runInContext(`overviewStale = ${state === 'offline'}`, ui.context);
-      const article = runInContext(
-        `renderMusicPlayer('music.room', ${JSON.stringify(value)}, [])`,
-        ui.context,
-      ) as Element;
+      const article = renderPlayer(ui, value);
       expect(texts(article)).toContain('Senast rapporterad titel');
       expect(texts(article)).toContain('Senast rapporterad uppspelning');
-      const descendants = (item: Element): Element[] => [
-        item,
-        ...item.children.flatMap(descendants),
-      ];
       expect(
         descendants(article).filter(
           (item) => item.textContent === 'Spela / återuppta',
@@ -269,10 +269,7 @@ describe('web music observation labels', () => {
           status,
         },
       ];
-      const article = runInContext(
-        `renderMusicPlayer('music.room', ${JSON.stringify(value)}, ${JSON.stringify(commands)})`,
-        ui.context,
-      ) as Element;
+      const article = renderPlayer(ui, value, commands);
       expect(texts(article)).toContain('Pausad');
       expect(texts(article)).not.toContain('Nu spelas');
       expect(
@@ -283,89 +280,81 @@ describe('web music observation labels', () => {
 
   it('qualifies presence after failed polling and restores it after recovery', async () => {
     vi.useFakeTimers();
-    try {
-      const ui = webPanel();
-      const data = {
-        state: {
-          revision: 1,
-          presence: { state: 'occupied', personCount: 2 },
-          lighting: { devices: {} },
-        },
-        health: {},
-      };
-      const fetch = vi
-        .fn()
-        .mockRejectedValueOnce(new Error('offline'))
-        .mockResolvedValue({
-          ok: true,
-          status: 200,
-          json: async () => data,
-        });
-      Object.assign(ui.context, { fetch, data });
-      runInContext(
-        `overview = data; render = () => renderRoomStatus(overview)`,
-        ui.context,
-      );
-      await runInContext('refreshOverview()', ui.context);
-      expect(ui.get('presenceTitle').textContent).toBe(
-        'Senast rapporterat: Någon i rummet',
-      );
-      await runInContext('refreshOverview()', ui.context);
-      expect(ui.get('presenceTitle').textContent).toBe('Någon i rummet');
-    } finally {
-      vi.useRealTimers();
-    }
+    const ui = webPanel();
+    const data = {
+      state: {
+        revision: 1,
+        presence: { state: 'occupied', personCount: 2 },
+        lighting: { devices: {} },
+      },
+      health: {},
+    };
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => data,
+      });
+    Object.assign(ui.context, { fetch, data });
+    runInContext(
+      `overview = data; render = () => renderRoomStatus(overview)`,
+      ui.context,
+    );
+    await runInContext('refreshOverview()', ui.context);
+    expect(ui.get('presenceTitle').textContent).toBe(
+      'Senast rapporterat: Någon i rummet',
+    );
+    await runInContext('refreshOverview()', ui.context);
+    expect(ui.get('presenceTitle').textContent).toBe('Någon i rummet');
   });
   it('says the room looks empty and counts the exit grace down on the server clock', () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
-    try {
-      const ui = webPanel();
-      const data = {
-        // The server's clock is a minute off the browser's; only elapsed time may matter.
-        generatedAt: 5_000_000,
-        state: {
-          revision: 1,
-          presence: {
-            state: 'occupied',
-            personCount: 1,
-            exitPending: { startedAt: 5_000_000 - 6_000, until: 5_014_000 },
-          },
-          lighting: { devices: {} },
+    const ui = webPanel();
+    const data = {
+      // The server's clock is a minute off the browser's; only elapsed time may matter.
+      generatedAt: 5_000_000,
+      state: {
+        revision: 1,
+        presence: {
+          state: 'occupied',
+          personCount: 1,
+          exitPending: { startedAt: 5_000_000 - 6_000, until: 5_014_000 },
         },
-        health: {},
-      };
-      Object.assign(ui.context, { data });
-      runInContext(
-        'overview = data; overviewReceivedAt = Date.now(); renderRoomStatus(overview)',
-        ui.context,
-      );
-      expect(ui.get('presenceTitle').textContent).toBe('Rummet verkar tomt');
-      expect(ui.get('presenceDetail').textContent).toContain('om 14 s');
-      expect(ui.get('roomPresence').dataset['tone']).toBe('warn');
-      vi.advanceTimersByTime(4_000);
-      runInContext('renderRoomStatus(overview)', ui.context);
-      expect(ui.get('presenceDetail').textContent).toContain('om 10 s');
-      vi.advanceTimersByTime(20_000);
-      runInContext('renderRoomStatus(overview)', ui.context);
-      expect(ui.get('presenceDetail').textContent).toContain('släcks nu');
-      // A fresh wait after an unknown report is just as real, and just as visible.
-      runInContext(
-        "overview.state.presence.state = 'unknown'; overview.state.presence.exitPending = { startedAt: 5_000_000, until: 5_020_000 }; renderRoomStatus(overview)",
-        ui.context,
-      );
-      expect(ui.get('presenceTitle').textContent).toBe('Rummet verkar tomt');
-      runInContext(
-        "overview.state.presence.state = 'occupied'; delete overview.state.presence.exitPending",
-        ui.context,
-      );
-      // Without a wait, nothing changes.
-      runInContext('renderRoomStatus(overview)', ui.context);
-      expect(ui.get('presenceTitle').textContent).toBe('Någon i rummet');
-      expect(ui.get('roomPresence').dataset['tone']).toBe('good');
-    } finally {
-      vi.useRealTimers();
-    }
+        lighting: { devices: {} },
+      },
+      health: {},
+    };
+    Object.assign(ui.context, { data });
+    runInContext(
+      'overview = data; overviewReceivedAt = Date.now(); renderRoomStatus(overview)',
+      ui.context,
+    );
+    expect(ui.get('presenceTitle').textContent).toBe('Rummet verkar tomt');
+    expect(ui.get('presenceDetail').textContent).toContain('om 14 s');
+    expect(ui.get('roomPresence').dataset['tone']).toBe('warn');
+    vi.advanceTimersByTime(4_000);
+    runInContext('renderRoomStatus(overview)', ui.context);
+    expect(ui.get('presenceDetail').textContent).toContain('om 10 s');
+    vi.advanceTimersByTime(20_000);
+    runInContext('renderRoomStatus(overview)', ui.context);
+    expect(ui.get('presenceDetail').textContent).toContain('släcks nu');
+    // A fresh wait after an unknown report is just as real, and just as visible.
+    runInContext(
+      "overview.state.presence.state = 'unknown'; overview.state.presence.exitPending = { startedAt: 5_000_000, until: 5_020_000 }; renderRoomStatus(overview)",
+      ui.context,
+    );
+    expect(ui.get('presenceTitle').textContent).toBe('Rummet verkar tomt');
+    runInContext(
+      "overview.state.presence.state = 'occupied'; delete overview.state.presence.exitPending",
+      ui.context,
+    );
+    // Without a wait, nothing changes.
+    runInContext('renderRoomStatus(overview)', ui.context);
+    expect(ui.get('presenceTitle').textContent).toBe('Någon i rummet');
+    expect(ui.get('roomPresence').dataset['tone']).toBe('good');
   });
   it.each(['http-first', 'sse-first'])(
     'orders HTTP and SSE snapshots regardless of arrival order: %s',
@@ -510,59 +499,51 @@ describe('web music observation labels', () => {
 
   it('reads the overview only while the live stream is closed or silent', () => {
     vi.useFakeTimers();
-    try {
-      const ui = liveWebPanel();
-      const fetch = vi.fn(() => new Promise(() => undefined));
-      Object.assign(ui.context, { fetch });
-      ui.emit(overviewPayload(1, 1));
-      ui.setStreamState(1);
-      ui.poll();
-      expect(fetch).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(15_000);
-      ui.beat({
-        instanceId: 'runtime-a',
-        deliveryRevision: 2,
-        generatedAt: 0,
-        state: { revision: 1 },
-      });
-      vi.advanceTimersByTime(15_000);
-      ui.poll();
-      expect(fetch).not.toHaveBeenCalled();
-      // Open but silent for over 20 s: read at this tick, before the
-      // snapshot counts as stale.
-      vi.advanceTimersByTime(6_000);
-      ui.poll();
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(runInContext('overviewStale', ui.context)).toBe(false);
-      // A closed or reconnecting stream is backed by the read as before.
-      ui.emit(overviewPayload(2, 3));
-      ui.setStreamState(0);
-      ui.poll();
-      expect(fetch).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    const ui = liveWebPanel();
+    const fetch = vi.fn(() => new Promise(() => undefined));
+    Object.assign(ui.context, { fetch });
+    ui.emit(overviewPayload(1, 1));
+    ui.setStreamState(1);
+    ui.poll();
+    expect(fetch).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(15_000);
+    ui.beat({
+      instanceId: 'runtime-a',
+      deliveryRevision: 2,
+      generatedAt: 0,
+      state: { revision: 1 },
+    });
+    vi.advanceTimersByTime(15_000);
+    ui.poll();
+    expect(fetch).not.toHaveBeenCalled();
+    // Open but silent for over 20 s: read at this tick, before the
+    // snapshot counts as stale.
+    vi.advanceTimersByTime(6_000);
+    ui.poll();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(runInContext('overviewStale', ui.context)).toBe(false);
+    // A closed or reconnecting stream is backed by the read as before.
+    ui.emit(overviewPayload(2, 3));
+    ui.setStreamState(0);
+    ui.poll();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps reading a silent open stream after its own read answered', async () => {
     vi.useFakeTimers();
-    try {
-      const ui = liveWebPanel();
-      const fetch = vi.fn(async () => ({
-        ok: true,
-        json: async () => overviewPayload(1, 1),
-      }));
-      Object.assign(ui.context, { fetch });
-      ui.emit(overviewPayload(1, 1));
-      ui.setStreamState(1);
-      for (const tick of [1, 2]) {
-        await vi.advanceTimersByTimeAsync(tick === 1 ? 30_000 : 15_000);
-        ui.poll();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(fetch).toHaveBeenCalledTimes(tick);
-      }
-    } finally {
-      vi.useRealTimers();
+    const ui = liveWebPanel();
+    const fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => overviewPayload(1, 1),
+    }));
+    Object.assign(ui.context, { fetch });
+    ui.emit(overviewPayload(1, 1));
+    ui.setStreamState(1);
+    for (const tick of [1, 2]) {
+      await vi.advanceTimersByTimeAsync(tick === 1 ? 30_000 : 15_000);
+      ui.poll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(tick);
     }
   });
 
@@ -576,53 +557,49 @@ describe('web music observation labels', () => {
     'reads the overview after an action only when the live stream does not bring it: %s',
     async (_, readyState, during, after, readsAtOnce, readsLater) => {
       vi.useFakeTimers();
-      try {
-        const ui = webPanel();
-        const reads = () =>
-          fetch.mock.calls.filter(([url]) => url.endsWith('/overview')).length;
-        const fetch = vi.fn(async (url: string) => {
-          // A read that never answers: the action must not wait for it.
-          if (url.endsWith('/overview'))
-            return new Promise<never>(() => undefined);
-          if (during)
-            runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ sceneRevision: 2 }),
-          };
-        });
-        Object.assign(ui.context, {
-          fetch,
-          overviewPayload,
-          EventSource: { OPEN: 1 },
-        });
-        runInContext(
-          `let csrfToken = 'csrf'; eventSource = { readyState: ${readyState} };
-          acceptOverview(overviewPayload(1, 1));
-          render = () => {}; setActionMessage = () => {};`,
-          ui.context,
-        );
-        await runInContext(
-          "invokeCapability('lighting.activateScene', { sceneId: 'scene.cozy' }, 'scene')",
-          ui.context,
-        );
-        expect(fetch.mock.calls.map(([url]) => url)).toContain(
-          '/ui/api/capabilities/lighting.activateScene',
-        );
-        expect(reads()).toBe(readsAtOnce);
-        // The buttons are free again without waiting for any read.
-        expect(runInContext("pendingActions.has('scene')", ui.context)).toBe(
-          false,
-        );
-        await vi.advanceTimersByTimeAsync(1000);
-        if (after)
+      const ui = webPanel();
+      const reads = () =>
+        fetch.mock.calls.filter(([url]) => url.endsWith('/overview')).length;
+      const fetch = vi.fn(async (url: string) => {
+        // A read that never answers: the action must not wait for it.
+        if (url.endsWith('/overview'))
+          return new Promise<never>(() => undefined);
+        if (during)
           runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
-        await vi.advanceTimersByTimeAsync(1500);
-        expect(reads()).toBe(readsLater);
-      } finally {
-        vi.useRealTimers();
-      }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ sceneRevision: 2 }),
+        };
+      });
+      Object.assign(ui.context, {
+        fetch,
+        overviewPayload,
+        EventSource: { OPEN: 1 },
+      });
+      runInContext(
+        `let csrfToken = 'csrf'; eventSource = { readyState: ${readyState} };
+        acceptOverview(overviewPayload(1, 1));
+        render = () => {}; setActionMessage = () => {};`,
+        ui.context,
+      );
+      await runInContext(
+        "invokeCapability('lighting.activateScene', { sceneId: 'scene.cozy' }, 'scene')",
+        ui.context,
+      );
+      expect(fetch.mock.calls.map(([url]) => url)).toContain(
+        '/ui/api/capabilities/lighting.activateScene',
+      );
+      expect(reads()).toBe(readsAtOnce);
+      // The buttons are free again without waiting for any read.
+      expect(runInContext("pendingActions.has('scene')", ui.context)).toBe(
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      if (after)
+        runInContext('acceptOverview(overviewPayload(2, 2))', ui.context);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(reads()).toBe(readsLater);
     },
   );
 
@@ -635,33 +612,23 @@ describe('web music observation labels', () => {
     expect(runInContext('overview.instanceId', ui.context)).toBe('runtime-40');
   });
 
-  it('qualifies HA-disconnected observations while keeping commands available', () => {
+  it.each([
+    [
+      'disconnected',
+      `{ health: { integrations: { home_assistant: 'disconnected' } } }`,
+      ['Senast rapporterad titel'],
+    ],
+    [
+      'connected but unreconciled',
+      `{ health: { integrations: { home_assistant: 'connected' } }, musicObservationTrust: { 'music.room': false } }`,
+      ['Senast rapporterad uppspelning', 'Senast rapporterad volym'],
+    ],
+  ])('qualifies cached observations while HA is %s', (_, overview, labels) => {
     const ui = webPanel();
-    runInContext(
-      `overview = {health:{integrations:{home_assistant:'disconnected'}}}`,
-      ui.context,
-    );
-    const article = runInContext(
-      `renderMusicPlayer('music.room', ${JSON.stringify(device)}, [])`,
-      ui.context,
-    ) as Element;
-    expect(texts(article)).toContain('Senast rapporterad titel');
-    expect(texts(article)).not.toContain('Nu spelas');
-  });
-
-  it('keeps cached observations qualified while HA is connected but unreconciled', () => {
-    const ui = webPanel();
-    runInContext(
-      `overview = { health: { integrations: { home_assistant: 'connected' } }, musicObservationTrust: { 'music.room': false } }`,
-      ui.context,
-    );
-    const article = runInContext(
-      `renderMusicPlayer('music.room', ${JSON.stringify(device)}, [])`,
-      ui.context,
-    ) as Element;
-    expect(texts(article)).toContain('Senast rapporterad uppspelning');
-    expect(texts(article)).toContain('Senast rapporterad volym');
-    expect(texts(article)).not.toContain('Nu spelas');
+    runInContext(`overview = ${overview}`, ui.context);
+    const content = texts(renderPlayer(ui));
+    for (const label of labels) expect(content).toContain(label);
+    expect(content).not.toContain('Nu spelas');
   });
 
   it('qualifies older observations without permanently locking controls after recovery', () => {
@@ -674,15 +641,8 @@ describe('web music observation labels', () => {
         recovery: { verifiedAt: 10, reported: { playback: 'paused' } },
       },
     ];
-    const article = runInContext(
-      `renderMusicPlayer('music.room', ${JSON.stringify(device)}, ${JSON.stringify(commands)})`,
-      ui.context,
-    ) as Element;
+    const article = renderPlayer(ui, device, commands);
     expect(texts(article)).toContain('Senast rapporterad uppspelning');
-    const descendants = (item: Element): Element[] => [
-      item,
-      ...item.children.flatMap(descendants),
-    ];
     expect(
       descendants(article).find(
         (item) => item.textContent === 'Spela / återuppta',
