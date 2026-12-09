@@ -1,6 +1,3 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -8,6 +5,13 @@ import type {
   HomeAssistantSocketMessageEvent,
 } from '../src/adapters/home-assistant-websocket.js';
 import { startRuntime, type LugnRuntime } from '../src/runtime/main.js';
+import {
+  cleanupRuntimes,
+  runtimeDirectory,
+  testHomeAssistant,
+  trackRuntime,
+  writeRuntimeConfig,
+} from './support/runtime.js';
 
 const PHONE = 'device_tracker.phone';
 const earlier = new Date(Date.now() - 60_000).toISOString();
@@ -91,48 +95,27 @@ class RefusedSocket implements HomeAssistantSocket {
   }
 }
 
-const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  await cleanupRuntimes();
   vi.unstubAllEnvs();
 });
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 async function start(
   dependencies: Parameters<typeof startRuntime>[1],
 ): Promise<LugnRuntime> {
-  const directory = await mkdtemp(join(tmpdir(), 'lugn-ha-seed-'));
-  vi.stubEnv('LUGN_TEST_HA_TOKEN', 'test-token');
-  const configPath = join(directory, 'runtime.json');
-  await writeFile(
-    configPath,
-    JSON.stringify({
-      http: { host: '127.0.0.1', port: await freePort() },
-      homeAssistant: {
-        baseUrl: 'http://ha.invalid',
-        tokenEnv: 'LUGN_TEST_HA_TOKEN',
-        entities: { 'lighting.entry': 'light.entry' },
-        homePresence: { entity: PHONE },
-      },
-      scenes: [],
-    }),
-  );
-  const runtime = await startRuntime(configPath, {
+  const directory = await runtimeDirectory('lugn-ha-seed-');
+  const config = await writeRuntimeConfig(directory, {
+    homeAssistant: {
+      ...testHomeAssistant,
+      entities: { 'lighting.entry': 'light.entry' },
+      homePresence: { entity: PHONE },
+    },
+  });
+  const runtime = await startRuntime(config, {
     lightingIntentPath: join(directory, 'intent.json'),
     ...dependencies,
   });
-  cleanups.push(async () => {
-    await runtime.stop();
-    await rm(directory, { recursive: true, force: true });
-  });
-  return runtime;
+  return trackRuntime(runtime);
 }
 
 const phone = (state: string, lastUpdated: string) => ({
