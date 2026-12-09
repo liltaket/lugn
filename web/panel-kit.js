@@ -1,5 +1,5 @@
 // Shared pieces for the panel's page modules (display-power.js,
-// optical-switch.js, device-info.js). app.js owns the session; the modules
+// optical-switch.js, device-info.js and the photo pages). app.js owns the session; the modules
 // borrow its CSRF token and the overview through window.lugnPanel and talk
 // only to Lugn. Loaded before them, so it is ready when they start.
 
