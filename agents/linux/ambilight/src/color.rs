@@ -112,6 +112,21 @@ pub fn clip_hue(c: C3) -> C3 {
     if m > 1.0 { scale(c, 1.0 / m) } else { c }
 }
 
+/// HSV (all 0..1, hue wrapping) to RGB 0..1, in whatever space `v` is in.
+pub fn hsv(h: f32, s: f32, v: f32) -> C3 {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
+    match (i as i32).rem_euclid(6) {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)

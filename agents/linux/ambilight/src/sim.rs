@@ -10,7 +10,7 @@
 //! solid colour (`fallback`, black unless a solid colour was set before).
 
 use crate::analyse::{Eye, ProbeClock, Strip};
-use crate::color::{C3, FW_GAMMA8, dist, lin_to_oklab, srgb_to_linear};
+use crate::color::{C3, FW_GAMMA8, dist, hsv, lin_to_oklab, srgb_to_linear};
 use crate::config::{Params, Profile};
 use crate::deep::Deep;
 use crate::legacy::{LegacyLoop, SAMPLE_ROWS};
@@ -111,20 +111,6 @@ fn noise(seed: u64, amp: i32) -> i32 {
         return 0;
     }
     (hash(seed) % (2 * amp as u64 + 1)) as i32 - amp
-}
-
-fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
-    let i = (h * 6.0).floor();
-    let f = h * 6.0 - i;
-    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
-    match (i as i32).rem_euclid(6) {
-        0 => [v, t, p],
-        1 => [q, v, p],
-        2 => [p, v, t],
-        3 => [p, q, v],
-        4 => [t, p, v],
-        _ => [v, p, q],
-    }
 }
 
 fn picture(u: f32, kind: u8) -> [f32; 3] {

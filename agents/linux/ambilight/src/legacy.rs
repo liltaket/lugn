@@ -140,17 +140,7 @@ pub fn to_hsv(c: Rgb) -> (f32, f32, f32) {
 }
 
 pub fn from_hsv(h: f32, s: f32, v: f32) -> u32 {
-    let i = (h * 6.0).floor();
-    let f = h * 6.0 - i;
-    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
-    let (r, g, b) = match (i as i32).rem_euclid(6) {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
+    let [r, g, b] = crate::color::hsv(h, s, v);
     let byte = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u32;
     byte(r) << 16 | byte(g) << 8 | byte(b)
 }
