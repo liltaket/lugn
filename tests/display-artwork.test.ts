@@ -12,6 +12,7 @@ import {
   cleanups,
   startDisplayServer,
 } from './support/hub-server.js';
+import { sseReader } from './support/sse.js';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBZkAAAAASUVORK5CYII=',
@@ -94,28 +95,13 @@ async function stream(base: string) {
   cleanups.push(async () => {
     abort.abort();
   });
-  const reader = response.body!.getReader();
-  let buffer = '';
+  const events = sseReader(response.body!.getReader());
   return {
-    next: async () => {
-      while (!buffer.includes('\n\n')) {
-        const chunk = await reader.read();
-        if (chunk.done) throw new Error('Stream ended');
-        buffer += new TextDecoder().decode(chunk.value);
-      }
-      const end = buffer.indexOf('\n\n');
-      const frame = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      return JSON.parse(
-        frame
-          .split('\n')
-          .find((l) => l.startsWith('data: '))!
-          .slice(6),
-      ) as {
+    next: () =>
+      events.next<{
         artwork: ArtworkMap;
         state: { lighting: { currentScene: string } };
-      };
-    },
+      }>(),
   };
 }
 

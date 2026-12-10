@@ -6,3 +6,5 @@ contract. They live here so consumer compatibility tests run independently befor
 the companion PR is merged. Timestamps are fixed; tests use an injected clock.
 
 Update the fixtures together with the producer contract when wire semantics change.
+
+`tests/computer-fixture-parity.test.ts` fails when a copy differs from the protocol directory.

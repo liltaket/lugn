@@ -18,6 +18,18 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
 done
 [ "${1:-}" = "--" ] && shift
 mkdir -p "$out"
+# The worktree this invocation is replaying, removed on success, failure and
+# interruption alike. Only a path created below is ever removed.
+tree=
+cleanup() {
+  [ -n "$tree" ] || return 0
+  git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  rm -rf "$tree"
+  tree=
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for spec in "${specs[@]}"; do
   label=${spec%%=*}
   commit=${spec#*=}
@@ -34,5 +46,5 @@ for spec in "${specs[@]}"; do
     node dist-bench/bench/lighting-latency.js --label "$label" \
       --out "$out/$label.json" "$@"
   ) | tee "$out/$label.txt"
-  git -C "$root" worktree remove --force "$tree"
+  cleanup
 done
