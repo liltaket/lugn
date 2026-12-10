@@ -13,6 +13,13 @@ export class RoutineError extends StatusError {}
 export const MAX_ROUTINES = 50;
 export const MAX_ROUTINE_STEPS = 32;
 export const MAX_ROUTINE_DURATION_MS = 6 * 60 * 60_000;
+/** Most bedtime retry receipts kept in the document. */
+export const MAX_BEDTIME_RECEIPTS = 1024;
+/**
+ * How long a committed bedtime request id stays protected against a retry
+ * restarting its night or morning. Older receipts are pruned to make room.
+ */
+export const BEDTIME_RECEIPT_RETENTION_MS = 24 * 60 * 60_000;
 const Id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/);
 const Duration = z
   .number()
@@ -144,10 +151,12 @@ export const RoutineDocumentSchema = z
           .object({
             requestId: z.string().min(1).max(128),
             fingerprint: z.string().max(2048),
+            /** Commit time; receipts from before it was recorded count as expired. */
+            at: z.number().int().nonnegative().optional(),
           })
           .strict(),
       )
-      .max(1024)
+      .max(MAX_BEDTIME_RECEIPTS)
       .optional(),
     wake: WakeSettingsSchema.optional(),
     definitions: z

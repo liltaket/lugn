@@ -42,6 +42,11 @@ import {
   HubSettingError,
   type HubSettingsService,
 } from '../application/hub-settings.js';
+import {
+  buildAcceptedHosts,
+  canonicalHostHeader,
+  originMatchesHost,
+} from './display-host.js';
 import { lightingFeedbackBrowserScript } from './lighting-feedback-script.js';
 import {
   displayPayloadKey,
@@ -2168,7 +2173,7 @@ export class LugnDisplayServer {
   private validatedHost(request: IncomingMessage): string | undefined {
     const rawHost = request.headers.host;
     if (typeof rawHost !== 'string') return undefined;
-    const normalized = normalizeHostHeader(rawHost);
+    const normalized = canonicalHostHeader(rawHost);
     return normalized && this.acceptedHosts.has(normalized)
       ? normalized
       : undefined;
@@ -2180,18 +2185,7 @@ export class LugnDisplayServer {
   ): boolean {
     const origin = request.headers.origin;
     if (typeof origin !== 'string') return false;
-    try {
-      const parsed = new URL(origin);
-      return (
-        parsed.protocol === 'http:' &&
-        parsed.origin === `http://${normalizedHost}` &&
-        parsed.pathname === '/' &&
-        parsed.search === '' &&
-        parsed.hash === ''
-      );
-    } catch {
-      return false;
-    }
+    return originMatchesHost(origin, normalizedHost);
   }
 }
 
@@ -2325,64 +2319,6 @@ function isPointerBridgeUrl(value: string): boolean {
 
 function isPointerBridgeToken(value: string): boolean {
   return /^[\x21-\x7e]{16,512}$/.test(value);
-}
-
-function buildAcceptedHosts(options: LugnDisplayServerOptions): Set<string> {
-  const accepted = new Set<string>();
-  const configured = [
-    ...(isWildcardHost(options.host) ? [] : [options.host]),
-    ...(options.allowedHosts ?? []),
-  ];
-  for (const candidate of configured) {
-    const normalized = normalizeAllowedHost(candidate, options.port);
-    if (normalized) accepted.add(normalized);
-  }
-  return accepted;
-}
-
-function normalizeAllowedHost(value: string, port: number): string | undefined {
-  const parsed = parseBareHost(value);
-  if (!parsed || isWildcardHost(parsed.hostname)) return undefined;
-  if (parsed.port && Number(parsed.port) !== port) return undefined;
-  return parsed.port
-    ? parsed.host.toLowerCase()
-    : `${parsed.host.toLowerCase()}:${port}`;
-}
-
-function normalizeHostHeader(value: string): string | undefined {
-  return parseBareHost(value)?.host.toLowerCase();
-}
-
-/** `host[:port]` alone: no credentials, path, query or fragment. */
-function parseBareHost(value: string): URL | undefined {
-  try {
-    if (
-      value.length === 0 ||
-      value.trim() !== value ||
-      value.includes('/') ||
-      value.includes('@')
-    )
-      return undefined;
-    const parsed = new URL(`http://${value}`);
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.pathname !== '/' ||
-      parsed.search ||
-      parsed.hash
-    )
-      return undefined;
-    return parsed;
-  } catch {
-    return undefined;
-  }
-}
-
-function isWildcardHost(host: string): boolean {
-  const normalized = host.toLowerCase().replace(/^\[|\]$/g, '');
-  return (
-    normalized === '0.0.0.0' || normalized === '::' || normalized === '::0'
-  );
 }
 
 const AMBILIGHT_PATH = '/api/lamp15/ambilight';

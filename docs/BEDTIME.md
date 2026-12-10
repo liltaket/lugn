@@ -83,7 +83,11 @@ with positive fade increments, so Party RGB does not leak into morning lighting.
 
 Confirmation uses the routine document generation and an idempotency key. A
 persisted retry receipt prevents an acknowledged or lost-response request from
-starting twice, including after restart. Manual scene changes cancel active fades
+starting twice, including after restart. Receipts are kept for 24 hours and at
+most 1024 at a time; older ones are pruned when a new request commits, so a full
+list never blocks new requests for good. Only while 1024 receipts are all younger
+than 24 hours is a new request refused (`routine_request_capacity`). Receipts
+written before they carried a time count as older than 24 hours. Manual scene changes cancel active fades
 and snoozed continuations; a confirmed next-morning plan remains until
 explicitly removed or skipped.
 

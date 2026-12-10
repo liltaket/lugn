@@ -25,6 +25,7 @@ import {
   type WakeSettings,
 } from '../src/core/wake.js';
 import {
+  BEDTIME_RECEIPT_RETENTION_MS,
   createRoutineTemplates,
   tomorrowStockholm,
   type RoutineSnapshot,
@@ -319,6 +320,80 @@ describe('bedtime atomic API and ownership', () => {
     await f.restart();
     await f.api.request('routines/bedtime', body, human);
     expect(f.service.snapshot().runs).toEqual([]);
+  });
+  describe('retry receipt retention', () => {
+    const fillReceipts = async (
+      f: Awaited<ReturnType<typeof fixture>>,
+      at: number | undefined,
+    ) => {
+      await f.store.update(f.store.snapshot().generation, (document) => ({
+        ...document,
+        bedtimeReceipts: Array.from({ length: 1024 }, (_, i) => ({
+          requestId: `old-${i}`,
+          fingerprint: 'x',
+          ...(at === undefined ? {} : { at }),
+        })),
+      }));
+    };
+    it.each([
+      ['expired dated', 1],
+      ['undated (written before receipts carried a time)', undefined],
+    ])(
+      'prunes %s receipts at capacity so fresh requests and clear still work after restart',
+      async (_name, at) => {
+        const f = await fixture();
+        await fillReceipts(f, at);
+        await f.restart();
+        const started = await f.request({ ...plan, action: 'start' });
+        expect(started.runs).toHaveLength(1);
+        const receipts = f.store.snapshot().bedtimeReceipts!;
+        expect(receipts).toHaveLength(1);
+        expect(receipts[0]!.at).toBeGreaterThan(0);
+        await f.restart();
+        await expect(f.request({ action: 'clear' })).resolves.toBeDefined();
+        expect(f.store.snapshot().bedtimeReceipts).toHaveLength(2);
+      },
+    );
+    it('rejects new requests only while every receipt is inside the retry window', async () => {
+      const f = await fixture();
+      await fillReceipts(f, f.clock.now());
+      await f.restart();
+      await expect(f.request({ action: 'clear' })).rejects.toMatchObject({
+        code: 'routine_request_capacity',
+      });
+      f.jump(BEDTIME_RECEIPT_RETENTION_MS + 1_000);
+      await f.restart();
+      await expect(f.request({ action: 'clear' })).resolves.toBeDefined();
+    });
+    it('never restarts a committed request that is still inside the window, even beside pruned ones', async () => {
+      const f = await fixture();
+      const body = {
+        ...plan,
+        action: 'start',
+        expectedGeneration: f.store.snapshot().generation,
+        requestId: 'kept',
+      };
+      await f.api.request('routines/bedtime', body, human);
+      await f.store.update(f.store.snapshot().generation, (document) => ({
+        ...document,
+        bedtimeReceipts: [
+          ...Array.from({ length: 1023 }, (_, i) => ({
+            requestId: `old-${i}`,
+            fingerprint: 'x',
+            at: 1,
+          })),
+          ...document.bedtimeReceipts!,
+        ],
+      }));
+      await f.request({ action: 'clear' });
+      expect(
+        f.store.snapshot().bedtimeReceipts!.map((r) => r.requestId),
+      ).toEqual(['kept', expect.any(String)]);
+      await f.restart();
+      const runs = f.service.snapshot().runs.length;
+      await f.api.request('routines/bedtime', body, human);
+      expect(f.service.snapshot().runs).toHaveLength(runs);
+    });
   });
   it('rejects uncommitted pre-restart requests rather than replaying them in a new process', async () => {
     const f = await fixture();

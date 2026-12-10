@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -287,6 +287,117 @@ it('configuration bounds IDs, definitions and references', () => {
       cameras: [{ id: 'url', name: 'URL', entityId: 'https://private/' }],
     }).success,
   ).toBe(false);
+});
+describe('cameras that share one Home Assistant entity', () => {
+  const shared: CameraDashboardConfig = {
+    cameras: [
+      { id: 'entry', name: 'Entré', entityId: 'camera.entry' },
+      { id: 'doorbell', name: 'Ringklocka', entityId: 'camera.entry' },
+      { id: 'front', name: 'Framsida', entityId: 'camera.front' },
+    ],
+    triggers: [
+      {
+        id: 'ring',
+        name: 'Ringning',
+        cameraId: 'doorbell',
+        kind: 'automation',
+        entityId: 'automation.bell',
+      },
+    ],
+  };
+  const available = (
+    service: CameraDashboardService,
+    ids = ['entry', 'doorbell', 'front'],
+  ) =>
+    Object.fromEntries(
+      service
+        .snapshot('desk')
+        .definitions.filter((camera) => ids.includes(camera.id))
+        .map((camera) => [camera.id, camera.available]),
+    );
+  const ring = (service: CameraDashboardService, clock: FakeClock) =>
+    service.acceptEvent({
+      event_type: 'automation_triggered',
+      data: { entity_id: 'automation.bell' },
+      time_fired: new Date(clock.now()).toISOString(),
+      context: { id: 'bell' },
+    });
+  const grant = async (s: Awaited<ReturnType<typeof setup>>) => {
+    const settings = s.store.snapshot().settings;
+    await s.service.updateSettings(
+      {
+        ...settings,
+        cameras: { entry: true, doorbell: true, front: true },
+      },
+      s.store.snapshot().generation,
+    );
+  };
+  it('seeds every alias and follows online and offline transitions together', async () => {
+    const s = await setup(true, shared);
+    await grant(s);
+    expect(available(s.service)).toEqual({
+      entry: true,
+      doorbell: true,
+      front: true,
+    });
+    let notified = 0;
+    s.service.subscribe(() => (notified += 1));
+    s.edge('camera.entry', 'idle', 'unavailable');
+    expect(available(s.service)).toEqual({
+      entry: false,
+      doorbell: false,
+      front: true,
+    });
+    expect(notified).toBeGreaterThan(0);
+    s.clock.advanceBy(1);
+    s.edge('camera.entry', 'unavailable', 'idle');
+    expect(available(s.service)).toEqual({
+      entry: true,
+      doorbell: true,
+      front: true,
+    });
+    s.service.seedStates([
+      { entity_id: 'camera.entry', state: 'unavailable' },
+      { entity_id: 'camera.front', state: 'idle' },
+    ]);
+    expect(available(s.service)).toEqual({
+      entry: false,
+      doorbell: false,
+      front: true,
+    });
+  });
+  it('lets either alias be shown manually and triggers the aliased camera', async () => {
+    const s = await setup(true, shared);
+    await grant(s);
+    expect(s.service.show('desk', 'doorbell').active).toMatchObject({
+      cameraId: 'doorbell',
+      manual: true,
+    });
+    s.service.dismiss('desk');
+    s.service.dismiss('bed');
+    s.clock.advanceBy(60_000);
+    ring(s.service, s.clock);
+    expect(s.service.snapshot('desk').active).toMatchObject({
+      cameraId: 'doorbell',
+      manual: false,
+    });
+  });
+  it('closes the view of every alias when the shared entity goes offline', async () => {
+    const s = await setup(true, shared);
+    await grant(s);
+    s.service.show('desk', 'doorbell');
+    s.service.show('bed', 'entry');
+    s.service.show('web', 'front');
+    s.edge('camera.entry', 'idle', 'unavailable');
+    expect(s.service.snapshot('desk').active).toBeNull();
+    expect(s.service.snapshot('bed').active).toBeNull();
+    expect(s.service.snapshot('web').active?.cameraId).toBe('front');
+    expect(() => s.service.show('desk', 'doorbell')).toThrow(
+      'camera_unavailable_or_disabled',
+    );
+    ring(s.service, s.clock);
+    expect(s.service.snapshot('desk').active).toBeNull();
+  });
 });
 it('subscriber failures cannot interrupt dismissal or future observations', async () => {
   const { service, motion } = await setup();

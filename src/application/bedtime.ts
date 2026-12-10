@@ -3,6 +3,8 @@ import { isHumanActor } from '../core/automation-holds.js';
 import type { Clock } from '../core/clock.js';
 import { ProvenanceSchema, type Provenance } from '../core/schemas.js';
 import {
+  BEDTIME_RECEIPT_RETENTION_MS,
+  MAX_BEDTIME_RECEIPTS,
   RoutineError,
   tomorrowStockholm,
   RoutineDefinitionSchema,
@@ -33,6 +35,31 @@ export type BedtimeOptions = {
   defaults?: WakeSettings;
 };
 type Plan = NonNullable<NonNullable<RoutineDefinition['bedtime']>['plan']>;
+type Receipt = NonNullable<RoutineDocument['bedtimeReceipts']>[number];
+/** Receipts still inside the retry window; undated ones predate it and count as expired. */
+function liveReceipts(
+  receipts: readonly Receipt[] | undefined,
+  now: number,
+): Receipt[] {
+  return (receipts ?? []).filter(
+    (r) => r.at !== undefined && now - r.at < BEDTIME_RECEIPT_RETENTION_MS,
+  );
+}
+/**
+ * Adds a committed request, dropping receipts whose retry window has passed.
+ * A retry of a dropped id would also carry a stale generation, since this very
+ * write replaces the document generation.
+ */
+function appendReceipt(
+  receipts: readonly Receipt[] | undefined,
+  receipt: Pick<Receipt, 'requestId' | 'fingerprint'>,
+  now: number,
+): Receipt[] {
+  const live = liveReceipts(receipts, now);
+  if (live.length >= MAX_BEDTIME_RECEIPTS)
+    throw new RoutineError(429, 'routine_request_capacity');
+  return [...live, { ...receipt, at: now }];
+}
 /** A one-off start never lands closer than this to the request. */
 const MIN_START_MS = 5_000;
 const common = {
@@ -83,7 +110,12 @@ export class BedtimeController {
   private readonly dismissed = new Set<number>();
   private readonly requests = new Map<
     string,
-    { fingerprint: string; result: Promise<RoutineSnapshot> }
+    {
+      fingerprint: string;
+      result: Promise<RoutineSnapshot>;
+      at: number;
+      settled: boolean;
+    }
   >();
   private reconciling = false;
   private reconcileRetryAt = 0;
@@ -525,9 +557,12 @@ export class BedtimeController {
       // Committed requests never restart their night or morning after a process restart.
       return Promise.resolve(this.service.snapshot());
     }
+    const now = this.clock.now();
+    this.pruneRequests(now);
     if (
-      (this.store.snapshot().bedtimeReceipts?.length ?? 0) >= 1024 ||
-      this.requests.size >= 1024
+      liveReceipts(this.store.snapshot().bedtimeReceipts, now).length >=
+        MAX_BEDTIME_RECEIPTS ||
+      this.requests.size >= MAX_BEDTIME_RECEIPTS
     )
       throw new RoutineError(429, 'routine_request_capacity');
     const result = Promise.resolve().then(async () => {
@@ -638,10 +673,11 @@ export class BedtimeController {
                     night!,
                     morning!,
                   ],
-            bedtimeReceipts: [
-              ...(document.bedtimeReceipts ?? []),
+            bedtimeReceipts: appendReceipt(
+              document.bedtimeReceipts,
               { requestId: input.requestId, fingerprint },
-            ],
+              this.clock.now(),
+            ),
           };
           // A manual morning owns the definition from here; the scheduler waits for it.
           return input.action === 'morning'
@@ -660,9 +696,26 @@ export class BedtimeController {
       }
       return this.service.snapshot();
     });
-    this.requests.set(input.requestId, { fingerprint, result });
-    void result.catch(() => this.requests.delete(input.requestId));
+    this.requests.set(input.requestId, {
+      fingerprint,
+      result,
+      at: now,
+      settled: false,
+    });
+    void result.then(
+      () => {
+        const entry = this.requests.get(input.requestId);
+        if (entry) entry.settled = true;
+      },
+      () => this.requests.delete(input.requestId),
+    );
     return result;
+  }
+  /** Forgets settled requests whose retry window has passed; their receipts expire alongside. */
+  private pruneRequests(now: number): void {
+    for (const [id, entry] of this.requests)
+      if (entry.settled && now - entry.at >= BEDTIME_RECEIPT_RETENTION_MS)
+        this.requests.delete(id);
   }
   /** Settings, skip and unskip: durable changes that never start anything. */
   private async configure(
@@ -731,10 +784,11 @@ export class BedtimeController {
       }
       next = {
         ...next,
-        bedtimeReceipts: [
-          ...(next.bedtimeReceipts ?? []),
+        bedtimeReceipts: appendReceipt(
+          next.bedtimeReceipts,
           { requestId: input.requestId, fingerprint },
-        ],
+          now,
+        ),
       };
       return this.reconcileDocument(
         next,

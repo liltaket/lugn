@@ -31,6 +31,11 @@ Add an allowlist to the protected runtime configuration:
 }
 ```
 
+Camera IDs must be unique, but several cameras may name the same `entityId`
+(for example a doorbell view and an entrance view of one stream). They share that
+entity's availability: they come and go together, and an entity going offline
+closes the view of every camera that uses it.
+
 Everything starts disabled. In `/ui/` → Intelligence → camera settings, enable
 previews, select cameras/screens and save. Automatic previews have a separate
 switch and individual trigger selections. Duration defaults to 30 seconds

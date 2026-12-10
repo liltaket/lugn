@@ -244,6 +244,13 @@ Lighting-only installations continue writing version 1. Writes retain the existi
 termination before a completed write can lose the newest intent. Service command
 acceptance does not acknowledge disk durability. Configuration remains separate.
 
+Stopping the runtime, and rolling back a failed startup, run one cleanup list in
+a fixed order: event producers and servers first, then pending writes are
+flushed, and the engine is disposed last. A step that fails does not skip the
+rest. After a failed startup the original error is thrown and cleanup errors are
+logged; on a normal stop the cleanup errors are thrown once everything has been
+attempted.
+
 ## Discover Home Assistant mappings
 
 Use the read-only discovery command to find current `button.*`, `light.*`,
