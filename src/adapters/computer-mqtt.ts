@@ -173,6 +173,7 @@ const StateMessageSchema = SequencedEnvelope.extend({
           fullscreen: z.boolean(),
           active: z.boolean(),
           share_pct: z.number().int().min(0).max(100),
+          output: z.number().int().min(0).max(255).optional(),
         }),
       )
       .max(16)
@@ -607,6 +608,7 @@ function normalize(message: StateMessage): ComputerReadings {
             fullscreen: app.fullscreen,
             active: app.active,
             sharePercent: app.share_pct,
+            ...(app.output === undefined ? {} : { output: app.output }),
           })),
         }
       : {}),

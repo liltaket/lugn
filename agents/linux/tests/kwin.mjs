@@ -146,6 +146,7 @@ for (const flag of [undefined, false]) {
       fullscreen: false,
       active: true,
       share_pct: 50,
+      output: 0,
     },
     {
       app_id: 'steam_app_620',
@@ -153,6 +154,7 @@ for (const flag of [undefined, false]) {
       fullscreen: false,
       active: false,
       share_pct: 50,
+      output: 0,
     },
   ]);
   const count = sent().length;

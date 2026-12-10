@@ -147,7 +147,8 @@ know them. See the agent's
   state, changed video and was last used. Plus playing or audible background tabs.
   Never addresses, titles or page text.
 - `visibleApplications`: windows on the current desktop that are not minimized,
-  with how much of their screen is visible (0-100, in steps of 5). No captions.
+  with how much of their screen is visible (0-100, in steps of 5) and an opaque
+  number for which screen that is (`output`, absent from older agents). No captions.
 
 A play, pause, full-screen or tab change in the browser reaches Lugn without a
 fixed delay: the extension sends the first change after a quiet spell at once

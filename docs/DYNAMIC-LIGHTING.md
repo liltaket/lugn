@@ -237,13 +237,16 @@ screen is `cinema`, windowed is `desk`). Using the paused page (mouse, keys on
 that page) counts as still being there and restarts the pause hold; the content
 script reports it as one coarse time, at most every 30 s, never what was typed.
 
-**Several things at once.** The KWin script reports which windows are on screen
-and how much of each is visible. A game and a video that together fill at least
-80 % of the screen (`tiledMediaShare`) are one cinema (`tiled_media`), the same
-as a single full-screen window; with the browser out of sight behind a game they
-are not. The window list cannot tell which browser window shows the video, so
-no more browser windows count than the browser reports with a video, and the
-smallest of them: a mail window next to a video window is not a cinema.
+**Several things at once.** The KWin script reports which windows are on screen,
+how much of its screen each is visible and which screen that is. A game and a
+video that together fill at least 80 % of one screen (`tiledMediaShare`) are one
+cinema (`tiled_media`), the same as a single full-screen window; with the
+browser out of sight behind a game they are not. Windows on different monitors
+are never added together, and the monitor that fills most counts (an agent that
+does not report the monitor is read as one screen). The window list cannot tell
+which browser window shows the video, so no more browser windows count on a
+screen than the browser reports with a video, and the smallest of them: a mail
+window next to a video window is not a cinema.
 
 **Hidden tabs do not count.** PowerDevil lists a video blocker for a video
 playing in any tab. When the browser reports that nothing on screen is playing

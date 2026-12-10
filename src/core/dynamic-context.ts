@@ -227,7 +227,10 @@ function minAge(...ages: Array<number | null>): number | null {
 
 /**
  * Game and video windows that share the screen. Two or more windows that
- * together fill it are a cinema, the same as one full-screen window.
+ * together fill it are a cinema, the same as one full-screen window. Each
+ * window's share is of its own screen, so shares are added per screen
+ * (`output`) and the screen they fill most is the answer; windows without an
+ * output number are one group, as an agent that does not report it is read.
  */
 function coverageOf(
   browser: ComputerReadings['browser'] | null,
@@ -235,10 +238,6 @@ function coverageOf(
   visible: ComputerReadings['visibleApplications'] | null,
 ): DynamicMediaCoverage | null {
   if (!visible) return null;
-  let percent = 0;
-  let windows = 0;
-  let playing = false;
-  const evidence: string[] = [];
   const videoStates = new Set<string>();
   let videoWindows = 0;
   for (const window of browser?.windows ?? []) {
@@ -252,6 +251,41 @@ function coverageOf(
       videoWindows += 1;
     }
   }
+  const outputs = new Map<number | null, typeof visible>();
+  for (const app of visible) {
+    const key = app.output ?? null;
+    outputs.set(key, [...(outputs.get(key) ?? []), app]);
+  }
+  let best: DynamicMediaCoverage | null = null;
+  for (const apps of outputs.values()) {
+    const coverage = coverageOfOutput(apps, name, videoStates, videoWindows);
+    if (coverage && (!best || betterCoverage(coverage, best))) best = coverage;
+  }
+  return best;
+}
+
+/** Playing media first, then the larger share, then more windows. */
+function betterCoverage(
+  next: DynamicMediaCoverage,
+  best: DynamicMediaCoverage,
+): boolean {
+  const nextPlaying = next.evidence.length > 0;
+  const bestPlaying = best.evidence.length > 0;
+  if (nextPlaying !== bestPlaying) return nextPlaying;
+  if (next.percent !== best.percent) return next.percent > best.percent;
+  return next.windows > best.windows;
+}
+
+function coverageOfOutput(
+  visible: NonNullable<ComputerReadings['visibleApplications']>,
+  name: string | null,
+  videoStates: ReadonlySet<string>,
+  videoWindows: number,
+): DynamicMediaCoverage | null {
+  let percent = 0;
+  let windows = 0;
+  let playing = false;
+  const evidence: string[] = [];
   const browserApps: typeof visible = [];
   for (const app of visible) {
     if (isGameClass(app.resourceClass)) {

@@ -65,7 +65,8 @@
         "resource_class": "zen",
         "fullscreen": true,
         "active": true,
-        "share_pct": 100
+        "share_pct": 100,
+        "output": 0
       }
     ]
   },

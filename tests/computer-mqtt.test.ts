@@ -153,6 +153,7 @@ describe('ComputerMqttAdapter v1', () => {
             fullscreen: true,
             active: true,
             share_pct: 100,
+            output: 1,
           },
         ],
       },
@@ -183,6 +184,7 @@ describe('ComputerMqttAdapter v1', () => {
         fullscreen: true,
         active: true,
         sharePercent: 100,
+        output: 1,
       },
     ]);
 
@@ -199,6 +201,37 @@ describe('ComputerMqttAdapter v1', () => {
     expect(last().observed.browser).toBeUndefined();
     expect(last().observed.visibleApplications).toBeUndefined();
     expect(last().observed.activeApplication).not.toBeNull();
+  });
+
+  it('reads the window list from an agent that does not number its screens', () => {
+    const { state, availability, last } = setup();
+    availability();
+    const entry = {
+      app_id: 'zen',
+      resource_class: 'zen',
+      fullscreen: false,
+      active: true,
+      share_pct: 45,
+    };
+    const base = fixture('state')['observations'] as Record<string, unknown>;
+    state({ observations: { ...base, visible_applications: [entry] } });
+    expect(last().observed.visibleApplications).toEqual([
+      {
+        id: 'zen',
+        resourceClass: 'zen',
+        fullscreen: false,
+        active: true,
+        sharePercent: 45,
+      },
+    ]);
+    state({
+      sequence: 2,
+      observations: {
+        ...base,
+        visible_applications: [{ ...entry, output: 256 }],
+      },
+    });
+    expect(last().observed.visibleApplications).toBeUndefined();
   });
 
   it('leaves the readings as before when the agent does not send the blocks', () => {

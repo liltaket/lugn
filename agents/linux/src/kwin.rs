@@ -38,6 +38,9 @@ struct WireVisible {
     fullscreen: bool,
     active: bool,
     share_pct: u8,
+    /// Added later; a script without it still parses.
+    #[serde(default)]
+    output: Option<u8>,
 }
 /// Parses and bounds the list sent by the KWin script. Anything unexpected
 /// rejects the whole message; entries below 5 % are dropped and the list is
@@ -59,6 +62,7 @@ fn parse_visible(json: &str) -> Option<Vec<VisibleApplication>> {
                 fullscreen: window.fullscreen,
                 active: window.active,
                 share_pct: window.share_pct,
+                output: window.output,
             });
         }
     }
@@ -359,7 +363,26 @@ mod tests {
         let list = parse_visible(&format!("[{one}]")).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].share_pct, list[0].active), (45, true));
+        assert_eq!(list[0].output, None);
         assert_eq!(parse_visible("[]"), Some(vec![]));
+        // The output number is optional and passed through; it must fit a byte.
+        let on_output = |n: &str| {
+            one.replace(
+                "\"share_pct\":45",
+                &format!("\"share_pct\":45,\"output\":{n}"),
+            )
+        };
+        assert_eq!(
+            parse_visible(&format!("[{}]", on_output("1"))).unwrap()[0].output,
+            Some(1)
+        );
+        assert_eq!(
+            parse_visible(&format!("[{}]", on_output("255"))).unwrap()[0].output,
+            Some(255)
+        );
+        for bad in ["256", "-1", "1.5", "\"a\""] {
+            assert!(parse_visible(&format!("[{}]", on_output(bad))).is_none());
+        }
         // Below 5 % is dropped, not an error.
         let tiny = one.replace("45", "0");
         assert_eq!(parse_visible(&format!("[{tiny}]")), Some(vec![]));

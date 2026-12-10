@@ -232,16 +232,22 @@ stacking order first:
   "resource_class": "zen",
   "fullscreen": false,
   "active": false,
-  "share_pct": 45
+  "share_pct": 45,
+  "output": 0
 }
 ```
 
 `share_pct` is the share of the window's output (screen) that is **visible** of
 it, that is not covered by windows above it, rounded to the nearest 5 and 0-100.
-Windows below 5 % are omitted. No captions are reported. The KWin script sends
+Windows below 5 % are omitted. `output` is optional: a small opaque number (0-255)
+for the screen the share refers to, so windows with the same number share a
+screen. It is only meaningful within one list (numbers are not stable across
+messages or restarts) and means nothing else. A consumer that adds shares
+across windows must do it per `output`; entries without it are one group, as
+before, and consumers that predate the field ignore it. No captions are reported. The KWin script sends
 the list as one JSON array string to `org.lugn.LinuxAgent.ObserveWindows`; the
 agent accepts it only from KWin's unique bus name, rejects unknown fields, a
-share above 100 or more than 16 KiB, truncates to 16 entries (strings 512
+share above 100, an `output` above 255 or more than 16 KiB, truncates to 16 entries (strings 512
 bytes) and coalesces bursts to one update per 250 ms (leading edge immediate).
 The script only reports when the agent prepended `var LUGN_VISIBLE_WINDOWS = true;`
 (configuration `visible_windows_enabled`); otherwise it connects nothing. The

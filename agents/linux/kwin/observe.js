@@ -125,10 +125,31 @@
   function inside(g, x, y) {
     return x >= g.x && x < g.x + g.width && y >= g.y && y < g.y + g.height;
   }
+  // A small opaque number per output, so the consumer can tell which windows
+  // share a screen: the order outputs were first seen in, keyed by their
+  // geometry (mirrored outputs are one screen). Meaningful only within one
+  // list; it is dropped whenever the monitors change.
+  var outputIds = {};
+  var outputIdCount = 0;
+  function outputIndex(area) {
+    var key = area.x + ',' + area.y + ',' + area.width + ',' + area.height;
+    if (outputIds[key] === undefined) {
+      if (outputIdCount >= 64) {
+        outputIds = {};
+        outputIdCount = 0;
+      }
+      outputIds[key] = outputIdCount++;
+    }
+    return outputIds[key];
+  }
+  function monitorsChanged() {
+    outputIds = {};
+    outputIdCount = 0;
+    refreshWindows();
+  }
   // The share of the window's output that is still visible: sample a coarse
   // grid and count cells inside this window that no window above it covers.
-  function visibleShare(w, above) {
-    var area = outputArea(w);
+  function visibleShare(w, area, above) {
     var g = w.frameGeometry;
     if (!area || !g || area.width <= 0 || area.height <= 0) return 0;
     var seen = 0;
@@ -160,7 +181,8 @@
     var entries = [];
     for (var k = 0; k < visible.length && entries.length < MAXIMUM; k++) {
       var w = visible[k];
-      var share = visibleShare(w, visible.slice(0, k));
+      var area = outputArea(w);
+      var share = area ? visibleShare(w, area, visible.slice(0, k)) : 0;
       if (share < 5) continue;
       entries.push({
         app_id: String(w.desktopFileName || ''),
@@ -168,6 +190,7 @@
         fullscreen: !!w.fullScreen,
         active: w === active,
         share_pct: Math.min(100, share),
+        output: outputIndex(area),
       });
     }
     var payload = JSON.stringify(entries);
@@ -226,7 +249,7 @@
     ['stackingOrderChanged', refreshWindows],
     ['currentDesktopChanged', refreshWindows],
     ['currentActivityChanged', refreshWindows],
-    ['screensChanged', refreshWindows],
+    ['screensChanged', monitorsChanged],
   ];
   for (var n = 0; n < workspaceSignals.length; n++) {
     var hook = workspace[workspaceSignals[n][0]];

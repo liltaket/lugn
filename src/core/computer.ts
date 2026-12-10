@@ -143,6 +143,8 @@ export const ComputerVisibleApplicationSchema = z.object({
   active: z.boolean(),
   /** Visible share of its screen, 0-100 in steps of 5. */
   sharePercent: z.number().int().min(0).max(100),
+  /** Opaque number of the screen it is on; windows with the same one share a screen. */
+  output: z.number().int().min(0).max(255).optional(),
 });
 export type ComputerVisibleApplication = z.infer<
   typeof ComputerVisibleApplicationSchema
