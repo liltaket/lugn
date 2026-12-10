@@ -220,11 +220,11 @@ export class CameraDashboardService {
       typeof entityId === 'string' ? this.baselines.get(entityId) : undefined;
     if (type === 'state_changed' && typeof entityId === 'string') {
       if (time < (this.observedAt.get(entityId) ?? -Infinity)) return;
-      const camera = this.config.cameras.find(
+      // Several cameras may share one entity; they all follow its state.
+      const aliases = this.config.cameras.filter(
         (item) => item.entityId === entityId,
       );
-      const wasAvailable =
-        camera !== undefined && this.available.has(camera.id);
+      const wasAvailable = aliases.map((item) => this.available.has(item.id));
       // Resolve an overdue boundary with the state accepted before this event.
       // Event-loop delay must not make OFF-after-minimum revoke an earned cap.
       const boundaryChanged = this.refreshViews();
@@ -239,7 +239,9 @@ export class CameraDashboardService {
       if (
         boundaryChanged ||
         durationChanged ||
-        (camera && wasAvailable !== this.available.has(camera.id))
+        aliases.some(
+          (item, index) => wasAvailable[index] !== this.available.has(item.id),
+        )
       )
         this.notify();
     }
@@ -340,10 +342,8 @@ export class CameraDashboardService {
       this.baselines.delete(entityId);
       this.stateSince.delete(entityId);
     }
-    const camera = this.config.cameras.find(
-      (item) => item.entityId === entityId,
-    );
-    if (camera) {
+    for (const camera of this.config.cameras) {
+      if (camera.entityId !== entityId) continue;
       if (known(value)) this.available.add(camera.id);
       else this.available.delete(camera.id);
     }
