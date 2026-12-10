@@ -41,6 +41,8 @@ pub struct Media {
 }
 /// One window that is on the current desktop, not minimized, and shows at
 /// least 5 % of its output. `share_pct` is the visible part, rounded to 5.
+/// `output` numbers the screen the share refers to; it is only meaningful
+/// within one list and absent when the script did not say.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VisibleApplication {
     pub app_id: String,
@@ -48,6 +50,8 @@ pub struct VisibleApplication {
     pub fullscreen: bool,
     pub active: bool,
     pub share_pct: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u8>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Observations {

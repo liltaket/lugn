@@ -134,7 +134,8 @@ history, page text or key is collected or sent. Install the host and its manifes
 `visible_windows_enabled` adds `observations.visible_applications`: for windows on
 the current desktop that are not minimized, the application ID, whether it is full
 screen or active, and the share of its screen it visibly occupies (rounded to 5 %,
-not covered by windows above it). No captions are read. This is how Lugn can tell
+not covered by windows above it) and which screen that is, as an opaque number. No
+captions are read. This is how Lugn can tell
 a game and a video sharing the screen from one full-screen window.
 
 ## Optional targeted media control

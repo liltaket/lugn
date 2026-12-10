@@ -413,7 +413,8 @@
               "resource_class": { "type": "string", "maxLength": 512 },
               "fullscreen": { "type": "boolean" },
               "active": { "type": "boolean" },
-              "share_pct": { "type": "integer", "minimum": 5, "maximum": 100 }
+              "share_pct": { "type": "integer", "minimum": 5, "maximum": 100 },
+              "output": { "type": "integer", "minimum": 0, "maximum": 255 }
             }
           }
         },

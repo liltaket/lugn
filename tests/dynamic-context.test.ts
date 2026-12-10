@@ -183,7 +183,14 @@ const shown = (
   sharePercent: number,
   active: boolean,
   fullscreen = false,
-) => ({ ...app, fullscreen, active, sharePercent });
+  output?: number,
+) => ({
+  ...app,
+  fullscreen,
+  active,
+  sharePercent,
+  ...(output === undefined ? {} : { output }),
+});
 const contextOf = (
   feed: ComputerBrowser,
   activeApplication: { id: string; resourceClass: string },
@@ -263,6 +270,59 @@ describe('browser context', () => {
       [shown(konsole, 50, true), shown(zen, 50, false)],
     );
     expect(isTiledCinema(nothingPlays.coverage, config)).toBe(false);
+  });
+
+  it('adds window shares per monitor and uses the one that fills most', () => {
+    const game = { id: 'steam_app_620', resourceClass: 'steam_app_620' };
+    const playing = browser([{ media: 'playing', focused: false }], {
+      focused: false,
+    });
+    // A game on half of one monitor and a video on half of the other.
+    const apart = contextOf(playing, zen, [
+      shown(zen, 50, true, false, 1),
+      shown(konsole, 50, false, false, 1),
+      shown(game, 50, false, false, 0),
+    ]);
+    expect(apart.coverage).toMatchObject({ percent: 50, windows: 1 });
+    expect(isTiledCinema(apart.coverage, config)).toBe(false);
+
+    // Both on one monitor, the other monitor busy with something else.
+    const together = contextOf(playing, zen, [
+      shown(zen, 50, true, false, 1),
+      shown(game, 50, false, false, 1),
+      shown(konsole, 100, false, false, 0),
+    ]);
+    expect(together.coverage).toMatchObject({ percent: 100, windows: 2 });
+    expect(isTiledCinema(together.coverage, config)).toBe(true);
+
+    // The monitor with media playing wins over a larger paused one.
+    const paused = contextOf(
+      browser([{ media: 'paused', focused: false }], { focused: false }),
+      zen,
+      [shown(zen, 100, true, false, 0), shown(game, 40, false, false, 1)],
+    );
+    expect(paused.coverage).toMatchObject({ percent: 40, windows: 1 });
+    expect(paused.coverage?.evidence).toEqual(['game 40 %']);
+
+    // One video window never counts twice, even with a browser window per monitor.
+    const mailBeside = contextOf(playing, zen, [
+      shown(zen, 50, true, false, 0),
+      shown(zen, 50, false, false, 1),
+    ]);
+    expect(mailBeside.coverage).toMatchObject({ percent: 50, windows: 1 });
+  });
+
+  it('reads windows without a monitor number as one screen', () => {
+    const game = { id: 'steam_app_620', resourceClass: 'steam_app_620' };
+    const playing = browser([{ media: 'playing', focused: false }], {
+      focused: false,
+    });
+    const old = contextOf(playing, game, [
+      shown(game, 50, true),
+      shown(zen, 50, false),
+    ]);
+    expect(old.coverage).toMatchObject({ percent: 100, windows: 2 });
+    expect(isTiledCinema(old.coverage, config)).toBe(true);
   });
 
   it('does not count a browser window without a video as a video window', () => {
