@@ -1,5 +1,6 @@
 import { CameraDashboardService } from '../application/camera-dashboard.js';
 import { createCameraSettings } from '../core/cameras.js';
+import { cleanupError, runCleanup } from './cleanup.js';
 import { CameraSettingsStore } from './camera-settings-store.js';
 import { CameraMediaProvider } from './camera-media.js';
 import type { PhotoLibrary } from './photo-library.js';
@@ -1797,6 +1798,87 @@ export async function startRuntime(
   displayRefs.castManager = castManager;
 
   let weatherTimer: ReturnType<typeof setInterval> | undefined;
+  /**
+   * Startup rollback and `stop()` share this one list. Every step runs even if
+   * an earlier one fails: event producers stop first, then persistence is
+   * flushed, and the engine is disposed last.
+   */
+  const releaseResources = (): Promise<unknown[]> => {
+    let photosSaved: Promise<void> | undefined;
+    return runCleanup([
+      unsubscribeComputerNowPlaying,
+      unsubscribeDisplayPower,
+      unsubscribeDisplaySettings,
+      unsubscribeOpticalSettings,
+      () => routines.dispose(),
+      () => computerIntelligence.dispose(),
+      () => {
+        // Started now, awaited after the producers stop; handled early so a
+        // rejection cannot surface as unhandled in between.
+        photosSaved = Promise.resolve(photoLibrary?.dispose());
+        photosSaved.catch(() => undefined);
+      },
+      () => dynamicLighting?.dispose(),
+      () => duolingoReminder?.dispose(),
+      () => rearLight?.dispose(),
+      () => stopRoomDial?.(),
+      () => roomDial?.dispose(),
+      () => ambilightRequest?.dispose(),
+      () => underMusic?.dispose(),
+      () => audioFeatures?.dispose(),
+      () => rearArtwork?.dispose(),
+      () => artworkPalette?.dispose(),
+      () => gameCoverPalette?.dispose(),
+      () => cameraMedia?.dispose(),
+      () => cameraService?.dispose(),
+      () => artwork?.dispose(),
+      () => castManager?.stop(),
+      () => displayServer?.stop(),
+      () => http.stop(),
+      () => presenceSensorStream?.close(),
+      () => presenceBlackbox?.flush(),
+      () => photosSaved,
+      () => sensorAdapter?.stop(),
+      () => presenceFeedback.dispose(),
+      () => {
+        for (const adapter of playbackAdapters.values()) adapter.stop();
+      },
+      () => {
+        for (const adapter of displayAdapters.values()) adapter.stop();
+      },
+      () => {
+        for (const adapter of opticalAdapters.values()) adapter.stop();
+      },
+      () => {
+        for (const controller of displayControllers.values())
+          controller.dispose();
+      },
+      () => {
+        for (const sensor of powerSensors.values()) sensor.dispose();
+      },
+      () => {
+        for (const adapter of computerAdapters) adapter.stop();
+      },
+      () => {
+        for (const adapter of computerStatsAdapters) adapter.stop();
+      },
+      () => {
+        if (weatherTimer) clearInterval(weatherTimer);
+      },
+      () => unsubscribeAssistantEntities?.(),
+      () => assistantEntities?.stop(),
+      () => unsubscribeMqttStatus?.(),
+      () => {
+        if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
+      },
+      () => wiimMusic?.stop(),
+      () => homeAssistantSocket.stop(),
+      () => homeAssistantLighting.close(),
+      () => mqttSubscriber?.stop(),
+      () => lightingIntentStore.stop(),
+      () => engine.dispose(),
+    ]);
+  };
   try {
     sensorAdapter?.start();
     for (const adapter of computerAdapters) adapter.start();
@@ -1889,52 +1971,9 @@ export async function startRuntime(
       presenceBlackbox!.accept(message),
     );
   } catch (error) {
-    unsubscribeComputerNowPlaying();
-    unsubscribeDisplayPower();
-    unsubscribeDisplaySettings();
-    unsubscribeOpticalSettings();
-    routines.dispose();
-    computerIntelligence.dispose();
-    photoLibrary?.dispose();
-    dynamicLighting?.dispose();
-    duolingoReminder?.dispose();
-    rearLight?.dispose();
-    stopRoomDial?.();
-    roomDial?.dispose();
-    ambilightRequest?.dispose();
-    underMusic?.dispose();
-    audioFeatures?.dispose();
-    rearArtwork?.dispose();
-    artworkPalette?.dispose();
-    gameCoverPalette?.dispose();
-    cameraMedia?.dispose();
-    cameraService?.dispose();
-    artwork?.dispose();
-    await castManager?.stop();
-    await displayServer?.stop();
-    await http.stop();
-    presenceSensorStream?.close();
-    await presenceBlackbox?.flush();
-    sensorAdapter?.stop();
-    presenceFeedback.dispose();
-    for (const adapter of playbackAdapters.values()) adapter.stop();
-    for (const adapter of displayAdapters.values()) adapter.stop();
-    for (const adapter of opticalAdapters.values()) adapter.stop();
-    for (const controller of displayControllers.values()) controller.dispose();
-    for (const sensor of powerSensors.values()) sensor.dispose();
-    for (const adapter of computerAdapters) adapter.stop();
-    for (const adapter of computerStatsAdapters) adapter.stop();
-    if (weatherTimer) clearInterval(weatherTimer);
-    unsubscribeAssistantEntities?.();
-    await assistantEntities?.stop();
-    unsubscribeMqttStatus?.();
-    if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
-    await wiimMusic?.stop();
-    homeAssistantSocket.stop();
-    homeAssistantLighting.close();
-    await lightingIntentStore.stop().catch(() => undefined);
-    engine.dispose();
-    await mqttSubscriber?.stop();
+    // The startup failure stays the one reported; cleanup failures are only logged.
+    for (const failure of await releaseResources())
+      console.error('[lugn] cleanup after failed startup:', failure);
     throw error;
   }
 
@@ -1953,60 +1992,8 @@ export async function startRuntime(
   return {
     engine,
     async stop() {
-      unsubscribeComputerNowPlaying();
-      unsubscribeDisplayPower();
-      unsubscribeDisplaySettings();
-      unsubscribeOpticalSettings();
-      routines.dispose();
-      computerIntelligence.dispose();
-      const photosSaved = photoLibrary?.dispose();
-      dynamicLighting?.dispose();
-      duolingoReminder?.dispose();
-      rearLight?.dispose();
-      stopRoomDial?.();
-      roomDial?.dispose();
-      ambilightRequest?.dispose();
-      underMusic?.dispose();
-      audioFeatures?.dispose();
-      rearArtwork?.dispose();
-      artworkPalette?.dispose();
-      gameCoverPalette?.dispose();
-      cameraMedia?.dispose();
-      cameraService?.dispose();
-      artwork?.dispose();
-      await castManager?.stop();
-      await displayServer?.stop();
-      await http.stop();
-      presenceSensorStream?.close();
-      await presenceBlackbox?.flush();
-      await photosSaved;
-      sensorAdapter?.stop();
-      presenceFeedback.dispose();
-      for (const adapter of playbackAdapters.values()) adapter.stop();
-      for (const adapter of displayAdapters.values()) adapter.stop();
-      for (const adapter of opticalAdapters.values()) adapter.stop();
-      for (const controller of displayControllers.values())
-        controller.dispose();
-      for (const sensor of powerSensors.values()) sensor.dispose();
-      for (const adapter of computerAdapters) adapter.stop();
-      for (const adapter of computerStatsAdapters) adapter.stop();
-      if (weatherTimer) clearInterval(weatherTimer);
-      unsubscribeAssistantEntities?.();
-      await assistantEntities?.stop();
-      unsubscribeMqttStatus?.();
-      if (goveeRefreshTimer) clearInterval(goveeRefreshTimer);
-      await wiimMusic?.stop();
-      homeAssistantSocket.stop();
-      homeAssistantLighting.close();
-      try {
-        await mqttSubscriber?.stop();
-      } finally {
-        try {
-          await lightingIntentStore.stop();
-        } finally {
-          engine.dispose();
-        }
-      }
+      const failures = await releaseResources();
+      if (failures.length > 0) throw cleanupError(failures);
     },
   };
 }

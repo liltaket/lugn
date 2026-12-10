@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LugnRuntimeDependencies } from '../src/runtime/main.js';
 import { startRuntime } from '../src/runtime/main.js';
 import { exitWhenLingering } from '../src/runtime/exit-when-lingering.js';
+import { LightingIntentStore } from '../src/runtime/lighting-intent-store.js';
+import { LugnHttpServer } from '../src/runtime/http-server.js';
 import {
   cleanupRuntimes,
   FakeHomeAssistantSocket,
@@ -138,6 +140,143 @@ describe('runtime shutdown', () => {
     await stopping;
 
     expect(JSON.parse(await readFile(state, 'utf8'))).toHaveProperty('version');
+  });
+
+  describe('when a cleanup step fails', () => {
+    const mqttConfig = {
+      homeAssistant: {
+        ...testHomeAssistant,
+        entities: { 'lighting.entry': 'light.entry' },
+      },
+      mqtt: {
+        url: 'mqtt://mqtt.invalid:1883',
+        usernameEnv: 'LUGN_TEST_MQTT_USERNAME',
+        passwordEnv: 'LUGN_TEST_MQTT_PASSWORD',
+        assistantEntities: {
+          lights: [{ id: 'entry', name: 'Entry', target: 'lighting.entry' }],
+        },
+      },
+    };
+    /** A broker whose `start` and `stop` can fail, and which records `stop`. */
+    const broker = (failures: { start?: Error; stop?: Error }) => {
+      const stops: string[] = [];
+      const subscriber: Subscriber = {
+        ...fakeBroker(() => Promise.resolve()),
+        start: () => {
+          if (failures.start) throw failures.start;
+        },
+        stop: async () => {
+          stops.push('mqtt');
+          if (failures.stop) throw failures.stop;
+        },
+      };
+      return { subscriber, stops };
+    };
+    const stubEnvironment = () => {
+      vi.stubEnv('LUGN_TEST_MQTT_USERNAME', 'test-mqtt-user');
+      vi.stubEnv('LUGN_TEST_MQTT_PASSWORD', 'test-mqtt-password');
+    };
+    const injections = [
+      [
+        'the HTTP server',
+        () =>
+          vi
+            .spyOn(LugnHttpServer.prototype, 'stop')
+            .mockRejectedValue(new Error('boom')),
+      ],
+      [
+        'the MQTT broker',
+        () => undefined, // The fake broker fails instead; see `failures`.
+      ],
+    ] as const;
+    it.each(injections)(
+      'still stops everything after %s and saves state',
+      async (name, inject) => {
+        stubEnvironment();
+        const { subscriber, stops } = broker(
+          name === 'the MQTT broker' ? { stop: new Error('boom') } : {},
+        );
+        const { runtime, state } = await start(mqttConfig, {
+          createMqttSubscriber: () => subscriber,
+          homeAssistantFetch: async () => Response.json([]),
+        });
+        inject();
+        const stopping = runtime.stop();
+        const settled = expect(stopping).rejects.toThrow('boom');
+        await vi.advanceTimersByTimeAsync(2_000);
+        vi.useRealTimers();
+        await settled;
+
+        expect(stops).toEqual(['mqtt']);
+        expect(JSON.parse(await readFile(state, 'utf8'))).toHaveProperty(
+          'version',
+        );
+      },
+    );
+    it('still disposes the engine when saving state fails, and reports every failure', async () => {
+      stubEnvironment();
+      const { subscriber, stops } = broker({ stop: new Error('broker') });
+      const { runtime } = await start(mqttConfig, {
+        createMqttSubscriber: () => subscriber,
+        homeAssistantFetch: async () => Response.json([]),
+      });
+      const stopStore = LightingIntentStore.prototype.stop;
+      vi.spyOn(LightingIntentStore.prototype, 'stop').mockImplementation(
+        async function (this: LightingIntentStore) {
+          await stopStore.call(this); // Let the write finish; only the report fails.
+          throw new Error('save');
+        },
+      );
+      const dispose = vi.spyOn(runtime.engine, 'dispose');
+      const stopping = runtime.stop();
+      const settled = expect(stopping).rejects.toMatchObject({
+        errors: [
+          expect.objectContaining({ message: 'broker' }),
+          expect.objectContaining({ message: 'save' }),
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      vi.useRealTimers();
+      await settled;
+
+      expect(stops).toEqual(['mqtt']);
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+    it('keeps the startup error when rollback cleanup fails as well', async () => {
+      stubEnvironment();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { subscriber, stops } = broker({
+        start: new Error('startup'),
+        stop: new Error('cleanup'),
+      });
+      vi.spyOn(LugnHttpServer.prototype, 'stop').mockRejectedValue(
+        new Error('http'),
+      );
+      const directory = await runtimeDirectory('lugn-runtime-rollback-');
+      const configPath = await writeRuntimeConfig(directory, mqttConfig);
+      const state = join(directory, 'state.json');
+      const starting = startRuntime(configPath, {
+        lightingIntentPath: state,
+        homeAssistantSubscribeWaitMs: 0,
+        createHomeAssistantSocket: () => new FakeHomeAssistantSocket(),
+        createMqttSubscriber: () => subscriber,
+        homeAssistantFetch: async () => Response.json([]),
+      });
+
+      await expect(starting).rejects.toThrow('startup');
+      expect(stops).toEqual(['mqtt']);
+      expect(JSON.parse(await readFile(state, 'utf8'))).toHaveProperty(
+        'version',
+      );
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('cleanup after failed startup'),
+        expect.objectContaining({ message: 'http' }),
+      );
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('cleanup after failed startup'),
+        expect.objectContaining({ message: 'cleanup' }),
+      );
+    });
   });
 });
 
