@@ -161,6 +161,11 @@ follow. Musik does not settle; it re-checks for a full-screen film on every
 update, so a burst that briefly enters and leaves full screen can dim and
 restore its accent lamps once.
 
+With several browsers running (for example Zen and Firefox) the agent keeps one
+connection per browser and publishes the block of the focused browser, else the
+most recently updated one; a browser that reconnects replaces only its own
+earlier connection.
+
 A missing block means unknown. A browser block older than 60 s is ignored even if
 the agent still carries it (the extension refreshes it every 15 s). The data is
 advisory context for lighting: it changes nothing by itself, and the room's
