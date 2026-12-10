@@ -26,6 +26,13 @@ KWin script ──D-Bus ObserveWindows(json)────────────
   no browser restart, remembers only the latest `hello` and `snapshot` frame to
   replay to the new connection. A frame the agent answers with an `error` is not
   replayed.
+- The agent keeps **one connection per browser**, keyed by the `browser` name of
+  the `hello` (or snapshot). A connection from the same browser replaces that
+  browser's older one; a connection from another browser leaves it alone, so
+  Zen and Firefox (or two profiles with different names) can run together. The
+  published `browser` block is the one of a browser that has focus, else the most
+  recently updated one, and it changes only when that choice or its content
+  changes. It is unknown only when no connected browser has fresh data.
 
 ## What is and is not collected
 

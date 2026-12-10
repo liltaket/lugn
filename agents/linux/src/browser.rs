@@ -10,6 +10,7 @@ use crate::{control::now_ms, state::Event};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -17,7 +18,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::mpsc::Sender,
+    sync::mpsc::{self, Sender},
     time::Instant,
 };
 
@@ -593,32 +594,135 @@ pub async fn run(settings: Settings, tx: Sender<Event>) {
     }
 }
 
-async fn serve(settings: &Settings, tx: &Sender<Event>) -> Result<()> {
-    let listener = bind(&settings.path)?;
-    let mut current: Option<tokio::task::JoinHandle<()>> = None;
-    loop {
-        let (stream, _) = listener.accept().await?;
-        // SO_PEERCRED: the 0700 directory already keeps other users out; this
-        // also refuses a process that somehow got the descriptor.
-        if stream.peer_cred().map(|c| c.uid()).ok() != Some(own_uid()) {
-            continue;
-        }
-        if let Some(old) = current.take() {
-            old.abort();
-            let _ = old.await;
-            if tx.send(Event::Browser(None)).await.is_err() {
-                return Ok(());
-            }
-        }
-        current = Some(tokio::spawn(connection(
-            stream,
-            settings.clone(),
-            tx.clone(),
-        )));
+/// Most simultaneous native hosts; the oldest goes when another arrives.
+const MAX_CONNECTIONS: usize = 8;
+
+/// What a connection task tells `serve`, which alone decides what is published.
+enum Note {
+    /// The host named its browser.
+    Hello(u64, String),
+    /// A snapshot worth publishing arrived.
+    Update(u64, String, Box<BrowserObservation>),
+    /// The feed went silent past its expiry.
+    Silent(u64),
+    /// The connection ended.
+    Closed(u64),
+}
+
+struct Peer {
+    name: Option<String>,
+    observation: Option<BrowserObservation>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
-async fn connection(mut stream: UnixStream, settings: Settings, tx: Sender<Event>) {
+/// The browser to publish: one that has focus, else the most recently updated.
+fn pick(peers: &HashMap<u64, Peer>) -> Option<(u64, &BrowserObservation)> {
+    peers
+        .iter()
+        .filter_map(|(id, peer)| Some((*id, peer.observation.as_ref()?)))
+        .max_by_key(|(id, o)| (o.focused, o.updated_ms, *id))
+}
+
+async fn serve(settings: &Settings, tx: &Sender<Event>) -> Result<()> {
+    let listener = bind(&settings.path)?;
+    // One connection per browser, so two browsers never evict each other.
+    let mut peers: HashMap<u64, Peer> = HashMap::new();
+    let mut published: Option<String> = None;
+    let mut next_id = 0u64;
+    let (notes_tx, mut notes) = mpsc::channel::<Note>(32);
+    loop {
+        let (id, updated) = tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                // SO_PEERCRED: the 0700 directory already keeps other users out; this
+                // also refuses a process that somehow got the descriptor.
+                if stream.peer_cred().map(|c| c.uid()).ok() != Some(own_uid()) {
+                    continue;
+                }
+                next_id += 1;
+                if peers.len() >= MAX_CONNECTIONS {
+                    if let Some(oldest) = peers.keys().min().copied() {
+                        peers.remove(&oldest);
+                    }
+                }
+                let task = tokio::spawn(connection(
+                    next_id,
+                    stream,
+                    settings.clone(),
+                    notes_tx.clone(),
+                ));
+                peers.insert(next_id, Peer { name: None, observation: None, task });
+                (next_id, false)
+            }
+            note = notes.recv() => {
+                let Some(note) = note else { return Ok(()) };
+                match note {
+                    Note::Hello(id, name) => {
+                        claim(&mut peers, id, name);
+                        (id, false)
+                    }
+                    Note::Update(id, name, observation) => {
+                        claim(&mut peers, id, name);
+                        if let Some(peer) = peers.get_mut(&id) {
+                            peer.observation = Some(*observation);
+                        }
+                        (id, true)
+                    }
+                    Note::Silent(id) => {
+                        if let Some(peer) = peers.get_mut(&id) {
+                            peer.observation = None;
+                        }
+                        (id, false)
+                    }
+                    Note::Closed(id) => {
+                        peers.remove(&id);
+                        (id, false)
+                    }
+                }
+            }
+        };
+        // Publish when the chosen browser changed, or when it sent news.
+        let chosen = pick(&peers).map(|(chosen, o)| (chosen, o.clone()));
+        let event = match chosen {
+            None if published.take().is_some() => Some(None),
+            Some((chosen, o))
+                if published.as_deref() != Some(o.name.as_str()) || (updated && chosen == id) =>
+            {
+                published = Some(o.name.clone());
+                Some(Some(o))
+            }
+            _ => None,
+        };
+        if let Some(event) = event {
+            if tx.send(Event::Browser(event)).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Registers `name` for connection `id` and drops any other connection of the
+/// same browser, which is a stale one: its host reconnected.
+fn claim(peers: &mut HashMap<u64, Peer>, id: u64, name: String) {
+    let stale: Vec<u64> = peers
+        .iter()
+        .filter(|(other, peer)| **other != id && peer.name.as_deref() == Some(name.as_str()))
+        .map(|(other, _)| *other)
+        .collect();
+    for other in stale {
+        peers.remove(&other);
+    }
+    if let Some(peer) = peers.get_mut(&id) {
+        peer.name = Some(name);
+    }
+}
+
+async fn connection(id: u64, mut stream: UnixStream, settings: Settings, notes: Sender<Note>) {
     let mut reader = FrameReader::default();
     let mut session = Session::new(Instant::now());
     let mut published: Option<(BrowserObservation, Instant)> = None;
@@ -632,7 +736,7 @@ async fn connection(mut stream: UnixStream, settings: Settings, tx: Sender<Event
                     _ = tokio::time::sleep_until(at) => {
                         deadline = None;
                         published = None;
-                        if tx.send(Event::Browser(None)).await.is_err() { return; }
+                        if notes.send(Note::Silent(id)).await.is_err() { return; }
                         continue;
                     }
                 }
@@ -655,6 +759,13 @@ async fn connection(mut stream: UnixStream, settings: Settings, tx: Sender<Event
                 {
                     break;
                 }
+                if notes
+                    .send(Note::Hello(id, session.name.clone()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             }
             Ok(Handled::Observation(observation)) => {
                 let now = Instant::now();
@@ -667,11 +778,8 @@ async fn connection(mut stream: UnixStream, settings: Settings, tx: Sender<Event
                     }
                 };
                 if emit {
-                    if tx
-                        .send(Event::Browser(Some((*observation).clone())))
-                        .await
-                        .is_err()
-                    {
+                    let note = Note::Update(id, session.name.clone(), observation.clone());
+                    if notes.send(note).await.is_err() {
                         return;
                     }
                     published = Some((*observation, now));
@@ -683,7 +791,7 @@ async fn connection(mut stream: UnixStream, settings: Settings, tx: Sender<Event
             }
         }
     }
-    let _ = tx.send(Event::Browser(None)).await;
+    let _ = notes.send(Note::Closed(id)).await;
 }
 
 #[cfg(test)]
@@ -990,6 +1098,14 @@ mod tests {
             _ => panic!("unexpected event"),
         }
     }
+    const HELLO_ZEN: &str =
+        r#"{"type":"hello","protocol":1,"extension_version":"1","browser":"zen"}"#;
+    const HELLO_FIREFOX: &str =
+        r#"{"type":"hello","protocol":1,"extension_version":"1","browser":"firefox"}"#;
+    /// A snapshot of a browser that has (or has not) the focus.
+    fn focused_snapshot(seq: u64, focused: bool) -> String {
+        snapshot(seq).replacen(r#""focused":true,"#, &format!(r#""focused":{focused},"#), 1)
+    }
     async fn send(stream: &mut UnixStream, frame: &str) {
         write_frame(stream, frame.as_bytes()).await.unwrap();
     }
@@ -1052,6 +1168,12 @@ mod tests {
             MediaState::Paused
         );
         let mut second = UnixStream::connect(&harness.path).await.unwrap();
+        let mut second_reader = FrameReader::default();
+        send(&mut second, HELLO_ZEN).await;
+        assert_eq!(
+            reply(&mut second, &mut second_reader).await["type"],
+            "welcome"
+        );
         assert!(
             next_browser(&mut harness.rx).await.is_none(),
             "replacement clears old data"
@@ -1066,6 +1188,129 @@ mod tests {
         assert!(next_browser(&mut harness.rx).await.is_some());
         // Closing the connection makes the browser unknown immediately.
         drop(second);
+        assert!(next_browser(&mut harness.rx).await.is_none());
+        harness.task.abort();
+    }
+
+    /// The native host the browser would start, next to the test executable.
+    fn spawn_host(socket: &Path, hello: &str, snapshot: &str) -> std::process::Child {
+        use std::io::Write;
+        let exe = std::env::current_exe().unwrap();
+        let host = exe
+            .ancestors()
+            .map(|dir| dir.join("lugn-browser-host"))
+            .find(|candidate| candidate.is_file())
+            .expect("build the binaries first: cargo build --bins");
+        let mut child = std::process::Command::new(host)
+            .env("LUGN_BROWSER_SOCKET", socket)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.as_mut().unwrap();
+        for frame in [hello, snapshot] {
+            stdin
+                .write_all(&(frame.len() as u32).to_ne_bytes())
+                .unwrap();
+            stdin.write_all(frame.as_bytes()).unwrap();
+        }
+        stdin.flush().unwrap();
+        child
+    }
+    fn drain(rx: &mut mpsc::Receiver<Event>) -> Vec<Option<String>> {
+        let mut events = Vec::new();
+        while let Ok(Event::Browser(value)) = rx.try_recv() {
+            events.push(value.map(|o| o.name));
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn two_browsers_hosts_keep_their_connections_and_do_not_flap() {
+        let mut harness = start(60_000, 60_000).await;
+        let mut zen = spawn_host(&harness.path, HELLO_ZEN, &focused_snapshot(1, false));
+        let mut firefox = spawn_host(&harness.path, HELLO_FIREFOX, &focused_snapshot(1, true));
+        // Before the fix each host evicted the other every 250 ms and more.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let events = drain(&mut harness.rx);
+        assert!(
+            events.len() <= 2 && events.iter().all(Option::is_some),
+            "no flapping and no unknown in between: {events:?}"
+        );
+        assert_eq!(events.last(), Some(&Some("firefox".to_string())));
+        assert!(zen.try_wait().unwrap().is_none() && firefox.try_wait().unwrap().is_none());
+        let _ = (zen.kill(), firefox.kill(), zen.wait(), firefox.wait());
+        harness.task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_focused_browser_is_published_else_the_latest_and_a_reconnect_replaces_only_itself()
+    {
+        let mut harness = start(60_000, 60_000).await;
+        let mut zen = UnixStream::connect(&harness.path).await.unwrap();
+        let mut zen_reader = FrameReader::default();
+        send(&mut zen, HELLO_ZEN).await;
+        assert_eq!(reply(&mut zen, &mut zen_reader).await["type"], "welcome");
+        send(&mut zen, &focused_snapshot(1, true)).await;
+        assert_eq!(next_browser(&mut harness.rx).await.unwrap().name, "zen");
+        let mut firefox = UnixStream::connect(&harness.path).await.unwrap();
+        let mut firefox_reader = FrameReader::default();
+        send(&mut firefox, HELLO_FIREFOX).await;
+        assert_eq!(
+            reply(&mut firefox, &mut firefox_reader).await["type"],
+            "welcome"
+        );
+        send(&mut firefox, &focused_snapshot(1, false)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            drain(&mut harness.rx).is_empty(),
+            "an unfocused browser must not take over from the focused one"
+        );
+
+        // Focus moves: firefox is published, zen is not forgotten.
+        send(
+            &mut zen,
+            &focused_snapshot(2, false).replace("playing", "paused"),
+        )
+        .await;
+        send(&mut firefox, &focused_snapshot(2, true)).await;
+        let mut seen = Vec::new();
+        while seen.last() != Some(&"firefox".to_string()) {
+            seen.push(next_browser(&mut harness.rx).await.unwrap().name);
+        }
+
+        // zen's host reconnects: only its own old connection goes away.
+        let mut again = UnixStream::connect(&harness.path).await.unwrap();
+        let mut again_reader = FrameReader::default();
+        send(&mut again, HELLO_ZEN).await;
+        assert_eq!(
+            reply(&mut again, &mut again_reader).await["type"],
+            "welcome"
+        );
+        let mut closed = [0u8; 1];
+        assert_eq!(zen.read(&mut closed).await.unwrap_or(0), 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), firefox.read(&mut closed))
+                .await
+                .is_err(),
+            "firefox's connection must stay open"
+        );
+        assert!(drain(&mut harness.rx).is_empty(), "firefox stays published");
+        send(&mut again, &focused_snapshot(1, false)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(drain(&mut harness.rx).is_empty());
+
+        // Closing the published browser hands over to the other one.
+        drop(firefox);
+        let events = loop {
+            let events = drain(&mut harness.rx);
+            if !events.is_empty() {
+                break events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(events, vec![Some("zen".to_string())]);
+        drop(again);
         assert!(next_browser(&mut harness.rx).await.is_none());
         harness.task.abort();
     }
@@ -1085,7 +1330,9 @@ mod tests {
             serde_json::json!({"type":"error","reason":"malformed"})
         );
         assert_eq!(reader.next(&mut stream).await, Ok(None));
-        assert!(next_browser(&mut harness.rx).await.is_none());
+        // It never published anything, so closing it changes nothing.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(drain(&mut harness.rx).is_empty());
 
         let mut stream = UnixStream::connect(&harness.path).await.unwrap();
         let mut reader = FrameReader::default();
