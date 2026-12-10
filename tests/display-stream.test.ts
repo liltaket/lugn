@@ -15,6 +15,7 @@ import {
   cleanups,
   startDisplayServer,
 } from './support/hub-server.js';
+import { sseReader } from './support/sse.js';
 
 async function setup(streaming = true, music = false, computerAudio = false) {
   const engine = new LugnEngine(
@@ -55,24 +56,12 @@ async function setup(streaming = true, music = false, computerAudio = false) {
       abort.abort();
     });
     if (!response.body) throw new Error('Missing stream');
-    const reader = response.body.getReader();
-    let buffer = '';
+    const events = sseReader(response.body.getReader());
     return {
       response,
       abort,
-      next: async () => {
-        while (!buffer.includes('\n\n')) {
-          const chunk = await reader.read();
-          if (chunk.done) throw new Error('Stream ended');
-          buffer += new TextDecoder().decode(chunk.value);
-        }
-        const end = buffer.indexOf('\n\n');
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const data = frame
-          .split('\n')
-          .find((line) => line.startsWith('data: '));
-        return JSON.parse(data?.slice(6) ?? '{}') as {
+      next: () =>
+        events.next<{
           state: typeof engine.state;
           role: string;
           deliveryRevision: number;
@@ -82,8 +71,7 @@ async function setup(streaming = true, music = false, computerAudio = false) {
             { status: string; title: string | null; reason: string }
           >;
           musicPlaybackPolicies: Record<string, MusicPlaybackPolicySnapshot>;
-        };
-      },
+        }>(),
     };
   };
   return {

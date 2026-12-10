@@ -185,16 +185,15 @@ function ui() {
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id)!;
   };
+  // The real top-level links, in page order, straight from the served markup.
+  const navMarkup =
+    html.match(/<nav class="section-nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
   const nav = [
-    'oversikt',
-    'belysning',
-    'musik',
-    'rutiner',
-    'intelligens',
-    'system',
-  ].map((page) => {
+    ...navMarkup.matchAll(/<a\s+href="([^"]+)"\s+data-page="([^"]+)"/g),
+  ].map(([, href, page]) => {
     const item = new Element('a');
-    item.dataset['page'] = page;
+    item.dataset['page'] = page!;
+    item.attributes.set('href', href!);
     return item;
   });
   const sections = [...html.matchAll(/data-pages="([^"]+)"/g)].map((match) => {
@@ -456,36 +455,76 @@ it('accepts fractional routine input while retaining integer brightness and boun
   }
 });
 
-it('navigates all six sections and preserves a routine draft across navigation and live refresh', async () => {
+/** Moves the page to a hash the way the browser does. */
+function go(s: ReturnType<typeof ui>, page: string) {
+  s.location.hash = `#${page}`;
+  s.events.get('hashchange')!();
+}
+const current = (s: ReturnType<typeof ui>) =>
+  s.nav.filter((item) => item.attributes.get('aria-current') === 'page');
+const activeSections = (s: ReturnType<typeof ui>) =>
+  s.sections.filter((item) => !item.classes.has('page-inactive'));
+
+it('navigates every real top-level link and preserves a routine draft across navigation and live refresh', async () => {
   const s = ui();
+  // Guards the fixture itself: these are the links the page ships today.
+  expect(s.nav.map((item) => item.dataset['page'])).toEqual([
+    'oversikt',
+    'belysning',
+    'musik',
+    'rutiner',
+    'installningar',
+  ]);
+  for (const item of s.nav)
+    expect(item.attributes.get('href')).toBe(`#${item.dataset['page']}`);
   await s.get('routine-new').fire('click');
   await enter(s.get('routine-name'), 'Mitt mys');
-  s.location.hash = '#musik';
-  s.events.get('hashchange')!();
+  go(s, 'musik');
   expect(s.get('page-title').textContent).toBe('Musik');
-  expect(s.nav[2]?.attributes.get('aria-current')).toBe('page');
-  expect(
-    s.sections
-      .filter((item) => !item.classes.has('page-inactive'))
-      .every((item) => item.dataset['pages']!.includes('musik')),
-  ).toBe(true);
+  expect(current(s).map((item) => item.dataset['page'])).toEqual(['musik']);
+  expect(activeSections(s).length).toBeGreaterThan(0);
+  for (const item of activeSections(s))
+    expect(item.dataset['pages']!.split(' ')).toContain('musik');
   s.run(
     "overview.routines.generation='remote'; overview.routines.definitions[0].name='Ändrad'; renderLugn2()",
   );
-  s.location.hash = '#rutiner';
-  s.events.get('hashchange')!();
+  go(s, 'rutiner');
   expect(s.get('routine-name').value).toBe('Mitt mys');
   expect(s.run('routineGeneration')).toBe('r1');
   expect(s.fetch).not.toHaveBeenCalled();
-  for (const page of ['oversikt', 'belysning', 'intelligens', 'system']) {
-    s.location.hash = `#${page}`;
-    s.events.get('hashchange')!();
-    expect(
-      s.nav
-        .find((item) => item.dataset['page'] === page)
-        ?.attributes.get('aria-current'),
-    ).toBe('page');
+  for (const link of s.nav) {
+    const page = link.dataset['page']!;
+    go(s, page);
+    expect(current(s)).toEqual([link]);
+    expect(s.get('page-title').textContent).not.toBe('');
+    expect(activeSections(s).length).toBeGreaterThan(0);
+    for (const item of activeSections(s))
+      expect(item.dataset['pages']!.split(' ')).toContain(page);
   }
+});
+it('keeps Inställningar highlighted on nested pages and falls back to Hem for unknown hashes', () => {
+  const s = ui();
+  for (const page of [
+    'musikautomatik',
+    'intelligens',
+    'kameror',
+    'narvaro',
+    'foton',
+    'datorer',
+    'anslutningar',
+    'system',
+  ]) {
+    go(s, page);
+    expect(current(s).map((item) => item.dataset['page'])).toEqual([
+      'installningar',
+    ]);
+    expect(activeSections(s).length).toBeGreaterThan(0);
+    for (const item of activeSections(s))
+      expect(item.dataset['pages']!.split(' ')).toContain(page);
+  }
+  go(s, 'finns-inte');
+  expect(s.get('page-title').textContent).toBe('Hem');
+  expect(current(s).map((item) => item.dataset['page'])).toEqual(['oversikt']);
 });
 it('authors Mysljus → dim over ten minutes → off, previews purely and saves the exact contract disabled', async () => {
   const s = ui();

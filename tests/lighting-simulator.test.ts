@@ -3,9 +3,11 @@ import {
   checkpointDifferences,
   checkpointsEqual,
   generateWorkload,
+  incompatibilities,
   runSimulation,
   trainingMix,
   type CheckpointState,
+  type SimulationResult,
 } from '../bench/lighting-sim/index.js';
 
 /** Manually sets one lamp at half brightness and checkpoints the settled state. */
@@ -163,5 +165,79 @@ describe('lighting latency simulator', () => {
         (step, index, steps) => index === 0 || steps[index - 1]!.at <= step.at,
       ),
     ).toBe(true);
+  });
+
+  describe('comparing result sets', () => {
+    const checkpoint = (
+      episode: number,
+      brightness = 128,
+    ): CheckpointState => ({
+      episode,
+      label: 'manual',
+      lights: { 'light.h6022': `on:${brightness}:color_temp:2700` },
+      presence: 'confirmed_empty',
+      scene: null,
+      overrides: [],
+    });
+    const run = (
+      overrides: Partial<SimulationResult> = {},
+      episodes = [0, 1],
+    ): SimulationResult =>
+      ({
+        workload: 'train-1',
+        seed: 7,
+        profile: 'fast',
+        cpuScale: 1,
+        checkpoints: episodes.map((episode) => checkpoint(episode)),
+        ...overrides,
+      }) as SimulationResult;
+
+    it('reports no problems and no differences for matching datasets', () => {
+      expect(incompatibilities([run()], [run()])).toEqual([]);
+      expect(checkpointDifferences([run()], [run()])).toEqual([]);
+    });
+
+    it.each([
+      ['profile', { profile: 'slow' }],
+      ['seed', { seed: 8 }],
+      ['CPU scale', { cpuScale: 12 }],
+    ])('rejects a run whose %s differs', (_name, change) => {
+      const problems = incompatibilities([run()], [run(change)]);
+      expect(problems).toHaveLength(2);
+      expect(problems[0]).toContain('missing from candidate');
+      expect(problems[1]).toContain('missing from baseline');
+      expect(() => checkpointDifferences([run()], [run(change)])).toThrow(
+        /not comparable/,
+      );
+    });
+
+    it('rejects missing and extra runs', () => {
+      const other = run({ workload: 'test-1' });
+      expect(incompatibilities([run(), other], [run()])).toEqual([
+        expect.stringContaining('missing from candidate: test-1'),
+      ]);
+      expect(incompatibilities([run()], [run(), other])).toEqual([
+        expect.stringContaining('missing from baseline: test-1'),
+      ]);
+      expect(() => checkpointDifferences([run()], [run(), other])).toThrow();
+    });
+
+    it('rejects missing and extra checkpoints', () => {
+      expect(incompatibilities([run()], [run({}, [0])])).toEqual([
+        expect.stringContaining('checkpoint missing from candidate'),
+      ]);
+      expect(incompatibilities([run({}, [0])], [run()])).toEqual([
+        expect.stringContaining('checkpoint missing from baseline'),
+      ]);
+      expect(() => checkpointDifferences([run()], [run({}, [0])])).toThrow();
+    });
+
+    it('still reports real differences between comparable runs', () => {
+      const changed = run();
+      changed.checkpoints[1] = checkpoint(1, 200);
+      const differences = checkpointDifferences([run()], [changed]);
+      expect(differences).toHaveLength(1);
+      expect(differences[0]?.episode).toBe(1);
+    });
   });
 });

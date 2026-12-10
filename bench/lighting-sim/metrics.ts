@@ -167,7 +167,54 @@ export function checkpointsEqual(
   return true;
 }
 
-/** Checkpoints whose settled light/presence state differs between runs. */
+const runKey = (run: SimulationResult): string =>
+  `${run.workload} (profile ${run.profile}, seed ${run.seed}, cpu-scale ${run.cpuScale})`;
+
+/**
+ * Why two result sets cannot be compared checkpoint by checkpoint: a run in one
+ * set has no run with the same workload, profile, seed and CPU scale in the
+ * other, or the matching runs cover different episodes. Empty when comparable.
+ */
+export function incompatibilities(
+  baseline: readonly SimulationResult[],
+  candidate: readonly SimulationResult[],
+): string[] {
+  const problems: string[] = [];
+  const find = (
+    runs: readonly SimulationResult[],
+    run: SimulationResult,
+  ): SimulationResult | undefined =>
+    runs.find((entry) => runKey(entry) === runKey(run));
+  for (const base of baseline)
+    if (!find(candidate, base))
+      problems.push(`run missing from candidate: ${runKey(base)}`);
+  for (const other of candidate) {
+    const base = find(baseline, other);
+    if (!base) {
+      problems.push(`run missing from baseline: ${runKey(other)}`);
+      continue;
+    }
+    const baseEpisodes = new Set(base.checkpoints.map((c) => c.episode));
+    const otherEpisodes = new Set(other.checkpoints.map((c) => c.episode));
+    for (const episode of baseEpisodes)
+      if (!otherEpisodes.has(episode))
+        problems.push(
+          `checkpoint missing from candidate: ${runKey(other)} episode ${episode}`,
+        );
+    for (const episode of otherEpisodes)
+      if (!baseEpisodes.has(episode))
+        problems.push(
+          `checkpoint missing from baseline: ${runKey(other)} episode ${episode}`,
+        );
+  }
+  return problems;
+}
+
+/**
+ * Checkpoints whose settled light/presence state differs between runs. Throws
+ * when the result sets are not comparable (see `incompatibilities`) instead of
+ * silently comparing only the overlap.
+ */
 export function checkpointDifferences(
   baseline: readonly SimulationResult[],
   candidate: readonly SimulationResult[],
@@ -179,14 +226,14 @@ export function checkpointDifferences(
   baseline: unknown;
   candidate: unknown;
 }> {
+  const problems = incompatibilities(baseline, candidate);
+  if (problems.length > 0)
+    throw new Error(
+      `Result files are not comparable:\n- ${problems.join('\n- ')}`,
+    );
   const differences = [];
   for (const base of baseline) {
-    const other = candidate.find(
-      (result) =>
-        result.workload === base.workload &&
-        result.profile === base.profile &&
-        result.cpuScale === base.cpuScale,
-    );
+    const other = candidate.find((result) => runKey(result) === runKey(base));
     if (!other) continue;
     for (const checkpoint of base.checkpoints) {
       const match = other.checkpoints.find(

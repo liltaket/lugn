@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import {
   checkpointDifferences,
+  incompatibilities,
   segments,
   summarize,
   type SimulationResult,
@@ -64,6 +65,16 @@ for (const key of totalKeys)
   console.log(
     `| ${key} | ${files.map((file) => String(file.summary.totals[key])).join(' | ')} |`,
   );
+for (const file of files.slice(1)) {
+  const problems = incompatibilities(baseline.results, file.results);
+  if (problems.length > 0) {
+    console.error(
+      `\n${file.summary.label} is not comparable with ${baseline.summary.label}:`,
+    );
+    for (const problem of problems) console.error(`- ${problem}`);
+    process.exit(1);
+  }
+}
 console.log('\n### settled checkpoints differing from the first file\n');
 for (const file of files.slice(1)) {
   const differences = checkpointDifferences(baseline.results, file.results);

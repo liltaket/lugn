@@ -27,7 +27,9 @@ npm run bench:lighting -- --label baseline --set all --episodes 100 \
 `bench/run-commits.sh <out> <label>=<commit> ... -- <args>` replays the current
 harness against Lugn source at several commits, and
 `node dist-bench/bench/compare-results.js [--runs=train|test] a.json b.json`
-prints comparison tables. Results and method are in
+prints comparison tables; it exits with an error when the files differ in
+runs (workload, profile, seed, CPU scale) or checkpoints instead of comparing
+only the overlap. Results and method are in
 [the latency report](../docs/optimization/lighting-latency-report.md).
 
 ## Pieces (`bench/lighting-sim/`)
