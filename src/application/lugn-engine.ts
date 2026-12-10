@@ -6485,9 +6485,7 @@ export class LugnEngine {
         this.hasEnforcedLightingTransport(target) ||
         // An active prelight owns its lamps until handoff or restore; an
         // older empty-room retry must not switch them off mid-approach.
-        (this.prelightActive && this.prelightAppliedValues.has(target)) ||
-        (device.availability === 'unavailable' &&
-          mode !== 'confirmed_empty_off')
+        (this.prelightActive && this.prelightAppliedValues.has(target))
       )
         continue;
       const key = this.lightingDeliveryKey(revision, target);

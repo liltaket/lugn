@@ -1037,6 +1037,38 @@ describe('Lugn deterministic lighting slice', () => {
     ).toEqual([]);
   });
 
+  it('still retries the physical off of a lamp that has become unavailable', async () => {
+    const { clock, adapter, engine } = setup();
+    const dispatch = adapter.dispatch.bind(adapter);
+    adapter.dispatch = async (command) => {
+      if (command.target !== 'lighting.ceiling') return dispatch(command);
+      adapter.dispatched.push(structuredClone(command));
+      throw new LightingDeliveryUnknownError('No reply from the lamp');
+    };
+    await engine.handlePresence(presenceChanged('confirmed_empty', 0));
+    engine.state.lighting.devices['lighting.ceiling']!.availability =
+      'unavailable';
+    const before = adapter.dispatched.filter(
+      ({ target }) => target === 'lighting.ceiling',
+    ).length;
+
+    clock.advanceBy(2_000);
+    await flush(12);
+
+    expect(
+      engine.state.commands.filter(
+        ({ reason, target }) =>
+          reason ===
+            'Confirmed empty: retry physical off after uncertain delivery' &&
+          target === 'lighting.ceiling',
+      ),
+    ).not.toEqual([]);
+    expect(
+      adapter.dispatched.filter(({ target }) => target === 'lighting.ceiling')
+        .length,
+    ).toBeGreaterThan(before);
+  });
+
   it('rejects a prelight hold shorter than its maximum duration', () => {
     expect(() =>
       setup({

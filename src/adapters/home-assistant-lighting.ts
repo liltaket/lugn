@@ -337,8 +337,6 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
     const isUnreliableCleverioOff =
       entityId === 'light.cleverio_lb100' && service === 'turn_off';
     const attempts = isUnreliableCleverioOff ? 3 : 1;
-    let accepted = false;
-    let lastUncertainFailure: LightingDeliveryUnknownError | undefined;
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const result = await this.callLightService(
@@ -347,10 +345,7 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
         command.target,
         entityId,
       );
-      if (result.kind === 'accepted') {
-        accepted = true;
-      } else {
-        lastUncertainFailure = result.error;
+      if (result.kind !== 'accepted') {
         if (!isUnreliableCleverioOff) throw result.error;
         // A timeout can happen after the device received the command. For the
         // unreliable Cleverio, send the remaining bounded off attempts anyway.
@@ -362,12 +357,9 @@ export class HomeAssistantLightingAdapter implements LightingAdapter {
           this.clock.setTimeout(resolve, 150),
         );
     }
-
     // HA's Cleverio integration often accepts a service call without timely
     // state feedback. The three idempotent off sends are deliberately
     // fire-and-forget when all responses are ambiguous.
-    if (!accepted && lastUncertainFailure && !isUnreliableCleverioOff)
-      throw lastUncertainFailure;
   }
 
   private async callLightService(
