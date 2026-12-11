@@ -395,6 +395,19 @@ per-LED geometry) is a follow-up.
   broadcast arrived for 60 s while the gateway answers (cause 16; spaced 120 s, doubling
   to an hour). The rejoin 2 s after every flash write (0.1.22 to 0.1.25) is gone: it did
   not cure the loss and cost an outage each time.
+- **Weak link after a reconnect** (2026-12-11, 0.1.29): after a 68 s Wi-Fi outage the lamp
+  associated again at -62 to -75 dBm where it had held -38 to -48, and stayed there for ten
+  hours. It still answered echoes and heard broadcasts, so the gateway, broadcast and
+  receive watchdogs stayed quiet, but UDP control answered 0.4 to 0.7 s late and now and
+  then, and HTTP did not accept connections; Lugn reported the strip as not answering.
+  `POST /reboot` could not get through; a power cycle brought back -47 dBm. The cause of the
+  poor association is not known (a farther access point in a mesh is the likely one). Since
+  0.1.30 `core/linkwatch.h` follows a smoothed RSSI (about 40 s) against the best of the
+  boot (reference after 2 min): 15 dB under for 3 min restarts the station (cause 18, the
+  light untouched; a new association rescans), and if it is still that weak 8 min after the
+  drop began and the lamp is an hour old, it reboots (cause 19). A lamp that boots into a
+  weak spot has no better reference and never acts. Not yet seen in the field: the guard is
+  covered by the host test only.
 - **Slow `/info` answers**: on 0.1.29, 3 of about 240 `GET /info` requests in 20 minutes
   took longer than 2 s (the next one answered normally). Not investigated.
 - **Uploads right after a promotion** (2026-12-08 soaks, 30 KB/s, same image re-uploaded

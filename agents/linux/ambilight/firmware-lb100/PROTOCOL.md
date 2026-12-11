@@ -170,7 +170,9 @@ also while the lamp has stopped receiving broadcasts (README, known issues).
   gateway answers again (arg = s silent), 12 IP back (arg = s without), 13 over-temperature derate, 14 over-temperature cut, 15 cooled down (13 to 15: arg = chip degC × 10),
   16 station restarted for lost broadcast reception (arg = s without a broadcast), 17 a group
   key's replay counter put back (arg = bits 32 to 47 of the bad value; at most one record per
-  10 min).
+  10 min),
+  18 station restarted for a weak link (arg = dB under this boot's best RSSI), 19 reboot for a
+  link that stayed weak (same arg).
 - `GET /calib`, `POST /calib?<key>=<value>&…`: the calibration (README "Calibration"):
   `period`, `d0_r|g|b|cw|ww`, `cap_*`, `total_cap`, `floor`, `split_on`, `split_off`,
   `gamma` (×100), `wb_r|g|b`, `lum_cw`, `lum_ww`, `cold_k`, `warm_k`, `lum_norm`,
