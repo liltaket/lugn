@@ -1,0 +1,43 @@
+# Copy to ~/.config/lugn-macos-agent/config.toml and chmod 600.
+# Unique per computer. Letters/digits first, then letters/digits/_/-; max 64.
+device_id = "macbook"
+mqtt_host = "192.168.1.10"
+mqtt_port = 1883
+# mqtt_username = "macbook-agent"
+# Prefer LUGN_MQTT_PASSWORD in ~/.config/lugn-macos-agent/environment (mode 0600).
+# mqtt_password = "replace-in-your-private-config-only"
+topic_prefix = "lugn/computers"
+
+# Seconds between heartbeats while awake at home. Lugn's maxAgeMs for this
+# computer should be at least three times this (180000 for 60).
+heartbeat_secs = 60
+# No keyboard or pointer input for this many seconds means `idle`.
+idle_secs = 300
+# While idle (screen on, unlocked) the agent looks for returning input this often.
+idle_resume_secs = 5
+# A burst of changes (app switch + audio + media) becomes one publication.
+debounce_ms = 300
+
+# Exact bundle identifiers, case sensitive. Leave empty until verified locally
+# (`osascript -e 'id of app "Name"'`).
+gaming_app_ids = []
+video_app_ids = []
+music_app_ids = []
+
+# Keep-awake utilities and the like: their "keep the display on" assertion does
+# not count as somebody watching. Process names, case-insensitive.
+ignore_idle_blockers = []
+
+# Publish whether a camera or microphone is in use. Booleans only.
+report_camera_microphone = true
+
+# Where "home" is. Without subnets the agent never goes passive on its own.
+# Away from home the agent publishes `offline`, drops the broker connection and
+# stops every collector; it wakes on a network change.
+[home]
+subnets = ["192.168.1.0/24"]
+# Optional: the default gateway must also be one of these (a stranger's router
+# on the same private range is then not "home").
+# gateways = ["192.168.1.1"]
+# Leaving the home network must last this long before going passive.
+away_grace_secs = 60

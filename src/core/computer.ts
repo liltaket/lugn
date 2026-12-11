@@ -150,6 +150,24 @@ export type ComputerVisibleApplication = z.infer<
   typeof ComputerVisibleApplicationSchema
 >;
 
+/** Machine facts a desktop agent may add. null is unknown, never false. */
+export const ComputerDeviceSchema = z.object({
+  platform: z.string(),
+  form: z.enum(['laptop', 'desktop']).nullable(),
+  displayAwake: z.boolean().nullable(),
+  lidClosed: z.boolean().nullable(),
+  externalDisplays: z.number().int().nonnegative().nullable(),
+  powerSource: z.enum(['ac', 'battery']).nullable(),
+  batteryPercent: z.number().int().min(0).max(100).nullable(),
+  batteryCharging: z.boolean().nullable(),
+  /** Age of the last keyboard or pointer input when the agent sampled it. */
+  inputIdleMs: z.number().int().nonnegative().nullable(),
+  cameraInUse: z.boolean().nullable(),
+  microphoneInUse: z.boolean().nullable(),
+  atHome: z.boolean().nullable(),
+});
+export type ComputerDevice = z.infer<typeof ComputerDeviceSchema>;
+
 /** Readings describe the computer, never physical room occupancy or user intent. */
 export const ComputerReadingsSchema = z.object({
   networkOnline: z.boolean().nullable(),
@@ -168,6 +186,7 @@ export const ComputerReadingsSchema = z.object({
     .nullable(),
   media: z.array(ComputerMediaSchema).max(64).nullable(),
   /** Present only when the agent collects it; absent means unknown. */
+  device: ComputerDeviceSchema.optional(),
   browser: ComputerBrowserSchema.nullable().optional(),
   visibleApplications: z
     .array(ComputerVisibleApplicationSchema)

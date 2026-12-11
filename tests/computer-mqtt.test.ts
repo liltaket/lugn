@@ -105,6 +105,37 @@ function setup(maxAgeMs = 5_000) {
 }
 
 describe('ComputerMqttAdapter v1', () => {
+  it('reads the optional device block and treats a malformed one as unknown', () => {
+    const { state, availability, last } = setup();
+    availability();
+    const withDevice = fixture('state-device');
+    state({
+      observations: withDevice['observations'],
+    });
+    expect(last().observed.device).toEqual({
+      platform: 'macos',
+      form: 'laptop',
+      displayAwake: true,
+      lidClosed: false,
+      externalDisplays: 1,
+      powerSource: 'ac',
+      batteryPercent: 80,
+      batteryCharging: false,
+      inputIdleMs: 4200,
+      cameraInUse: false,
+      microphoneInUse: false,
+      atHome: true,
+    });
+    // A device block that breaks the contract is unknown; the rest still counts.
+    const observations = withDevice['observations'] as Record<string, unknown>;
+    state({
+      sequence: 3,
+      observations: { ...observations, device: { platform: 7 } },
+    });
+    expect(last().observed.device).toBeUndefined();
+    expect(last().observed.networkOnline).toBe(true);
+  });
+
   it('reads the optional browser and window blocks without trusting a malformed one', () => {
     const { state, availability, last } = setup();
     availability();

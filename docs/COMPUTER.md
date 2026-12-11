@@ -128,6 +128,25 @@ events. Engine/stream and composed-runtime checks cover API delivery and
 observation-only behavior. Hardware and real-broker interoperability should be
 verified with the companion Linux agent before marking the Draft PR ready.
 
+## A Mac as a computer
+
+The [macOS agent](../agents/macos/README.md) publishes the same protocol for a MacBook
+or iMac and adds the optional `observations.device` block (see the protocol README):
+display awake, lid, power source, battery, seconds since the last input, camera and
+microphone in use as booleans, and whether the Mac is on the home network. Configure it
+like any other computer, with a `maxAgeMs` of at least three heartbeats (the Mac heartbeat
+is 60 s):
+
+```json
+{ "deviceId": "macbook", "baseTopic": "lugn/computers", "maxAgeMs": 180000 }
+```
+
+The agent goes passive when the Mac sleeps or leaves the home network and publishes
+`offline` first, so Lugn sees "not available", never stale readings. The device block
+appears as `state.computer.devices[deviceId].observed.device` (absent from agents that do not
+send it; unknown fields stay `null`). It is context only: this change does not make
+Lugn act on it, and a laptop being in use is not evidence that someone is in the room.
+
 ## Browser and window context
 
 Optionally the Linux agent adds two blocks to its state: `browser` (from a small
