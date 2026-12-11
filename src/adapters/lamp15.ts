@@ -159,6 +159,12 @@ export const Lamp15ConfigSchema = z
             rise_ms: z.number().int().min(0).max(2000).optional(),
             fall_ms: z.number().int().min(0).max(2000).optional(),
             tick_hz: z.number().int().min(100).max(400).optional(),
+            /**
+             * The lamp's fade curve for timed changes (firmware 1.1.0):
+             * `smooth` (the firmware default) eases in and out, `linear` is
+             * the older straight ramp. Loading a profile keeps it.
+             */
+            fade: z.enum(['smooth', 'linear']).optional(),
           })
           .strict()
           .optional(),
