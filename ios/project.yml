@@ -1,0 +1,102 @@
+# XcodeGen spec for the Lugn iOS app. Generate with `xcodegen generate`
+# (see README.md). Lugn.xcodeproj is generated and not committed.
+name: Lugn
+
+options:
+  bundleIdPrefix: se.lugn
+  deploymentTarget:
+    iOS: '26.0'
+  developmentLanguage: sv
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+    DEAD_CODE_STRIPPING: YES
+    TARGETED_DEVICE_FAMILY: '1'
+
+packages:
+  LugnKit:
+    path: Packages/LugnKit
+  LugnDesign:
+    path: Packages/LugnDesign
+  LugnSignals:
+    path: Packages/LugnSignals
+  LugnSelf:
+    path: Packages/LugnSelf
+
+targets:
+  Lugn:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - Lugn.entitlements
+      - path: Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: LugnKit
+      - package: LugnDesign
+      - package: LugnSignals
+      - package: LugnSelf
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LUGN_BUNDLE_ID)
+        PRODUCT_NAME: Lugn
+        # Hand-written plist (same for Debug and Release): NSAllowsLocalNetworking,
+        # Local Network and camera usage strings, the lugn:// URL scheme.
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Lugn.entitlements
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        STRING_CATALOG_GENERATE_SYMBOLS: NO
+
+  LugnTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: LugnTests
+      - path: Fixtures
+        type: folder
+        buildPhase: resources
+    # Hosted by the app: the packages are linked once (into Lugn) and the
+    # tests reach the app's copy and view models with `@testable import Lugn`.
+    dependencies:
+      - target: Lugn
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: se.lugn.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Lugn.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Lugn
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  Lugn:
+    build:
+      targets:
+        Lugn: all
+        LugnTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - LugnTests
+        - package: LugnSignals/LugnSignalsTests
+        - package: LugnSelf/LugnSelfTests
+    archive:
+      config: Release

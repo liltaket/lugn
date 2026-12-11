@@ -1,0 +1,59 @@
+{
+  "timeZone": "Europe/Stockholm",
+  "days": [
+    {
+      "date": "2026-11-17",
+      "sleep": {
+        "start": 1794782400000,
+        "end": 1794809100000,
+        "asleepSeconds": 25260,
+        "inBedSeconds": 26700,
+        "stages": {
+          "awake": 900,
+          "rem": 5940,
+          "core": 13320,
+          "deep": 6000,
+          "unspecified": 0
+        },
+        "source": "Apple Watch"
+      },
+      "activity": {
+        "steps": 8412,
+        "activeEnergyKcal": 387,
+        "distanceMeters": 6225,
+        "source": "health"
+      },
+      "heart": {
+        "restingBpm": 55,
+        "variabilityMs": 48,
+        "lowBpm": 47,
+        "highBpm": 141
+      },
+      "metrics": {
+        "respiratoryRate": {
+          "value": 14.2,
+          "low": 12.5,
+          "high": 16
+        },
+        "wristTemperature": {
+          "value": 35.62,
+          "low": 35.62,
+          "high": 35.62
+        },
+        "daylight": {
+          "value": 42
+        }
+      },
+      "workouts": [
+        {
+          "id": "8e1f3a52-6c1d-4b7e-9a0f-2d4c5b6a7e8f",
+          "kind": "running",
+          "start": 1794843900000,
+          "durationSeconds": 1920,
+          "energyKcal": 340,
+          "distanceMeters": 5400
+        }
+      ]
+    }
+  ]
+}

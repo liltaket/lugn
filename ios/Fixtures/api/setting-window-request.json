@@ -1,0 +1,37 @@
+{
+  "requestId": "8d9e5f43-be6f-4081-8c93-a4b5c6d7e8f9",
+  "command": "settings.window",
+  "input": {
+    "settings": {
+      "presenceMode": "always",
+      "brightness": 45,
+      "maxSunElevation": 6,
+      "twilight": {
+        "brightness": 90
+      },
+      "quiet": {
+        "from": "23:00"
+      },
+      "season": {
+        "enabled": true,
+        "from": "11-20",
+        "to": "01-13",
+        "effects": ["Classic Christmas", "Winter Twilight", "Candy Cane"],
+        "intervalSeconds": 600,
+        "brightness": 65,
+        "twilight": {
+          "brightness": 95
+        },
+        "switches": [
+          {
+            "id": "switch.window_candles",
+            "mode": "times",
+            "on": "15:30",
+            "off": "23:30"
+          }
+        ]
+      }
+    },
+    "expectedGeneration": "1a433c6d-4442-4f4b-9a2c-5f44cf83c69b"
+  }
+}

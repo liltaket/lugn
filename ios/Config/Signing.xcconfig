@@ -1,0 +1,14 @@
+// Signing. Simulator builds need nothing here.
+//
+// For a device build with a free personal team, create Config/Local.xcconfig
+// (gitignored) containing:
+//   DEVELOPMENT_TEAM = <your team id>
+// and, only if Apple says the bundle id is taken,
+//   LUGN_BUNDLE_ID = <your own id>
+// Do not add capabilities that need the paid Developer Program (push, iCloud,
+// WeatherKit, Siri; see README.md).
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+LUGN_BUNDLE_ID = se.lugn.app
+
+#include? "Local.xcconfig"

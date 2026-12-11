@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Walk from home 600 m north (about 7 min at 1.4 m/s) and stay: one geofence exit. -->
+<gpx version="1.1" creator="Lugn" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>leave-home</name></metadata>
+  <wpt lat="59.329300" lon="18.068600"><time>2026-11-16T17:00:00Z</time></wpt>
+  <wpt lat="59.329300" lon="18.068600"><time>2026-11-16T17:01:00Z</time></wpt>
+  <wpt lat="59.329750" lon="18.068600"><time>2026-11-16T17:01:36Z</time></wpt>
+  <wpt lat="59.330200" lon="18.068600"><time>2026-11-16T17:02:12Z</time></wpt>
+  <wpt lat="59.330650" lon="18.068600"><time>2026-11-16T17:02:48Z</time></wpt>
+  <wpt lat="59.331100" lon="18.068600"><time>2026-11-16T17:03:24Z</time></wpt>
+  <wpt lat="59.331550" lon="18.068600"><time>2026-11-16T17:04:00Z</time></wpt>
+  <wpt lat="59.332000" lon="18.068600"><time>2026-11-16T17:04:36Z</time></wpt>
+  <wpt lat="59.332450" lon="18.068600"><time>2026-11-16T17:05:12Z</time></wpt>
+  <wpt lat="59.332900" lon="18.068600"><time>2026-11-16T17:05:48Z</time></wpt>
+  <wpt lat="59.333350" lon="18.068600"><time>2026-11-16T17:06:24Z</time></wpt>
+  <wpt lat="59.333800" lon="18.068600"><time>2026-11-16T17:07:00Z</time></wpt>
+  <wpt lat="59.334250" lon="18.068600"><time>2026-11-16T17:07:36Z</time></wpt>
+  <wpt lat="59.334700" lon="18.068600"><time>2026-11-16T17:08:12Z</time></wpt>
+  <wpt lat="59.334700" lon="18.068600"><time>2026-11-16T17:18:12Z</time></wpt>
+</gpx>

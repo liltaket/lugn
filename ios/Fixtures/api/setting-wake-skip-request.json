@@ -1,0 +1,7 @@
+{
+  "requestId": "d1d29387-e2a3-44c5-a0d7-e8f90a1b2c3d",
+  "command": "settings.wakeSkip",
+  "input": {
+    "expectedGeneration": "2b408c10-39f0-46bc-a6ca-87bc6a6f4839"
+  }
+}

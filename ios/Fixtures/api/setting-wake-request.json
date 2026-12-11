@@ -1,0 +1,34 @@
+{
+  "requestId": "c0c18276-d192-43b4-9fc6-d7e8f90a1b2c",
+  "command": "settings.wake",
+  "input": {
+    "settings": {
+      "schedule": {
+        "enabled": true,
+        "days": ["06:45", "06:45", "06:45", "06:45", "07:30", null, "09:00"]
+      },
+      "mode": "auto",
+      "light": {
+        "targets": null,
+        "brightness": 60,
+        "colorTemperature": 2700,
+        "sunriseMinutes": 25,
+        "timing": "reach"
+      },
+      "music": {
+        "enabled": true,
+        "at": "wake",
+        "offsetMinutes": 5,
+        "volume": 0.18
+      },
+      "rules": {
+        "requireOccupied": true,
+        "graceMinutes": 10
+      },
+      "night": {
+        "fadeMinutes": 15
+      }
+    },
+    "expectedGeneration": "55543322-b0e1-433e-b1de-95b7f44b1764"
+  }
+}

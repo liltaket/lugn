@@ -1,0 +1,121 @@
+{
+  "requestId": "5a7b3c21-9c4d-4e6f-8a71-8293a4b5c6d7",
+  "command": "settings.quick",
+  "status": "accepted",
+  "result": {
+    "quick": [
+      {
+        "id": "exitGrace",
+        "label": "Släck när rummet är tomt",
+        "kind": "choice",
+        "value": 120,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Direkt"
+          },
+          {
+            "value": 30,
+            "label": "30 sek"
+          },
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          }
+        ]
+      },
+      {
+        "id": "displaySleep",
+        "label": "Datorskärmen släcks efter",
+        "kind": "choice",
+        "value": 120,
+        "choices": [
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          },
+          {
+            "value": 900,
+            "label": "15 min"
+          },
+          {
+            "value": 1800,
+            "label": "30 min"
+          }
+        ]
+      },
+      {
+        "id": "airPpm",
+        "label": "Påminn om att vädra",
+        "kind": "choice",
+        "value": 1000,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Av"
+          },
+          {
+            "value": 800,
+            "label": "800 ppm"
+          },
+          {
+            "value": 1000,
+            "label": "1000 ppm"
+          },
+          {
+            "value": 1200,
+            "label": "1200 ppm"
+          },
+          {
+            "value": 1500,
+            "label": "1500 ppm"
+          }
+        ]
+      },
+      {
+        "id": "chime",
+        "label": "Ljud när någon går in eller ut",
+        "kind": "toggle",
+        "value": false
+      },
+      {
+        "id": "film",
+        "label": "Dimma skärmarna vid film",
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "id": "away",
+        "label": "Mörka skärmar när ingen är hemma",
+        "kind": "toggle",
+        "value": true
+      }
+    ]
+  },
+  "revision": 22,
+  "replayed": false
+}

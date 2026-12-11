@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Cross the 150 m home circle back and forth: exercises dedupe; expect at most a few edges, never two in a row with the same transition. -->
+<gpx version="1.1" creator="Lugn" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>edge-wobble</name></metadata>
+  <wpt lat="59.329300" lon="18.068600"><time>2026-11-16T17:00:00Z</time></wpt>
+  <wpt lat="59.330900" lon="18.068600"><time>2026-11-16T17:00:45Z</time></wpt>
+  <wpt lat="59.330500" lon="18.068600"><time>2026-11-16T17:01:30Z</time></wpt>
+  <wpt lat="59.330900" lon="18.068600"><time>2026-11-16T17:02:15Z</time></wpt>
+  <wpt lat="59.330500" lon="18.068600"><time>2026-11-16T17:03:00Z</time></wpt>
+  <wpt lat="59.330900" lon="18.068600"><time>2026-11-16T17:03:45Z</time></wpt>
+  <wpt lat="59.330500" lon="18.068600"><time>2026-11-16T17:04:30Z</time></wpt>
+  <wpt lat="59.330900" lon="18.068600"><time>2026-11-16T17:05:15Z</time></wpt>
+  <wpt lat="59.330500" lon="18.068600"><time>2026-11-16T17:06:00Z</time></wpt>
+</gpx>
