@@ -38,6 +38,9 @@ enum {
                        // restarted (no reboot); arg = seconds without one
     EV_PN_FIX,         // a group key's replay counter held an implausible value and was put back
                        // (at most one entry per 10 min, /info counts all); arg = its bits 32-47
+    EV_LINK_WEAK,      // RSSI LW_DROP_DB or more under this boot's best for LW_RESTART_S: station
+                       // restarted (no reboot); arg = dB under the best
+    EV_LINK_DEAD,      // still that weak LW_REBOOT_S after it began: reboot; arg = dB under the best
 };
 
 typedef struct {

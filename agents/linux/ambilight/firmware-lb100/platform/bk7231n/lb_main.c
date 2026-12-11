@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "evlog.h"
+#include "linkwatch.h"
 #include "flash_map.h"
 #include "lamp.h"
 #include "proto.h"
@@ -1460,6 +1461,8 @@ static void supervisor_task(beken_thread_arg_t arg)
     uint32_t last_garp = 0;                         // last gratuitous ARP (0: announce now)
     uint32_t sta_planned_ms = 0;                    // a rejoin we started: its outage is not logged
     uint32_t mac_resets_seen = 0;                   // s_mac_resets as last seen (timestamps the change)
+    lw_t lw;                                        // weak-link watchdog (core/linkwatch.h)
+    lw_init(&lw);
     uint32_t bc_seen = 0, bc_last_n = 0;            // last group-addressed frame (supervisor clock), count then
     uint32_t bc_heal_ms = 0, bc_heal_gap_s = BC_HEAL_GAP_S;   // last broadcast heal, current spacing
     for (;;) {
@@ -1645,6 +1648,17 @@ static void supervisor_task(beken_thread_arg_t arg)
         if (s_has_ip && (ms - last_rssi) / 1000u >= RSSI_EVERY_S) {
             last_rssi = ms;
             rssi_refresh();                  // up to 5 s if the Wi-Fi core is stuck (watchdog 8 s)
+            // A link that came back far weaker than it was (seen: -40 -> -65 dBm for ten hours,
+            // control and HTTP nearly dead, echoes and broadcasts fine): rejoin, then reboot.
+            lw_action_t lwa = busy ? LW_NONE : lw_feed(&lw, s_rssi, ms / 1000u);
+            if (lwa == LW_RESTART) {
+                bk_printf("lb100: link %d dB under its best, rejoining\r\n", lw_drop_db(&lw));
+                ev_log(EV_LINK_WEAK, (uint32_t)lw_drop_db(&lw));
+                s_rejoin_req = true;         // handled at the top of the next round
+            } else if (lwa == LW_REBOOT) {
+                bk_printf("lb100: link still %d dB under its best, rebooting\r\n", lw_drop_db(&lw));
+                reboot_for(EV_LINK_DEAD, (uint32_t)lw_drop_db(&lw));
+            }
         }
         if (ms - last_beacon >= 5000) {
             last_beacon = ms;
