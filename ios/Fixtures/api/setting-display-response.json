@@ -1,0 +1,42 @@
+{
+  "requestId": "6b8c4d32-ad5e-4f70-9b82-93a4b5c6d7e8",
+  "command": "settings.display",
+  "status": "accepted",
+  "result": {
+    "display": {
+      "generation": "32b77dba-df1c-4425-910a-7af2b034dd73",
+      "computers": [
+        {
+          "deviceId": "desktop",
+          "settings": {
+            "enabled": true,
+            "offAfterEmptyMs": 300000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "defaults": {
+            "enabled": true,
+            "offAfterEmptyMs": 120000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "customized": true
+        }
+      ]
+    }
+  },
+  "revision": 22,
+  "replayed": false
+}

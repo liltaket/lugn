@@ -1,0 +1,8 @@
+{
+  "requestId": "e2e3a498-f3b4-45d6-b1e8-f90a1b2c3d4e",
+  "command": "settings.wakeUnskip",
+  "input": {
+    "date": "2026-11-17",
+    "expectedGeneration": "108df445-e75c-4143-9c68-70513d725a56"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "requestId": "7c9d4e54-bd6f-4081-9a93-a4b5c6d7e8f0",
+  "command": "settings.lampMode",
+  "input": {
+    "lightId": "lighting.ceiling",
+    "hold": "music",
+    "game": true,
+    "area": "weighted",
+    "beat": 2
+  }
+}

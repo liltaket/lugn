@@ -1,0 +1,20 @@
+{
+  "requestId": "6b8c4d32-ad5e-4f70-9b82-93a4b5c6d7e8",
+  "command": "settings.display",
+  "input": {
+    "deviceId": "desktop",
+    "settings": {
+      "enabled": true,
+      "offAfterEmptyMs": 300000,
+      "ensureOffWhenAway": true,
+      "wakeOnEntry": true,
+      "wakeInQuietHours": false,
+      "quietWakeMaxAbsenceMs": 1200000,
+      "inhibitOnActivity": true,
+      "activeInhibitMaxMs": 3600000,
+      "idleSleepAfterMs": null,
+      "ignoreIdleBlockers": []
+    },
+    "expectedGeneration": "798c5dd4-ddc1-4664-8dd1-fd88e00d1ec6"
+  }
+}

@@ -1,0 +1,1189 @@
+{
+  "apiVersion": 1,
+  "instanceId": "f1x7e5a3c0de",
+  "revision": 32,
+  "generatedAt": 1794853803000,
+  "presence": {
+    "state": "occupied",
+    "personCount": 1,
+    "exitPending": null,
+    "continuityExpiresAt": null,
+    "home": {
+      "state": "home",
+      "observedAt": 1794853800000
+    }
+  },
+  "session": {
+    "state": "active",
+    "startedAt": 1794853800000,
+    "expiresAt": null
+  },
+  "lighting": {
+    "currentSceneId": "scene.soft_light",
+    "sceneRevision": 1,
+    "scenes": [
+      {
+        "id": "scene.cozy",
+        "name": "Cozy",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.movie",
+        "name": "Movie",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.all_off",
+        "name": "Helt släckt",
+        "icon": "power",
+        "canEdit": false,
+        "allOff": true
+      },
+      {
+        "id": "scene.everyday_light",
+        "name": "Vardagsljus",
+        "icon": "sun",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.soft_light",
+        "name": "Mysljus",
+        "icon": "moon",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.focus_light",
+        "name": "Fokus",
+        "icon": "desk-lamp",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.movie_light",
+        "name": "Filmkväll",
+        "icon": "film",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.music",
+        "name": "Musik",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.dynamic",
+        "name": "Dynamisk",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.custom_bdea2a1a-5be3-4955-b3fe-9348b84f6477",
+        "name": "Läslampa",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      }
+    ],
+    "lights": [
+      {
+        "id": "lighting.bed",
+        "name": "Bed",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 12,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 12,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.ceiling",
+        "name": "Ceiling",
+        "availability": "available",
+        "observed": {
+          "power": false,
+          "brightness": null,
+          "colorTemperature": null,
+          "rgb": null
+        },
+        "intent": {
+          "power": false,
+          "brightness": 0,
+          "colorTemperature": 2700,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.desk",
+        "name": "Desk",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 35,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 35,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": ["brightness"],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.window",
+        "name": "Window",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 45,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 45,
+          "colorTemperature": 2200,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      }
+    ]
+  },
+  "music": {
+    "targets": [
+      {
+        "id": "music.room",
+        "availability": "available",
+        "observedAt": 1794853800000,
+        "observed": {
+          "playback": "playing",
+          "volume": 0.24,
+          "source": "Spotify",
+          "title": "Exempelspår",
+          "artist": "Exempelartist",
+          "album": null
+        },
+        "allowedSources": ["Spotify", "Optical"],
+        "presets": ["spotify_dj", "optical"],
+        "volume": {
+          "controller": "lugn",
+          "mode": "auto",
+          "policyEnabled": true,
+          "policyActive": false,
+          "activityReason": "fade_active",
+          "target": 0.3,
+          "effectiveTarget": 0.3
+        },
+        "playback": {
+          "activityReason": "awaiting_new_entry",
+          "quietHours": false,
+          "manualPause": false,
+          "entryEligible": false,
+          "resumeExpiresAt": null
+        },
+        "fade": {
+          "targetVolume": 0.3,
+          "status": "active"
+        }
+      }
+    ]
+  },
+  "routines": {
+    "generation": "9d2a5b57-6e6b-46de-9e6c-5a75d16ae6f3",
+    "next": [
+      {
+        "routineId": "bedtime-morning",
+        "name": "God morgon",
+        "kind": "good_morning",
+        "at": 1794894000000
+      }
+    ],
+    "running": [],
+    "bedtime": {
+      "nightAvailable": true,
+      "morningAvailable": true,
+      "musicAvailable": true,
+      "plan": {
+        "at": 1794894000000,
+        "time": "07:00",
+        "mode": "auto",
+        "music": false
+      },
+      "ready": null
+    }
+  },
+  "environment": {
+    "temperature": {
+      "value": 21.4,
+      "unit": "°C",
+      "observedAt": 1794853800000
+    },
+    "humidity": {
+      "value": 38,
+      "unit": "%",
+      "observedAt": 1794853800000
+    },
+    "co2": {
+      "value": 612,
+      "unit": "ppm",
+      "observedAt": 1794853800000
+    },
+    "pm25": {
+      "value": null,
+      "unit": "µg/m³",
+      "observedAt": null
+    }
+  },
+  "suggestions": [],
+  "computer": [],
+  "phone": {
+    "devices": [
+      {
+        "deviceId": "dev_5iykwjobkrdjpspc",
+        "name": "Lisas iPhone",
+        "lastSeenAt": 1794853803000,
+        "signals": {
+          "app": {
+            "observedAt": 1794853743000,
+            "receivedAt": 1794853803000,
+            "fresh": true,
+            "state": "foreground"
+          },
+          "geofence": {
+            "home": {
+              "observedAt": 1794853683000,
+              "receivedAt": 1794853803000,
+              "fresh": true,
+              "inside": true
+            }
+          },
+          "power": {
+            "observedAt": 1794853743000,
+            "receivedAt": 1794853803000,
+            "fresh": true,
+            "charging": true,
+            "batteryLevel": 0.62
+          },
+          "focus": {
+            "observedAt": 1794853773000,
+            "receivedAt": 1794853803000,
+            "fresh": true,
+            "mode": "none"
+          },
+          "wakeAlarm": {
+            "observedAt": 1794853773000,
+            "receivedAt": 1794853803000,
+            "fresh": true,
+            "at": 1794895200000,
+            "source": "sleep_schedule"
+          },
+          "motion": null,
+          "network": null
+        }
+      }
+    ],
+    "facts": {
+      "wakeAlarm": {
+        "at": 1794895200000,
+        "deviceId": "dev_5iykwjobkrdjpspc",
+        "observedAt": 1794853773000
+      },
+      "focus": {
+        "mode": "none",
+        "deviceId": "dev_5iykwjobkrdjpspc",
+        "observedAt": 1794853773000
+      },
+      "charging": {
+        "charging": true,
+        "deviceId": "dev_5iykwjobkrdjpspc",
+        "observedAt": 1794853743000
+      }
+    }
+  },
+  "health": {
+    "status": "ok",
+    "integrations": {
+      "home_assistant": "connected",
+      "mqtt": "connected"
+    }
+  },
+  "why": [
+    {
+      "id": "d20",
+      "at": 1794853803000,
+      "domain": "lighting",
+      "outcome": "observed",
+      "text": "Respekterar manuell ändring: Desk",
+      "trigger": "Manuellt",
+      "conditions": ["Ändringen kom inte från Lugn"]
+    },
+    {
+      "id": "d10",
+      "at": 1794853801000,
+      "domain": "lighting",
+      "outcome": "acted",
+      "text": "Valde Mysljus",
+      "trigger": "Telefon",
+      "conditions": []
+    },
+    {
+      "id": "m1794853800000-music.room-playback",
+      "at": 1794853800000,
+      "domain": "music",
+      "outcome": "skipped",
+      "text": "Startar musik vid nästa nya entré",
+      "trigger": null,
+      "conditions": ["music.room", "awaiting_new_entry"]
+    },
+    {
+      "id": "d8",
+      "at": 1794853800000,
+      "domain": "presence",
+      "outcome": "acted",
+      "text": "Tände: någon kom in",
+      "trigger": "Närvarosensor",
+      "conditions": ["Sensorn bekräftade upptaget rum"]
+    },
+    {
+      "id": "d0",
+      "at": 1794853800000,
+      "domain": "home",
+      "outcome": "observed",
+      "text": "Hemma enligt Home Assistant",
+      "trigger": "Home Assistant",
+      "conditions": []
+    }
+  ],
+  "settings": {
+    "quick": [
+      {
+        "id": "exitGrace",
+        "label": "Släck när rummet är tomt",
+        "kind": "choice",
+        "value": 120,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Direkt"
+          },
+          {
+            "value": 30,
+            "label": "30 sek"
+          },
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          }
+        ]
+      },
+      {
+        "id": "displaySleep",
+        "label": "Datorskärmen släcks efter",
+        "kind": "choice",
+        "value": 300,
+        "choices": [
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          },
+          {
+            "value": 900,
+            "label": "15 min"
+          },
+          {
+            "value": 1800,
+            "label": "30 min"
+          }
+        ]
+      },
+      {
+        "id": "airPpm",
+        "label": "Påminn om att vädra",
+        "kind": "choice",
+        "value": 1000,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Av"
+          },
+          {
+            "value": 800,
+            "label": "800 ppm"
+          },
+          {
+            "value": 1000,
+            "label": "1000 ppm"
+          },
+          {
+            "value": 1200,
+            "label": "1200 ppm"
+          },
+          {
+            "value": 1500,
+            "label": "1500 ppm"
+          }
+        ]
+      },
+      {
+        "id": "chime",
+        "label": "Ljud när någon går in eller ut",
+        "kind": "toggle",
+        "value": false
+      },
+      {
+        "id": "film",
+        "label": "Dimma skärmarna vid film",
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "id": "away",
+        "label": "Mörka skärmar när ingen är hemma",
+        "kind": "toggle",
+        "value": true
+      }
+    ],
+    "display": {
+      "generation": "d1b596a7-f51c-42e4-bd68-587c439e92f6",
+      "computers": [
+        {
+          "deviceId": "desktop",
+          "settings": {
+            "enabled": true,
+            "offAfterEmptyMs": 300000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "defaults": {
+            "enabled": true,
+            "offAfterEmptyMs": 120000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "customized": true
+        }
+      ]
+    },
+    "musicVolume": {
+      "editable": true,
+      "settings": {
+        "enabled": true,
+        "autoBaseVolumes": {},
+        "opticalOffsets": {},
+        "passiveMultiPersonReductionEnabled": false,
+        "dailyCurve": [
+          {
+            "minute": 0,
+            "offset": -0.15
+          },
+          {
+            "minute": 360,
+            "offset": 0
+          },
+          {
+            "minute": 1320,
+            "offset": 0
+          },
+          {
+            "minute": 1440,
+            "offset": -0.15
+          }
+        ],
+        "personOffset": -0.1,
+        "minimum": 0.05,
+        "maximum": 0.8
+      }
+    },
+    "scenes": [
+      {
+        "sceneId": "scene.cozy",
+        "name": "Cozy",
+        "generation": "nnSibP3kRRcjfzXftbstFi",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 60,
+            "colorTemperature": 2400
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 30,
+            "colorTemperature": 2400
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.movie",
+        "name": "Movie",
+        "generation": "eLfqety0sVFKD3pj8lojj2",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 18,
+            "colorTemperature": 2200
+          },
+          "lighting.desk": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.everyday_light",
+        "name": "Vardagsljus",
+        "generation": "vrpS5YHmjdJmoY9qpYXfSK",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.soft_light",
+        "name": "Mysljus",
+        "generation": "2DelQuwSjxRoxRr6QCsowO",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 30,
+            "colorTemperature": 2200
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 12,
+            "colorTemperature": 2200
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 12,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.focus_light",
+        "name": "Fokus",
+        "generation": "gCUEaM_1BBb8WW7SYJQ_IQ",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.movie_light",
+        "name": "Filmkväll",
+        "generation": "mmqn_j81LIvGa-Ic1V1aAL",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.music",
+        "name": "Musik",
+        "generation": "Pr3cIS_TpgU2yl4NaVlQXf",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          }
+        },
+        "effects": false,
+        "dynamic": true,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.dynamic",
+        "name": "Dynamisk",
+        "generation": "uPfcgJbyxWH8oVox05xQWF",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": false,
+        "dynamic": true,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.custom_bdea2a1a-5be3-4955-b3fe-9348b84f6477",
+        "name": "Läslampa",
+        "generation": "anQvqwxlLDDhRzMf55pU6J",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 70,
+            "colorTemperature": 3000
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 40
+          }
+        },
+        "effects": true,
+        "dynamic": false,
+        "govee": {
+          "lighting.window": {
+            "effect": "Winter Twilight"
+          }
+        },
+        "deletable": true
+      }
+    ],
+    "window": {
+      "target": "lighting.window",
+      "generation": "e91a2144-1a21-439a-805c-f5e1a1b356d7",
+      "editable": true,
+      "settings": {
+        "presenceMode": "always",
+        "brightness": 45,
+        "maxSunElevation": 6,
+        "twilight": {
+          "brightness": 90
+        },
+        "quiet": {
+          "from": "23:00"
+        },
+        "season": {
+          "enabled": true,
+          "from": "11-20",
+          "to": "01-13",
+          "effects": ["Classic Christmas", "Winter Twilight", "Candy Cane"],
+          "intervalSeconds": 600,
+          "brightness": 65,
+          "twilight": {
+            "brightness": 95
+          },
+          "switches": [
+            {
+              "id": "switch.window_candles",
+              "mode": "times",
+              "on": "15:30",
+              "off": "23:30"
+            }
+          ]
+        }
+      },
+      "defaults": {
+        "presenceMode": "always",
+        "brightness": 50,
+        "maxSunElevation": 6,
+        "twilight": {
+          "brightness": 90
+        },
+        "quiet": {
+          "from": "23:30"
+        },
+        "season": {
+          "enabled": true,
+          "from": "11-20",
+          "to": "01-13",
+          "effects": ["Classic Christmas", "Candy Cane", "Santa Hat"],
+          "intervalSeconds": 600,
+          "brightness": 65,
+          "twilight": {
+            "brightness": 95
+          },
+          "switches": [
+            {
+              "id": "switch.window_candles",
+              "mode": "window",
+              "on": null,
+              "off": null
+            }
+          ]
+        }
+      },
+      "customized": true,
+      "effectsAvailable": [
+        "Classic Christmas",
+        "Candy Cane",
+        "Santa Hat",
+        "Winter Twilight",
+        "Aurora"
+      ],
+      "quietResumeElevation": null,
+      "status": {
+        "lit": true,
+        "reason": "scene",
+        "text": "Tänt i scenens färg",
+        "brightness": 45,
+        "seasonLoop": false,
+        "sunElevation": -10,
+        "nextChangeAt": 1794866400000
+      }
+    },
+    "sceneLights": [
+      {
+        "id": "lighting.bed",
+        "name": "Bed",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.ceiling",
+        "name": "Ceiling",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.desk",
+        "name": "Desk",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.window",
+        "name": "Window",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 9000
+        },
+        "goveeEffects": true,
+        "effects": [
+          "Classic Christmas",
+          "Candy Cane",
+          "Santa Hat",
+          "Winter Twilight",
+          "Aurora"
+        ],
+        "zones": false
+      }
+    ]
+  },
+  "printer": {
+    "name": "Skrivaren",
+    "status": "printing",
+    "stage": "printing",
+    "progress": 42,
+    "remainingMinutes": 73,
+    "endsAt": 1794858180000,
+    "layer": 118,
+    "totalLayers": 280,
+    "task": "Kabelhållare",
+    "nozzle": {
+      "current": 220,
+      "target": 220
+    },
+    "bed": {
+      "current": 65,
+      "target": 65
+    },
+    "statusSince": 1794850680000,
+    "light": true,
+    "observedAt": 1794853800000
+  },
+  "hubs": [
+    {
+      "id": "bed",
+      "role": "bed",
+      "state": "live",
+      "message": "Den här Hubben hämtar rumsstatus från Lugn."
+    },
+    {
+      "id": "desk",
+      "role": "desk",
+      "state": "offline",
+      "message": "Hubben svarar inte."
+    }
+  ],
+  "switches": [
+    {
+      "id": "switch.desk_fan",
+      "name": "Desk fan",
+      "on": false,
+      "availability": "available",
+      "observedAt": 1794853800000,
+      "schedule": "none",
+      "scheduleActive": false
+    },
+    {
+      "id": "switch.window_candles",
+      "name": "Ljusstakar",
+      "on": true,
+      "availability": "available",
+      "observedAt": 1794853800000,
+      "schedule": "times",
+      "scheduleActive": false
+    }
+  ],
+  "firmware": [],
+  "wake": {
+    "generation": "9d2a5b57-6e6b-46de-9e6c-5a75d16ae6f3",
+    "next": {
+      "date": "2026-11-17",
+      "time": "07:00",
+      "wakeAt": 1794895200000,
+      "startAt": 1794894000000,
+      "source": "once",
+      "mode": "auto",
+      "music": false,
+      "skipped": false
+    },
+    "afterSkip": null,
+    "skipDates": [],
+    "settings": {
+      "schedule": {
+        "enabled": false,
+        "days": [null, null, null, null, null, null, null]
+      },
+      "mode": "auto",
+      "light": {
+        "targets": null,
+        "brightness": 40,
+        "colorTemperature": 3000,
+        "sunriseMinutes": 20,
+        "timing": "reach"
+      },
+      "music": {
+        "enabled": false,
+        "at": "wake",
+        "offsetMinutes": 0,
+        "volume": null
+      },
+      "rules": {
+        "requireOccupied": true,
+        "graceMinutes": 10
+      },
+      "night": {
+        "fadeMinutes": 15
+      }
+    },
+    "defaultTargets": ["lighting.bed", "lighting.desk"],
+    "musicAvailable": true,
+    "lastWake": null
+  },
+  "spotify": {
+    "status": "connected",
+    "targets": [
+      {
+        "id": "music.room",
+        "placement": "speaker",
+        "active": true,
+        "device": {
+          "name": "Rummet",
+          "type": "speaker"
+        },
+        "playing": true,
+        "track": {
+          "uri": "spotify:track:0000000000000000000001",
+          "kind": "track",
+          "title": "Exempelspår",
+          "artists": ["Exempelartist"],
+          "album": "Exempelalbum",
+          "durationMs": 204000,
+          "artwork": {
+            "url": "https://i.scdn.co/image/ab67616d0000b273000000000000000000000a01",
+            "thumbnailUrl": "https://i.scdn.co/image/ab67616d00004851000000000000000000000a01",
+            "mosaicUrls": null
+          }
+        },
+        "progress": {
+          "positionMs": 61250,
+          "observedAt": 1794853798000
+        },
+        "context": {
+          "uri": "spotify:playlist:0000000000000000000p01",
+          "kind": "playlist",
+          "name": "Kvällslista",
+          "artwork": {
+            "url": "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a01",
+            "thumbnailUrl": null,
+            "mosaicUrls": [
+              "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a01",
+              "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a02",
+              "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a03",
+              "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a04"
+            ]
+          }
+        },
+        "shuffle": false,
+        "repeat": "off",
+        "queue": [
+          {
+            "uri": "spotify:track:0000000000000000000002",
+            "kind": "track",
+            "title": "Nästa spår",
+            "artists": ["Exempelartist", "Gäst"],
+            "album": "Exempelalbum",
+            "durationMs": 187000,
+            "artwork": {
+              "url": "https://i.scdn.co/image/ab67616d0000b273000000000000000000000a02",
+              "thumbnailUrl": "https://i.scdn.co/image/ab67616d00004851000000000000000000000a02",
+              "mosaicUrls": null
+            }
+          },
+          {
+            "uri": "spotify:track:0000000000000000000003",
+            "kind": "track",
+            "title": "Tredje spåret",
+            "artists": ["Annan artist"],
+            "album": "Annat album",
+            "durationMs": 241000,
+            "artwork": {
+              "url": "https://i.scdn.co/image/ab67616d0000b273000000000000000000000a03",
+              "thumbnailUrl": "https://i.scdn.co/image/ab67616d00004851000000000000000000000a03",
+              "mosaicUrls": null
+            }
+          }
+        ],
+        "canPlayOn": {
+          "speaker": true,
+          "computer": false
+        }
+      }
+    ],
+    "recent": [
+      {
+        "track": {
+          "uri": "spotify:track:0000000000000000000004",
+          "kind": "track",
+          "title": "Förra spåret",
+          "artists": ["Exempelartist"],
+          "album": "Exempelalbum",
+          "durationMs": 199000,
+          "artwork": {
+            "url": "https://i.scdn.co/image/ab67616d0000b273000000000000000000000a04",
+            "thumbnailUrl": "https://i.scdn.co/image/ab67616d00004851000000000000000000000a04",
+            "mosaicUrls": null
+          }
+        },
+        "playedAt": 1794853680000,
+        "contextUri": "spotify:playlist:0000000000000000000p01"
+      }
+    ],
+    "playlists": [
+      {
+        "uri": "spotify:playlist:0000000000000000000p01",
+        "name": "Kvällslista",
+        "owner": "Exempelägare",
+        "trackCount": 42,
+        "artwork": {
+          "url": "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a01",
+          "thumbnailUrl": null,
+          "mosaicUrls": [
+            "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a01",
+            "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a02",
+            "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a03",
+            "https://i.scdn.co/image/ab67616d00001e02000000000000000000000a04"
+          ]
+        }
+      },
+      {
+        "uri": "spotify:playlist:0000000000000000000p02",
+        "name": "Morgon",
+        "owner": "Exempelägare",
+        "trackCount": 18,
+        "artwork": {
+          "url": "https://i.scdn.co/image/ab67706c0000da840000000000000000000000b1",
+          "thumbnailUrl": "https://i.scdn.co/image/ab67706c0000d72c0000000000000000000000b1",
+          "mosaicUrls": null
+        }
+      }
+    ]
+  }
+}

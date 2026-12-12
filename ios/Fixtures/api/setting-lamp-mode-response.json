@@ -1,0 +1,183 @@
+{
+  "requestId": "7c9d4e54-bd6f-4081-9a93-a4b5c6d7e8f0",
+  "command": "settings.lampMode",
+  "status": "accepted",
+  "result": {},
+  "firmware": [
+    {
+      "lightId": "lighting.monitor_front",
+      "kind": "lamp15",
+      "link": "native",
+      "firmware": "1.2.0",
+      "confirmed": true,
+      "uptimeSeconds": 86400,
+      "rssi": -63,
+      "chipTemperatureC": null,
+      "freeHeapBytes": 31432,
+      "thermal": null,
+      "resetReason": "power_on",
+      "stream": {
+        "source": "music"
+      },
+      "rear": {
+        "lightId": "lighting.monitor_back",
+        "mode": "music",
+        "musicEnabled": true,
+        "ambilight": "off"
+      },
+      "hardware": {
+        "found": ["uart-gpio2", "adc", "gpio2-signal"],
+        "adc": {
+          "raw": 412,
+          "millivolts": 402,
+          "min": 398,
+          "max": 431
+        },
+        "dial": {
+          "messages": 3,
+          "lastHex": "a55a0103fe",
+          "lastAgeSeconds": 41
+        },
+        "signalPins": [2],
+        "readAt": 1794853768000
+      },
+      "dial": {
+        "events": 14,
+        "missed": 0,
+        "lastEvent": "right",
+        "lastAt": 1794853739000
+      },
+      "modes": {
+        "lightId": "lighting.monitor_back",
+        "hold": "auto",
+        "film": true,
+        "game": true,
+        "music": true,
+        "area": null,
+        "beat": {
+          "value": 0,
+          "choices": [
+            {
+              "value": 0,
+              "label": "Som scenen"
+            },
+            {
+              "value": 1,
+              "label": "Albumfärger"
+            },
+            {
+              "value": 2,
+              "label": "Andas i takt"
+            },
+            {
+              "value": 3,
+              "label": "Mjuk puls"
+            },
+            {
+              "value": 4,
+              "label": "Trummor"
+            },
+            {
+              "value": 5,
+              "label": "Snurr"
+            },
+            {
+              "value": 6,
+              "label": "Fest"
+            },
+            {
+              "value": 7,
+              "label": "Hi-hat"
+            },
+            {
+              "value": 8,
+              "label": "Spektrum"
+            },
+            {
+              "value": 9,
+              "label": "Nivå"
+            }
+          ]
+        },
+        "now": "music"
+      },
+      "observedAt": 1794853798000
+    },
+    {
+      "lightId": "lighting.ceiling",
+      "kind": "lb100",
+      "link": "native",
+      "firmware": "0.1.17",
+      "confirmed": true,
+      "uptimeSeconds": 7260,
+      "rssi": -61,
+      "chipTemperatureC": 44.8,
+      "freeHeapBytes": 21480,
+      "thermal": "normal",
+      "resetReason": "power_on",
+      "stream": {
+        "source": "none"
+      },
+      "rear": null,
+      "hardware": null,
+      "dial": null,
+      "modes": {
+        "lightId": "lighting.ceiling",
+        "hold": "music",
+        "film": true,
+        "game": true,
+        "music": true,
+        "area": "weighted",
+        "beat": {
+          "value": 2,
+          "choices": [
+            {
+              "value": 0,
+              "label": "Som scenen"
+            },
+            {
+              "value": 1,
+              "label": "Albumfärger"
+            },
+            {
+              "value": 2,
+              "label": "Andas i takt"
+            },
+            {
+              "value": 3,
+              "label": "Mjuk puls"
+            },
+            {
+              "value": 4,
+              "label": "Trummor"
+            },
+            {
+              "value": 5,
+              "label": "Snurr"
+            },
+            {
+              "value": 6,
+              "label": "Fest"
+            },
+            {
+              "value": 7,
+              "label": "Hi-hat"
+            },
+            {
+              "value": 8,
+              "label": "Spektrum"
+            },
+            {
+              "value": 9,
+              "label": "Nivå"
+            }
+          ]
+        },
+        "now": "still"
+      },
+      "observedAt": 1794853759000
+    }
+  ],
+  "revision": 27,
+  "replayed": false
+}

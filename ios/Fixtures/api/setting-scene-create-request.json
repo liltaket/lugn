@@ -1,0 +1,24 @@
+{
+  "requestId": "9eaf6054-cf70-4192-9da4-b5c6d7e8f90a",
+  "command": "settings.sceneCreate",
+  "input": {
+    "name": "Läslampa",
+    "copyFromSceneId": "scene.soft_light",
+    "lighting": {
+      "lighting.bed": {
+        "power": true,
+        "brightness": 70,
+        "colorTemperature": 3000
+      },
+      "lighting.window": {
+        "power": true,
+        "brightness": 40
+      }
+    },
+    "govee": {
+      "lighting.window": {
+        "effect": "Winter Twilight"
+      }
+    }
+  }
+}

@@ -1,0 +1,264 @@
+{
+  "requestId": "9eaf6054-cf70-4192-9da4-b5c6d7e8f90a",
+  "command": "settings.sceneCreate",
+  "status": "accepted",
+  "result": {
+    "scenes": [
+      {
+        "sceneId": "scene.cozy",
+        "name": "Cozy",
+        "generation": "nnSibP3kRRcjfzXftbstFi",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 60,
+            "colorTemperature": 2400
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 30,
+            "colorTemperature": 2400
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.movie",
+        "name": "Movie",
+        "generation": "eLfqety0sVFKD3pj8lojj2",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 18,
+            "colorTemperature": 2200
+          },
+          "lighting.desk": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.everyday_light",
+        "name": "Vardagsljus",
+        "generation": "vrpS5YHmjdJmoY9qpYXfSK",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 55,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.soft_light",
+        "name": "Mysljus",
+        "generation": "2DelQuwSjxRoxRr6QCsowO",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 30,
+            "colorTemperature": 2200
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 12,
+            "colorTemperature": 2200
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 12,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.focus_light",
+        "name": "Fokus",
+        "generation": "gCUEaM_1BBb8WW7SYJQ_IQ",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.movie_light",
+        "name": "Filmkväll",
+        "generation": "mmqn_j81LIvGa-Ic1V1aAL",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 6,
+            "colorTemperature": 2200
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.music",
+        "name": "Musik",
+        "generation": "Pr3cIS_TpgU2yl4NaVlQXf",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          }
+        },
+        "effects": false,
+        "dynamic": true,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.dynamic",
+        "name": "Dynamisk",
+        "generation": "uPfcgJbyxWH8oVox05xQWF",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          },
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 40,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": false,
+        "dynamic": true,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.custom_4486349b-3cde-4df4-8bac-c38e6e6f52d0",
+        "name": "Läslampa",
+        "generation": "Y4IEj4s0DcW2VP0rHQf8td",
+        "lighting": {
+          "lighting.bed": {
+            "power": true,
+            "brightness": 70,
+            "colorTemperature": 3000
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 40
+          }
+        },
+        "effects": true,
+        "dynamic": false,
+        "govee": {
+          "lighting.window": {
+            "effect": "Winter Twilight"
+          }
+        },
+        "deletable": true
+      }
+    ]
+  },
+  "createdSceneId": "scene.custom_4486349b-3cde-4df4-8bac-c38e6e6f52d0",
+  "revision": 43,
+  "replayed": false
+}

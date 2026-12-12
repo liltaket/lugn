@@ -1,0 +1,394 @@
+{
+  "scene.all_off": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": null,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": null,
+      "rgb": null
+    }
+  },
+  "scene.soft_light": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 30,
+      "colorTemperature": 2400,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 20,
+      "colorTemperature": 2200,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": true,
+      "brightness": 35,
+      "colorTemperature": 2400,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": true,
+      "brightness": 35,
+      "colorTemperature": 2600,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": true,
+      "brightness": 25,
+      "colorTemperature": 2400,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 40,
+      "colorTemperature": null,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 30,
+      "colorTemperature": 2400,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 50,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  },
+  "scene.everyday_light": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 70,
+      "colorTemperature": 2900,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 50,
+      "colorTemperature": 2900,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": true,
+      "brightness": 75,
+      "colorTemperature": 2900,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": true,
+      "brightness": 70,
+      "colorTemperature": 3000,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": true,
+      "brightness": 60,
+      "colorTemperature": 2900,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 60,
+      "colorTemperature": 3000,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 70,
+      "colorTemperature": 2900,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 90,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  },
+  "scene.movie_light": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 12,
+      "colorTemperature": 2200,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 10,
+      "colorTemperature": 2200,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": true,
+      "brightness": 15,
+      "colorTemperature": 2200,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 20,
+      "colorTemperature": null,
+      "rgb": [255, 120, 60]
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 12,
+      "colorTemperature": 2200,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 32,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  },
+  "scene.focus_light": {
+    "lighting.ceiling": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 70,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": 4000,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 100,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  },
+  "scene.dynamic": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 60,
+      "colorTemperature": null,
+      "rgb": [255, 64, 160]
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 40,
+      "colorTemperature": null,
+      "rgb": [120, 80, 255]
+    },
+    "lighting.floor": {
+      "power": true,
+      "brightness": 60,
+      "colorTemperature": null,
+      "rgb": [64, 120, 255]
+    },
+    "lighting.wled_cct": {
+      "power": true,
+      "brightness": 80,
+      "colorTemperature": 3000,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": true,
+      "brightness": 80,
+      "colorTemperature": null,
+      "rgb": [143, 240, 196]
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 50,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 60,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 80,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  },
+  "scene.reading": {
+    "lighting.ceiling": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.desk": {
+      "power": true,
+      "brightness": 45,
+      "colorTemperature": 3200,
+      "rgb": null
+    },
+    "lighting.bed": {
+      "power": true,
+      "brightness": 80,
+      "colorTemperature": 3000,
+      "rgb": null
+    },
+    "lighting.floor": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.wled_cct": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.cleverio_bar": {
+      "power": false,
+      "brightness": 0,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.window": {
+      "power": true,
+      "brightness": 45,
+      "colorTemperature": 2700,
+      "rgb": null
+    },
+    "lighting.monitor_front": {
+      "power": true,
+      "brightness": 45,
+      "colorTemperature": 3200,
+      "rgb": null
+    },
+    "lighting.monitor_back": {
+      "power": true,
+      "brightness": 65,
+      "colorTemperature": null,
+      "rgb": [86, 124, 255]
+    }
+  }
+}

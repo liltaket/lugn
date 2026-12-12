@@ -1,0 +1,53 @@
+{
+  "requestId": "c0c18276-d192-43b4-9fc6-d7e8f90a1b2c",
+  "command": "settings.wake",
+  "status": "accepted",
+  "result": {},
+  "wake": {
+    "generation": "2b408c10-39f0-46bc-a6ca-87bc6a6f4839",
+    "next": {
+      "date": "2026-11-17",
+      "time": "07:00",
+      "wakeAt": 1794895200000,
+      "startAt": 1794893700000,
+      "source": "once",
+      "mode": "auto",
+      "music": false,
+      "skipped": false
+    },
+    "afterSkip": null,
+    "skipDates": [],
+    "settings": {
+      "schedule": {
+        "enabled": true,
+        "days": ["06:45", "06:45", "06:45", "06:45", "07:30", null, "09:00"]
+      },
+      "mode": "auto",
+      "light": {
+        "targets": null,
+        "brightness": 60,
+        "colorTemperature": 2700,
+        "sunriseMinutes": 25,
+        "timing": "reach"
+      },
+      "music": {
+        "enabled": true,
+        "at": "wake",
+        "offsetMinutes": 5,
+        "volume": 0.18
+      },
+      "rules": {
+        "requireOccupied": true,
+        "graceMinutes": 10
+      },
+      "night": {
+        "fadeMinutes": 15
+      }
+    },
+    "defaultTargets": ["lighting.bed", "lighting.desk"],
+    "musicAvailable": true,
+    "lastWake": null
+  },
+  "revision": 44,
+  "replayed": false
+}

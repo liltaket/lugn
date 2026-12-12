@@ -1,0 +1,16 @@
+{
+  "apiVersion": 1,
+  "device": {
+    "id": "dev_abcdefghijklmnop",
+    "name": "Lisas iPhone",
+    "platform": "ios",
+    "scopes": [
+      "state:read",
+      "commands:write",
+      "phone:ingest",
+      "settings:write",
+      "health:write"
+    ]
+  },
+  "serverTime": 1794853801000
+}

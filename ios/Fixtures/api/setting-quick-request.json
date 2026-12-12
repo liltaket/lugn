@@ -1,0 +1,8 @@
+{
+  "requestId": "5a7b3c21-9c4d-4e6f-8a71-8293a4b5c6d7",
+  "command": "settings.quick",
+  "input": {
+    "id": "exitGrace",
+    "value": 120
+  }
+}

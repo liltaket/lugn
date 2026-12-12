@@ -1,0 +1,11 @@
+{
+  "code": "8XMC-QRGN",
+  "expiresAt": 1794854101000,
+  "scopes": [
+    "state:read",
+    "commands:write",
+    "phone:ingest",
+    "settings:write",
+    "health:write"
+  ]
+}

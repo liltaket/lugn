@@ -1,0 +1,8 @@
+{
+  "requestId": "afb07165-d081-42a3-8eb5-c6d7e8f90a1b",
+  "command": "settings.sceneDelete",
+  "input": {
+    "sceneId": "scene.custom_4486349b-3cde-4df4-8bac-c38e6e6f52d0",
+    "expectedGeneration": "Y4IEj4s0DcW2VP0rHQf8td"
+  }
+}

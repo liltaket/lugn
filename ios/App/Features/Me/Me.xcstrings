@@ -1,0 +1,1875 @@
+{
+  "sourceLanguage" : "sv",
+  "strings" : {
+    "%@ i sängen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ i sängen"
+          }
+        }
+      }
+    },
+    "60 dagar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "60 dagar"
+          }
+        }
+      }
+    },
+    "Aktivitet" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktivitet"
+          }
+        }
+      }
+    },
+    "All historik är skickad." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All historik är skickad."
+          }
+        }
+      }
+    },
+    "Alla besök och namn på platser tas bort från telefonen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alla besök och namn på platser tas bort från telefonen."
+          }
+        }
+      }
+    },
+    "Andning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andning"
+          }
+        }
+      }
+    },
+    "Andning, temperatur, dagsljus och mer, dag för dag." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andning, temperatur, dagsljus och mer, dag för dag."
+          }
+        }
+      }
+    },
+    "Andningsstörningar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andningsstörningar"
+          }
+        }
+      }
+    },
+    "Andningsuppehåll" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andningsuppehåll"
+          }
+        }
+      }
+    },
+    "Annat namn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annat namn"
+          }
+        }
+      }
+    },
+    "Ansträngning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ansträngning"
+          }
+        }
+      }
+    },
+    "Antingen får Lugn inte läsa, eller så finns inga data. Ändra i Hälsa under Profil › Appar › Lugn." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antingen får Lugn inte läsa, eller så finns inga data. Ändra i Hälsa under Profil › Appar › Lugn."
+          }
+        }
+      }
+    },
+    "Avbryt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avbryt"
+          }
+        }
+      }
+    },
+    "Bara hos dig" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bara hos dig"
+          }
+        }
+      }
+    },
+    "Bara medan appen är öppen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bara medan appen är öppen"
+          }
+        }
+      }
+    },
+    "Behagligt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Behagligt"
+          }
+        }
+      }
+    },
+    "Besök sparas i 60 dagar, bara på telefonen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Besök sparas i 60 dagar, bara på telefonen."
+          }
+        }
+      }
+    },
+    "Byt namn på platsen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Byt namn på platsen"
+          }
+        }
+      }
+    },
+    "Cykling" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cykling"
+          }
+        }
+      }
+    },
+    "Dagen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dagen"
+          }
+        }
+      }
+    },
+    "Dagsljus" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dagsljus"
+          }
+        }
+      }
+    },
+    "Dans" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dans"
+          }
+        }
+      }
+    },
+    "Det här mäts av Apple Watch och skrivs till Hälsa." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det här mäts av Apple Watch och skrivs till Hälsa."
+          }
+        }
+      }
+    },
+    "Djupsömn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Djupsömn"
+          }
+        }
+      }
+    },
+    "Du sover oftast här." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du sover oftast här."
+          }
+        }
+      }
+    },
+    "Dubbelstöd" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dubbelstöd"
+          }
+        }
+      }
+    },
+    "Exempeldata" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exempeldata"
+          }
+        }
+      }
+    },
+    "Från %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Från %@"
+          }
+        }
+      }
+    },
+    "Får inget" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Får inget"
+          }
+        }
+      }
+    },
+    "Förmaksflimmer" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Förmaksflimmer"
+          }
+        }
+      }
+    },
+    "Gång och löpning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gång och löpning"
+          }
+        }
+      }
+    },
+    "Gånghastighet" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gånghastighet"
+          }
+        }
+      }
+    },
+    "Gångpuls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gångpuls"
+          }
+        }
+      }
+    },
+    "Gångstabilitet" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gångstabilitet"
+          }
+        }
+      }
+    },
+    "HRV" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HRV"
+          }
+        }
+      }
+    },
+    "Hem" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hem"
+          }
+        }
+      }
+    },
+    "Historik skickad tillbaka till %@." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Historik skickad tillbaka till %@."
+          }
+        }
+      }
+    },
+    "Hjärta och andning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hjärta och andning"
+          }
+        }
+      }
+    },
+    "Hälsa" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hälsa"
+          }
+        }
+      }
+    },
+    "Hälsa finns inte på den här enheten." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hälsa finns inte på den här enheten."
+          }
+        }
+      }
+    },
+    "Hälsa har inga steg. Telefonens rörelsesensor kan räkna dem." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hälsa har inga steg. Telefonens rörelsesensor kan räkna dem."
+          }
+        }
+      }
+    },
+    "Hälsa per dag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hälsa per dag"
+          }
+        }
+      }
+    },
+    "Hämta från Hälsa" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hämta från Hälsa"
+          }
+        }
+      }
+    },
+    "Hög puls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hög puls"
+          }
+        }
+      }
+    },
+    "Höga ljud" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Höga ljud"
+          }
+        }
+      }
+    },
+    "Höga ljud i hörlurar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Höga ljud i hörlurar"
+          }
+        }
+      }
+    },
+    "Hörlurar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hörlurar"
+          }
+        }
+      }
+    },
+    "I dag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I dag"
+          }
+        }
+      }
+    },
+    "I sängen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I sängen"
+          }
+        }
+      }
+    },
+    "Inga besök i dag." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga besök i dag."
+          }
+        }
+      }
+    },
+    "Inga besök i dag. Ett besök märks när du stannat en stund någonstans." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga besök i dag. Ett besök märks när du stannat en stund någonstans."
+          }
+        }
+      }
+    },
+    "Inga besök än. iOS märker ett besök när du stannat en stund någonstans." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga besök än. iOS märker ett besök när du stannat en stund någonstans."
+          }
+        }
+      }
+    },
+    "Inga nätter än" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga nätter än"
+          }
+        }
+      }
+    },
+    "Inga steg i dag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga steg i dag"
+          }
+        }
+      }
+    },
+    "Inga steg registrerade. Steg kommer från Hälsa, eller från telefonens rörelsesensor om du tillåter Rörelse." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inga steg registrerade. Steg kommer från Hälsa, eller från telefonens rörelsesensor om du tillåter Rörelse."
+          }
+        }
+      }
+    },
+    "Ingen puls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen puls"
+          }
+        }
+      }
+    },
+    "Ingen sömn i natt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen sömn i natt"
+          }
+        }
+      }
+    },
+    "Ingen sömn registrerad, bara tid i sängen. Sömn kräver Apple Watch eller en sömnapp." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingen sömn registrerad, bara tid i sängen. Sömn kräver Apple Watch eller en sömnapp."
+          }
+        }
+      }
+    },
+    "Inget från Hälsa än" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inget från Hälsa än"
+          }
+        }
+      }
+    },
+    "Inget från Jag skickas dit, eller till någon annan." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inget från Jag skickas dit, eller till någon annan."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Inget från klockan" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inget från klockan"
+          }
+        }
+      }
+    },
+    "Integritet" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Integritet"
+          }
+        }
+      }
+    },
+    "Jag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jag"
+          }
+        }
+      }
+    },
+    "Jag läser från Hälsa igen nästa gång." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jag läser från Hälsa igen nästa gång."
+          }
+        }
+      }
+    },
+    "Kalla den Hem" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kalla den Hem"
+          }
+        }
+      }
+    },
+    "Karta över dina platser" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Karta över dina platser"
+          }
+        }
+      }
+    },
+    "Klar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klar"
+          }
+        }
+      }
+    },
+    "Klockan" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klockan"
+          }
+        }
+      }
+    },
+    "Kom ihåg platser" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kom ihåg platser"
+          }
+        }
+      }
+    },
+    "Kommer ihåg var du stannar. Sparas bara på telefonen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kommer ihåg var du stannar. Sparas bara på telefonen."
+          }
+        }
+      }
+    },
+    "Kondition" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kondition"
+          }
+        }
+      }
+    },
+    "Kräver Apple Watch" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kräver Apple Watch"
+          }
+        }
+      }
+    },
+    "Kärnsömn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kärnsömn"
+          }
+        }
+      }
+    },
+    "Ljud" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ljud"
+          }
+        }
+      }
+    },
+    "Lugn får inte använda platstjänster." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lugn får inte använda platstjänster."
+          }
+        }
+      }
+    },
+    "Lugn-servern" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lugn-servern"
+          }
+        }
+      }
+    },
+    "Läses från Hälsa när du öppnar Jag. Stannar på telefonen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läses från Hälsa när du öppnar Jag. Stannar på telefonen."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Läses från Hälsa. Sparas på telefonen och på din Lugn-server." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läses från Hälsa. Sparas på telefonen och på din Lugn-server."
+          }
+        }
+      }
+    },
+    "Läses, skrivs aldrig" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läses, skrivs aldrig"
+          }
+        }
+      }
+    },
+    "Låg kondition" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Låg kondition"
+          }
+        }
+      }
+    },
+    "Låg puls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Låg puls"
+          }
+        }
+      }
+    },
+    "Löpeffekt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löpeffekt"
+          }
+        }
+      }
+    },
+    "Löpning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löpning"
+          }
+        }
+      }
+    },
+    "Löpsteg" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löpsteg"
+          }
+        }
+      }
+    },
+    "Löptempo" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löptempo"
+          }
+        }
+      }
+    },
+    "Markkontakt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Markkontakt"
+          }
+        }
+      }
+    },
+    "Mindfulness" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mindfulness"
+          }
+        }
+      }
+    },
+    "Mycket behagligt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mycket behagligt"
+          }
+        }
+      }
+    },
+    "Mycket obehagligt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mycket obehagligt"
+          }
+        }
+      }
+    },
+    "Månad" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Månad"
+          }
+        }
+      }
+    },
+    "Namn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Namn"
+          }
+        }
+      }
+    },
+    "Namnge plats" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Namnge plats"
+          }
+        }
+      }
+    },
+    "Namnlös plats" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Namnlös plats"
+          }
+        }
+      }
+    },
+    "Natten" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Natten"
+          }
+        }
+      }
+    },
+    "Neutralt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neutralt"
+          }
+        }
+      }
+    },
+    "Notiser" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Notiser"
+          }
+        }
+      }
+    },
+    "Obehagligt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obehagligt"
+          }
+        }
+      }
+    },
+    "Ojämn gång" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ojämn gång"
+          }
+        }
+      }
+    },
+    "Omgivning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Omgivning"
+          }
+        }
+      }
+    },
+    "Oregelbunden rytm" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oregelbunden rytm"
+          }
+        }
+      }
+    },
+    "Para ihop telefonen igen för att skicka." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para ihop telefonen igen för att skicka."
+          }
+        }
+      }
+    },
+    "Period" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Period"
+          }
+        }
+      }
+    },
+    "Plats och Rörelse" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plats och Rörelse"
+          }
+        }
+      }
+    },
+    "Plats och Rörelse i Inställningar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plats och Rörelse i Inställningar"
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Platser" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Platser"
+          }
+        }
+      }
+    },
+    "Promenad" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Promenad"
+          }
+        }
+      }
+    },
+    "Puls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puls"
+          }
+        }
+      }
+    },
+    "Puls per timme i dag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puls per timme i dag"
+          }
+        }
+      }
+    },
+    "Puls, vilopuls och HRV mäts av Apple Watch eller en pulsmätare som skriver till Hälsa." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puls, vilopuls och HRV mäts av Apple Watch eller en pulsmätare som skriver till Hälsa."
+          }
+        }
+      }
+    },
+    "Pulsåterhämtning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pulsåterhämtning"
+          }
+        }
+      }
+    },
+    "REM" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "REM"
+          }
+        }
+      }
+    },
+    "Radera" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radera"
+          }
+        }
+      }
+    },
+    "Radera platshistorik" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radera platshistorik"
+          }
+        }
+      }
+    },
+    "Radera platshistorik?" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radera platshistorik?"
+          }
+        }
+      }
+    },
+    "Radera sammanfattningar?" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radera sammanfattningar?"
+          }
+        }
+      }
+    },
+    "Radera sparade sammanfattningar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radera sparade sammanfattningar"
+          }
+        }
+      }
+    },
+    "Rörelseminuter" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rörelseminuter"
+          }
+        }
+      }
+    },
+    "Sammanfattningarna gör att Jag öppnas direkt. Hälsas egna data påverkas inte." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sammanfattningarna gör att Jag öppnas direkt. Hälsas egna data påverkas inte."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Senast skickat %@ %@." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senast skickat %@ %@."
+          }
+        }
+      }
+    },
+    "Servern svarade inte. Försöker igen nästa gång." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servern svarade inte. Försöker igen nästa gång."
+          }
+        }
+      }
+    },
+    "Sex minuters gång" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sex minuters gång"
+          }
+        }
+      }
+    },
+    "Simning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simning"
+          }
+        }
+      }
+    },
+    "Sinne och kropp" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sinne och kropp"
+          }
+        }
+      }
+    },
+    "Sinnesstämning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sinnesstämning"
+          }
+        }
+      }
+    },
+    "Sju dagar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sju dagar"
+          }
+        }
+      }
+    },
+    "Skicka hälsa till Lugn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skicka hälsa till Lugn"
+          }
+        }
+      }
+    },
+    "Skickar …" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skickar …"
+          }
+        }
+      }
+    },
+    "Somnade" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somnade"
+          }
+        }
+      }
+    },
+    "Somnade %@, vaknade %@, %@ i sängen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Somnade %@, vaknade %@, %@ i sängen"
+          }
+        }
+      }
+    },
+    "Spara" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spara"
+          }
+        }
+      }
+    },
+    "Stannar på telefonen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stannar på telefonen"
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Steg" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steg"
+          }
+        }
+      }
+    },
+    "Steg från telefonen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steg från telefonen"
+          }
+        }
+      }
+    },
+    "Steg från telefonens rörelsesensor." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steg från telefonens rörelsesensor."
+          }
+        }
+      }
+    },
+    "Steg per dag" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steg per dag"
+          }
+        }
+      }
+    },
+    "Steglängd" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steglängd"
+          }
+        }
+      }
+    },
+    "Studs" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Studs"
+          }
+        }
+      }
+    },
+    "Styrka" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Styrka"
+          }
+        }
+      }
+    },
+    "Ståtimmar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ståtimmar"
+          }
+        }
+      }
+    },
+    "Stått" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stått"
+          }
+        }
+      }
+    },
+    "Syremättnad" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syremättnad"
+          }
+        }
+      }
+    },
+    "Sömn" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn"
+          }
+        }
+      }
+    },
+    "Sömn kommer från Apple Watch, sömnschemat eller en sömnapp i Hälsa." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn kommer från Apple Watch, sömnschemat eller en sömnapp i Hälsa."
+          }
+        }
+      }
+    },
+    "Sömn kommer från Apple Watch, sömnschemat eller en sömnapp i Hälsa. Kolla också att Lugn får läsa Sömn i Hälsa." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn kommer från Apple Watch, sömnschemat eller en sömnapp i Hälsa. Kolla också att Lugn får läsa Sömn i Hälsa."
+          }
+        }
+      }
+    },
+    "Sömn per natt, två veckor" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn per natt, två veckor"
+          }
+        }
+      }
+    },
+    "Sömn, aktivitet, puls och klockans värden stannar på telefonen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn, aktivitet, puls och klockans värden stannar på telefonen."
+          }
+        }
+      }
+    },
+    "Sömn, aktivitet, puls och klockans värden, en sammanfattning per dag, till din parkopplade Lugn-server. Platser skickas aldrig." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn, aktivitet, puls och klockans värden, en sammanfattning per dag, till din parkopplade Lugn-server. Platser skickas aldrig."
+          }
+        }
+      }
+    },
+    "Sömn, steg och puls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn, steg och puls"
+          }
+        }
+      }
+    },
+    "Sömn, steg och puls läses från Hälsa när du öppnar Jag. Lugn skriver aldrig till Hälsa." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömn, steg och puls läses från Hälsa när du öppnar Jag. Lugn skriver aldrig till Hälsa."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Sömnstadier kräver Apple Watch." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömnstadier kräver Apple Watch."
+          }
+        }
+      }
+    },
+    "Sömnstadier under natten" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sömnstadier under natten"
+          }
+        }
+      }
+    },
+    "Telefonen är inte parkopplad." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Telefonen är inte parkopplad."
+          }
+        }
+      }
+    },
+    "Temperatur" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Temperatur"
+          }
+        }
+      }
+    },
+    "Tillåt Rörelse" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tillåt Rörelse"
+          }
+        }
+      }
+    },
+    "Tillåt alltid" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tillåt alltid"
+          }
+        }
+      }
+    },
+    "Trappor" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trappor"
+          }
+        }
+      }
+    },
+    "Trappor ned" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trappor ned"
+          }
+        }
+      }
+    },
+    "Trappor upp" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trappor upp"
+          }
+        }
+      }
+    },
+    "Träning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Träning"
+          }
+        }
+      }
+    },
+    "Träningspass" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Träningspass"
+          }
+        }
+      }
+    },
+    "Tupplurar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tupplurar"
+          }
+        }
+      }
+    },
+    "Två veckor" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Två veckor"
+          }
+        }
+      }
+    },
+    "Vad Lugn får läsa ändras i Hälsa under Profil › Appar › Lugn." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vad Lugn får läsa ändras i Hälsa under Profil › Appar › Lugn."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "Vaken" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaken"
+          }
+        }
+      }
+    },
+    "Vaknade" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaknade"
+          }
+        }
+      }
+    },
+    "Vandring" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vandring"
+          }
+        }
+      }
+    },
+    "Vecka" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vecka"
+          }
+        }
+      }
+    },
+    "Vikt" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vikt"
+          }
+        }
+      }
+    },
+    "Viloenergi" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viloenergi"
+          }
+        }
+      }
+    },
+    "Vilopuls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vilopuls"
+          }
+        }
+      }
+    },
+    "Yoga" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yoga"
+          }
+        }
+      }
+    },
+    "aktiv energi" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "aktiv energi"
+          }
+        }
+      }
+    },
+    "i går %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "i går %@"
+          }
+        }
+      }
+    },
+    "i sängen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "i sängen"
+          }
+        }
+      }
+    },
+    "iOS säger till när du stannat någonstans. Besöken sparas i 60 dagar, bara här." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS säger till när du stannat någonstans. Besöken sparas i 60 dagar, bara här."
+          }
+        }
+      },
+      "extractionState" : "stale"
+    },
+    "sedan %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sedan %@"
+          }
+        }
+      }
+    },
+    "snitt %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "snitt %@"
+          }
+        }
+      }
+    },
+    "st" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "st"
+          }
+        }
+      }
+    },
+    "steg" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "steg"
+          }
+        }
+      }
+    },
+    "sträcka" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sträcka"
+          }
+        }
+      }
+    },
+    "vilopuls" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vilopuls"
+          }
+        }
+      }
+    },
+    "våningar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "våningar"
+          }
+        }
+      }
+    },
+    "Är det här hemma?" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Är det här hemma?"
+          }
+        }
+      }
+    },
+    "Åtkomst" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Åtkomst"
+          }
+        }
+      }
+    },
+    "Öppna Hälsa" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna Hälsa"
+          }
+        }
+      }
+    },
+    "Öppna Inställningar" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öppna Inställningar"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

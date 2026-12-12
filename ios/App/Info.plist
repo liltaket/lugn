@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>sv</string>
+	<key>CFBundleDisplayName</key>
+	<string>Lugn</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>sv</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<!-- Familjen Grotesk variable font (wght 400-700), SIL OFL 1.1: OFL.txt. -->
+		<string>FamiljenGrotesk-Variable.ttf</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- LAN prototype: plain HTTP to .local, single-label names and local
+		     IP addresses only. No arbitrary loads, no per-domain exceptions. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lugn ansluter till din Lugn-server i hemnätet för att visa och styra rummet.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Lugn använder din plats för att märka när du kommer hem eller går hemifrån, och för platserna i Jag. Bara "hemma" eller "borta" skickas till din egen Lugn-server – aldrig var du befinner dig. Platserna stannar på telefonen.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Välj "Tillåt alltid" så att Lugn märker när du kommer hem eller går, och var du stannar, även när appen inte är öppen. Bara hemma/borta skickas till din egen server – aldrig koordinater. Platserna stannar på telefonen.</string>
+	<!-- Phone signals. Background modes are Info.plist keys, not entitlements,
+	     so a free personal team can sign them. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>se.lugn.app.signals.refresh</string>
+	</array>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Lugn visar din sömn, aktivitet, puls och det klockan mäter i vyn Jag, och sparar dagliga sammanfattningar på din egen Lugn-server. Ingen annan får dem.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Lugn räknar steg och ser om du går eller sitter still, för vyn Jag. Uppgifterna stannar på telefonen.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>När du väljer Följ takten använder Lugn mikrofonen för att låta ansiktet dansa till musiken i rummet. Ljudet analyseras på telefonen och sparas eller skickas aldrig.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Kameran används bara för att läsa parkopplingskoden från Lugns kontrollpanel.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>se.lugn.app.pairing</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lugn</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

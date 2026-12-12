@@ -1,0 +1,1181 @@
+{
+  "apiVersion": 1,
+  "instanceId": "mock9c21d4e0",
+  "revision": 6230,
+  "generatedAt": 1794853803000,
+  "presence": {
+    "state": "occupied",
+    "personCount": 2,
+    "exitPending": null,
+    "continuityExpiresAt": null,
+    "home": {
+      "state": "home",
+      "observedAt": 1794835803000
+    }
+  },
+  "session": {
+    "state": "active",
+    "startedAt": 1794849963000,
+    "expiresAt": null
+  },
+  "lighting": {
+    "currentSceneId": "scene.focus_light",
+    "sceneRevision": 9,
+    "scenes": [
+      {
+        "id": "scene.all_off",
+        "name": "Helt släckt",
+        "icon": "power",
+        "canEdit": false,
+        "allOff": true
+      },
+      {
+        "id": "scene.soft_light",
+        "name": "Mysljus",
+        "icon": "moon",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.everyday_light",
+        "name": "Vardagsljus",
+        "icon": "sun",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.movie_light",
+        "name": "Filmkväll",
+        "icon": "film",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.focus_light",
+        "name": "Fokus",
+        "icon": "desk-lamp",
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.dynamic",
+        "name": "Dynamisk",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      },
+      {
+        "id": "scene.reading",
+        "name": "Läsa",
+        "icon": null,
+        "canEdit": true,
+        "allOff": false
+      }
+    ],
+    "lights": [
+      {
+        "id": "lighting.ceiling",
+        "name": "Ceiling",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.desk",
+        "name": "Desk",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.bed",
+        "name": "Bed",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.floor",
+        "name": "Floor",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 55,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 55,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": ["brightness"],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.wled_cct",
+        "name": "Wled Cct",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.cleverio_bar",
+        "name": "Cleverio Bar",
+        "availability": "unavailable",
+        "observed": {
+          "power": null,
+          "brightness": null,
+          "colorTemperature": null,
+          "rgb": null
+        },
+        "intent": {
+          "power": true,
+          "brightness": 100,
+          "colorTemperature": 4000,
+          "rgb": null
+        },
+        "matchesIntent": null,
+        "overridden": [],
+        "externalControl": false
+      },
+      {
+        "id": "lighting.window",
+        "name": "Window",
+        "availability": "available",
+        "observed": {
+          "power": true,
+          "brightness": 60,
+          "colorTemperature": null,
+          "rgb": [255, 176, 96]
+        },
+        "intent": {
+          "power": true,
+          "brightness": 60,
+          "colorTemperature": null,
+          "rgb": [255, 176, 96]
+        },
+        "matchesIntent": true,
+        "overridden": [],
+        "externalControl": false
+      }
+    ]
+  },
+  "music": {
+    "targets": [
+      {
+        "id": "music.room",
+        "availability": "available",
+        "observedAt": 1794853791000,
+        "observed": {
+          "playback": "playing",
+          "volume": 0.22,
+          "source": "Optical",
+          "title": null,
+          "artist": null,
+          "album": null
+        },
+        "allowedSources": ["Spotify", "Optical"],
+        "presets": ["spotify_dj", "optical"],
+        "volume": {
+          "controller": "you",
+          "mode": "manual",
+          "policyEnabled": true,
+          "policyActive": false,
+          "activityReason": "manual_hold",
+          "target": 0.18,
+          "effectiveTarget": 0.18
+        },
+        "playback": {
+          "activityReason": "already_playing",
+          "quietHours": false,
+          "manualPause": false,
+          "entryEligible": false,
+          "resumeExpiresAt": null
+        },
+        "fade": null
+      },
+      {
+        "id": "music.badrum",
+        "availability": "available",
+        "observedAt": 1794853791000,
+        "observed": {
+          "playback": "paused",
+          "volume": 0.18,
+          "source": "AirPlay",
+          "title": "Morgonljus",
+          "artist": "Ensemble Ö",
+          "album": "Stilla vatten"
+        },
+        "allowedSources": ["AirPlay", "Bluetooth"],
+        "presets": [],
+        "volume": {
+          "controller": "you",
+          "mode": "manual",
+          "policyEnabled": true,
+          "policyActive": false,
+          "activityReason": "manual_hold",
+          "target": 0.18,
+          "effectiveTarget": 0.18
+        },
+        "playback": {
+          "activityReason": "manual_pause",
+          "quietHours": false,
+          "manualPause": true,
+          "entryEligible": false,
+          "resumeExpiresAt": null
+        },
+        "fade": null
+      }
+    ]
+  },
+  "routines": {
+    "generation": "5b0f6c2e-8f1a-4c3d-9e2b-7a6d5c4b3a21",
+    "next": [
+      {
+        "routineId": "bedtime-morning",
+        "name": "God morgon",
+        "kind": "good_morning",
+        "at": 1794895923000
+      },
+      {
+        "routineId": "routine.sunday",
+        "name": "Söndagsmys",
+        "kind": "custom",
+        "at": 1795372203000
+      }
+    ],
+    "running": [],
+    "bedtime": {
+      "nightAvailable": true,
+      "morningAvailable": true,
+      "musicAvailable": true,
+      "plan": {
+        "at": 1794895923000,
+        "time": "06:45",
+        "mode": "auto",
+        "music": false
+      },
+      "ready": null
+    }
+  },
+  "environment": {
+    "temperature": {
+      "value": 23.2,
+      "unit": "°C",
+      "observedAt": 1794853743000
+    },
+    "humidity": {
+      "value": 46,
+      "unit": "%",
+      "observedAt": 1794853743000
+    },
+    "co2": {
+      "value": 1340,
+      "unit": "ppm",
+      "observedAt": 1794853743000
+    },
+    "pm25": {
+      "value": 9,
+      "unit": "µg/m³",
+      "observedAt": 1794850983000
+    }
+  },
+  "suggestions": [
+    {
+      "id": "sugg-optical-1",
+      "kind": "optical",
+      "title": "Byt till Optical?",
+      "reason": "Datorn spelar ljud",
+      "sceneId": null,
+      "createdAt": 1794853683000,
+      "expiresAt": 1794854283000
+    }
+  ],
+  "computer": [
+    {
+      "deviceId": "desk-pc",
+      "availability": "online",
+      "freshness": "fresh",
+      "activity": "desktop",
+      "locked": false,
+      "idle": false,
+      "fullscreen": false,
+      "observedAt": 1794853773000
+    }
+  ],
+  "phone": {
+    "devices": [],
+    "facts": {
+      "wakeAlarm": null,
+      "focus": null,
+      "charging": null
+    }
+  },
+  "health": {
+    "status": "degraded",
+    "integrations": {
+      "home_assistant": "connected",
+      "mqtt": "connected"
+    }
+  },
+  "why": [
+    {
+      "id": "m-music.room-3",
+      "at": 1794852543000,
+      "domain": "music",
+      "outcome": "skipped",
+      "text": "Håller din volym: manuell",
+      "trigger": "Manuellt",
+      "conditions": ["music.room", "manual_hold"]
+    },
+    {
+      "id": "d6210",
+      "at": 1794851523000,
+      "domain": "lighting",
+      "outcome": "observed",
+      "text": "Respekterar manuell ändring: Floor",
+      "trigger": "Manuellt",
+      "conditions": ["Ändringen kom inte från Lugn"]
+    },
+    {
+      "id": "d6200",
+      "at": 1794849963000,
+      "domain": "lighting",
+      "outcome": "acted",
+      "text": "Valde Fokus",
+      "trigger": "Telefon",
+      "conditions": []
+    }
+  ],
+  "settings": {
+    "quick": [
+      {
+        "id": "exitGrace",
+        "label": "Släck när rummet är tomt",
+        "kind": "choice",
+        "value": 120,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Direkt"
+          },
+          {
+            "value": 30,
+            "label": "30 sek"
+          },
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          }
+        ]
+      },
+      {
+        "id": "displaySleep",
+        "label": "Datorskärmen släcks efter",
+        "kind": "choice",
+        "value": 120,
+        "choices": [
+          {
+            "value": 60,
+            "label": "1 min"
+          },
+          {
+            "value": 120,
+            "label": "2 min"
+          },
+          {
+            "value": 300,
+            "label": "5 min"
+          },
+          {
+            "value": 600,
+            "label": "10 min"
+          },
+          {
+            "value": 900,
+            "label": "15 min"
+          },
+          {
+            "value": 1800,
+            "label": "30 min"
+          }
+        ]
+      },
+      {
+        "id": "airPpm",
+        "label": "Påminn om att vädra",
+        "kind": "choice",
+        "value": 1000,
+        "choices": [
+          {
+            "value": 0,
+            "label": "Av"
+          },
+          {
+            "value": 800,
+            "label": "800 ppm"
+          },
+          {
+            "value": 1000,
+            "label": "1000 ppm"
+          },
+          {
+            "value": 1200,
+            "label": "1200 ppm"
+          },
+          {
+            "value": 1500,
+            "label": "1500 ppm"
+          }
+        ]
+      },
+      {
+        "id": "chime",
+        "label": "Ljud när någon går in eller ut",
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "id": "film",
+        "label": "Dimma skärmarna vid film",
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "id": "away",
+        "label": "Mörka skärmar när ingen är hemma",
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "id": "cameraAuto",
+        "label": "Visa kameran vid rörelse",
+        "kind": "toggle",
+        "value": false
+      }
+    ],
+    "display": {
+      "generation": "0f6d2c1e-6a4b-4c8e-9d2f-5b7a1e3c9f40",
+      "computers": [
+        {
+          "deviceId": "desk-pc",
+          "settings": {
+            "enabled": true,
+            "offAfterEmptyMs": 300000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "defaults": {
+            "enabled": true,
+            "offAfterEmptyMs": 120000,
+            "ensureOffWhenAway": true,
+            "wakeOnEntry": true,
+            "wakeInQuietHours": false,
+            "quietWakeMaxAbsenceMs": 1200000,
+            "inhibitOnActivity": true,
+            "activeInhibitMaxMs": 3600000,
+            "idleSleepAfterMs": null,
+            "ignoreIdleBlockers": []
+          },
+          "customized": true
+        }
+      ]
+    },
+    "musicVolume": {
+      "editable": true,
+      "settings": {
+        "enabled": false,
+        "autoBaseVolumes": {
+          "music.room": 0.32
+        },
+        "opticalOffsets": {},
+        "passiveMultiPersonReductionEnabled": false,
+        "dailyCurve": [
+          {
+            "minute": 0,
+            "offset": -0.15
+          },
+          {
+            "minute": 360,
+            "offset": 0
+          },
+          {
+            "minute": 1320,
+            "offset": 0
+          },
+          {
+            "minute": 1440,
+            "offset": -0.15
+          }
+        ],
+        "personOffset": -0.1,
+        "minimum": 0.05,
+        "maximum": 0.8
+      }
+    },
+    "scenes": [
+      {
+        "sceneId": "scene.soft_light",
+        "name": "Mysljus",
+        "generation": "mq2Vt8sLk0aZ1nRj4cWbXe",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 30,
+            "colorTemperature": 2400
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 20,
+            "colorTemperature": 2200
+          },
+          "lighting.floor": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2400
+          },
+          "lighting.wled_cct": {
+            "power": true,
+            "brightness": 35,
+            "colorTemperature": 2600
+          },
+          "lighting.cleverio_bar": {
+            "power": true,
+            "brightness": 25,
+            "colorTemperature": 2400
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 40
+          }
+        },
+        "effects": true,
+        "dynamic": false,
+        "govee": {
+          "lighting.window": {
+            "effect": "Lugn eld"
+          }
+        },
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.everyday_light",
+        "name": "Vardagsljus",
+        "generation": "p7HdQx3fYw9uK2mLs6tNaB",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 70,
+            "colorTemperature": 2900
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 50,
+            "colorTemperature": 2900
+          },
+          "lighting.floor": {
+            "power": true,
+            "brightness": 75,
+            "colorTemperature": 2900
+          },
+          "lighting.wled_cct": {
+            "power": true,
+            "brightness": 70,
+            "colorTemperature": 3000
+          },
+          "lighting.cleverio_bar": {
+            "power": true,
+            "brightness": 60,
+            "colorTemperature": 2900
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 60,
+            "colorTemperature": 3000
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.movie_light",
+        "name": "Filmkväll",
+        "generation": "Zr5eTq1oVb8yC4iUw7xPgD",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 12,
+            "colorTemperature": 2200
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 10,
+            "colorTemperature": 2200
+          },
+          "lighting.floor": {
+            "power": true,
+            "brightness": 15,
+            "colorTemperature": 2200
+          },
+          "lighting.wled_cct": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.cleverio_bar": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 20,
+            "rgb": [255, 120, 60]
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.focus_light",
+        "name": "Fokus",
+        "generation": "c3NkLs9wQe2rT6yHu1oPjF",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.floor": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.wled_cct": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.cleverio_bar": {
+            "power": true,
+            "brightness": 100,
+            "colorTemperature": 4000
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 70,
+            "colorTemperature": 4000
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.dynamic",
+        "name": "Dynamisk",
+        "generation": "Wg8vBn4mXc7zA1sDf5hJkL",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 60,
+            "rgb": [255, 64, 160]
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 40,
+            "rgb": [120, 80, 255]
+          },
+          "lighting.floor": {
+            "power": true,
+            "brightness": 60,
+            "rgb": [64, 120, 255]
+          },
+          "lighting.wled_cct": {
+            "power": true,
+            "brightness": 80,
+            "colorTemperature": 3000
+          },
+          "lighting.cleverio_bar": {
+            "power": true,
+            "brightness": 80,
+            "rgb": [143, 240, 196]
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 50,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": true,
+        "dynamic": true,
+        "govee": {},
+        "deletable": false
+      },
+      {
+        "sceneId": "scene.reading",
+        "name": "Läsa",
+        "generation": "Ye2uIo6pAs9dFg3hJk7lQw",
+        "lighting": {
+          "lighting.ceiling": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.desk": {
+            "power": true,
+            "brightness": 45,
+            "colorTemperature": 3200
+          },
+          "lighting.bed": {
+            "power": true,
+            "brightness": 80,
+            "colorTemperature": 3000
+          },
+          "lighting.floor": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.wled_cct": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.cleverio_bar": {
+            "power": false,
+            "brightness": 0,
+            "colorTemperature": 2700
+          },
+          "lighting.window": {
+            "power": true,
+            "brightness": 45,
+            "colorTemperature": 2700
+          }
+        },
+        "effects": false,
+        "dynamic": false,
+        "govee": {},
+        "deletable": true
+      }
+    ],
+    "sceneLights": [
+      {
+        "id": "lighting.ceiling",
+        "name": "Ceiling",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.desk",
+        "name": "Desk",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.bed",
+        "name": "Bed",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.floor",
+        "name": "Floor",
+        "brightness": true,
+        "rgb": false,
+        "colorTemperature": {
+          "min": 2200,
+          "max": 4000
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.wled_cct",
+        "name": "Wled Cct",
+        "brightness": true,
+        "rgb": false,
+        "colorTemperature": {
+          "min": 2700,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.cleverio_bar",
+        "name": "Cleverio Bar",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2700,
+          "max": 6500
+        },
+        "goveeEffects": false,
+        "effects": [],
+        "zones": false
+      },
+      {
+        "id": "lighting.window",
+        "name": "Window",
+        "brightness": true,
+        "rgb": true,
+        "colorTemperature": {
+          "min": 2000,
+          "max": 9000
+        },
+        "goveeEffects": true,
+        "effects": [
+          "Snöfall",
+          "Glittrande stjärnor",
+          "Lugn eld",
+          "Norrsken",
+          "Vintergran",
+          "Polkagris"
+        ],
+        "zones": false
+      }
+    ],
+    "window": {
+      "target": "lighting.window",
+      "generation": "6f1e0c52-3b7a-4d19-9a40-demo0window1",
+      "editable": true,
+      "settings": {
+        "presenceMode": "home",
+        "brightness": 55,
+        "maxSunElevation": 6,
+        "twilight": {
+          "brightness": 85
+        },
+        "quiet": {
+          "from": "23:30"
+        },
+        "season": {
+          "enabled": true,
+          "from": "11-25",
+          "to": "01-10",
+          "effects": ["Snöfall", "Glittrande stjärnor", "Lugn eld"],
+          "intervalSeconds": 900,
+          "brightness": 60,
+          "twilight": {
+            "brightness": 90
+          },
+          "switches": [
+            {
+              "id": "switch.christmas_tree",
+              "mode": "times",
+              "on": "16:00",
+              "off": "22:30"
+            },
+            {
+              "id": "switch.window_candles",
+              "mode": "window",
+              "on": null,
+              "off": null
+            }
+          ]
+        }
+      },
+      "defaults": {
+        "presenceMode": "always",
+        "brightness": 50,
+        "maxSunElevation": 6,
+        "twilight": {
+          "brightness": 85
+        },
+        "quiet": {
+          "from": "23:30"
+        },
+        "season": {
+          "enabled": true,
+          "from": "11-25",
+          "to": "01-10",
+          "effects": ["Snöfall", "Lugn eld", "Vintergran"],
+          "intervalSeconds": 600,
+          "brightness": 60,
+          "twilight": {
+            "brightness": 90
+          },
+          "switches": [
+            {
+              "id": "switch.christmas_tree",
+              "mode": "window",
+              "on": null,
+              "off": null
+            },
+            {
+              "id": "switch.window_candles",
+              "mode": "window",
+              "on": null,
+              "off": null
+            }
+          ]
+        }
+      },
+      "customized": true,
+      "effectsAvailable": [
+        "Snöfall",
+        "Glittrande stjärnor",
+        "Lugn eld",
+        "Norrsken",
+        "Vintergran",
+        "Polkagris"
+      ],
+      "quietResumeElevation": -4,
+      "status": {
+        "lit": true,
+        "reason": "season",
+        "text": "Tänt med säsongens loop",
+        "brightness": 60,
+        "seasonLoop": true,
+        "sunElevation": -14.2,
+        "nextChangeAt": 1794868200000
+      }
+    }
+  },
+  "printer": {
+    "name": "Skrivaren",
+    "status": "finished",
+    "stage": null,
+    "progress": 100,
+    "remainingMinutes": 0,
+    "endsAt": null,
+    "layer": 280,
+    "totalLayers": 280,
+    "task": "Kabelhållare",
+    "nozzle": {
+      "current": 38,
+      "target": 0
+    },
+    "bed": {
+      "current": 31,
+      "target": 0
+    },
+    "statusSince": 1794846603000,
+    "light": false,
+    "observedAt": 1794853743000
+  },
+  "hubs": [
+    {
+      "id": "bed",
+      "role": "bed",
+      "state": "live",
+      "message": "Den här Hubben hämtar rumsstatus från Lugn."
+    },
+    {
+      "id": "desk",
+      "role": "desk",
+      "state": "yielding",
+      "message": "Annan casting har företräde; Lugn inväntar att Hubben blir ledig."
+    }
+  ],
+  "switches": [
+    {
+      "id": "switch.christmas_tree",
+      "name": "Granen",
+      "on": true,
+      "availability": "available",
+      "observedAt": 1794853203000,
+      "schedule": "times",
+      "scheduleActive": true
+    },
+    {
+      "id": "switch.desk_fan",
+      "name": "Fläkt",
+      "on": null,
+      "availability": "unavailable",
+      "observedAt": null,
+      "schedule": "none",
+      "scheduleActive": false
+    },
+    {
+      "id": "switch.window_candles",
+      "name": "Ljusstakar",
+      "on": true,
+      "availability": "available",
+      "observedAt": 1794852903000,
+      "schedule": "window",
+      "scheduleActive": true
+    }
+  ],
+  "wake": {
+    "generation": "5b0f6c2e-8f1a-4c3d-9e2b-7a6d5c4b3a21",
+    "next": {
+      "date": "2026-11-17",
+      "time": "06:45",
+      "wakeAt": 1794894300000,
+      "startAt": 1794892800000,
+      "source": "scheduled",
+      "mode": "auto",
+      "music": true,
+      "skipped": false
+    },
+    "afterSkip": null,
+    "skipDates": [],
+    "settings": {
+      "schedule": {
+        "enabled": true,
+        "days": ["06:45", "06:45", "06:45", "06:45", "07:15", null, "09:30"]
+      },
+      "mode": "auto",
+      "light": {
+        "targets": null,
+        "brightness": 60,
+        "colorTemperature": 2700,
+        "sunriseMinutes": 25,
+        "timing": "reach"
+      },
+      "music": {
+        "enabled": true,
+        "at": "wake",
+        "offsetMinutes": 5,
+        "volume": 0.18
+      },
+      "rules": {
+        "requireOccupied": true,
+        "graceMinutes": 10
+      },
+      "night": {
+        "fadeMinutes": 15
+      }
+    },
+    "defaultTargets": ["lighting.bed", "lighting.desk"],
+    "musicAvailable": true,
+    "lastWake": {
+      "startedAt": 1794807003000,
+      "status": "completed",
+      "reason": null
+    }
+  }
+}
