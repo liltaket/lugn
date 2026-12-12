@@ -177,13 +177,26 @@ and four tabs: **Hem**, **Ljus**, **Musik** and **Rutiner**.
   the app or the chooser never sends a scene; a tap sends one only when it
   differs. The line under it explains the real state: a command in flight,
   lamps changed by hand ("Återställ scen" puts the scene back), Dynamisk's
-  computer context, or the server's last `why`. The animated ribbon on the
-  right (`Features/Home/Ribbon.swift` and `Ribbon.metal`) takes its palette and
-  pace from the scene, the lamps' colours, the cover and the volume. It stops
-  with Reduce Motion, Low Power Mode, in the background and off screen. Below:
+  computer context, or the server's last `why`. The face on Hem and Ljus
+  uses the reported lights for its power action. Tap to turn everything off
+  or return to Dynamisk (another configured scene if Dynamisk is absent).
+  It reapplies the current scene if necessary to clear manual changes.
+  Hold for Godnatt, choose a time and confirm a sunrise, the God morgon
+  button or skipping the morning wake. Dismissal leaves the schedule alone.
+  An active night or a ready morning opens the routine controls.
+  Below:
   one row per lamp (the disc switches it, the name opens its page with
   brightness, colour, temperature and the **Enhet** section), the next
   routine with the wake skip, and the printer when it runs.
+- **Följ takten:** the face changes expression and colour with lighting,
+  computer activity, playback, cover, volume and bedtime. During music,
+  tapping Följ takten requests microphone access for that session. A local
+  onset detector weights low frequencies and pulses on transients in the
+  room. This can pick up other sounds and needs audible music. No audio
+  is saved or transmitted. Stop with Stäng av mikrofon. Pausing playback,
+  leaving the face, opening another page, losing the live connection or
+  leaving the foreground ends the session. Reduce Motion and Low Power Mode
+  disable motion and listening. There is no microphone access on launch.
 - **Ljus:** all scenes, reapply, the computer context as reported, and routes
   to the scene editor and the window light.
 - **Musik:** the full player (cover, seek, queue, volume, playlists, place).

@@ -1,8 +1,9 @@
+import AVFoundation
 import LugnDesign
 import LugnKit
 import SwiftUI
 
-/// Hem: the current scene (tap to choose another), the ribbon that moves
+/// Hem: the current scene (tap to choose another), the face that moves
 /// with it, every lamp as a row, and what runs next. Opening the tab never
 /// sends anything: the scene changes only on a tap.
 struct HomeTab: View {
@@ -37,54 +38,110 @@ struct HomeTab: View {
 
 // MARK: Scene
 
-/// The scene's name, large, with a chevron: tap for every scene. Under it
-/// why the room looks as it does. The ribbon flows to the right.
+extension EnvironmentValues {
+    @Entry var roomCovered = false
+}
+
+/// The scene name opens the chooser. The face is a separate power control.
 struct SceneHero: View {
     @Environment(RoomStore.self) private var store
     @Environment(\.openSheet) private var openSheet
+    @Environment(\.roomCovered) private var covered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var beat = RoomBeat()
     let room: StateView
 
     var body: some View {
         let name = HomeHero.title(room, store: store)
-        Button { openSheet(.sceneChooser) } label: {
-            ZStack(alignment: .leading) {
-                RibbonView(mood: RibbonMood.from(room, store: store))
-                    .containerRelativeFrame(.horizontal) { width, _ in width * 0.35 }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, 10)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .center, spacing: 9) {
-                        Text(verbatim: name)
-                            .lugnStyle(LugnTextStyle.voice(name.count > 9 ? 36 : 44, line: name.count > 9 ? 40 : 49, tracking: name.count > 9 ? -2.0 : -2.46, relativeTo: .largeTitle, maxScale: 1.3))
-                            .foregroundStyle(LugnColor.ink)
+        let mood = RibbonMood.from(room, store: store)
+        let animate = visible && !covered && !lowPower && !reduceMotion
+        let live = scenePhase == .active
+        let canListen = animate && mood.pulse > 0 && store.connection == .live
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { openSheet(.sceneChooser) } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 9) {
+                            Text(verbatim: name)
+                                .lugnStyle(LugnTextStyle.voice(name.count > 9 ? 36 : 44, line: name.count > 9 ? 40 : 49, tracking: name.count > 9 ? -2.0 : -2.46, relativeTo: .largeTitle, maxScale: 1.3))
+                                .foregroundStyle(LugnColor.ink)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.7)
+                                .contentTransition(.opacity)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(LugnColor.ink)
+                        }
+                        SceneHero.why(room, store: store)
+                            .lugnStyle(LugnTextStyle.ui(16, line: 20, tracking: -0.1, relativeTo: .callout))
+                            .foregroundStyle(SceneHero.whyFailed(store) ? LugnColor.bad : LugnColor.ink2)
                             .lineLimit(2)
-                            .minimumScaleFactor(0.7)
                             .contentTransition(.opacity)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(LugnColor.ink)
                     }
-                    SceneHero.why(room, store: store)
-                        .lugnStyle(LugnTextStyle.ui(16, line: 20, tracking: -0.1, relativeTo: .callout))
-                        .foregroundStyle(SceneHero.whyFailed(store) ? LugnColor.bad : LugnColor.ink2)
-                        .lineLimit(2)
-                        .contentTransition(.opacity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
                 }
-                .padding(.trailing, 112)
+                .buttonStyle(PressDownButtonStyle(scale: 0.985))
+                .accessibilityLabel(Text("Byt ljusscen. Vald scen är \(name)"))
+                .accessibilityValue(SceneHero.why(room, store: store))
+                .accessibilityIdentifier("scene-hero")
+                if mood.pulse > 0 && !lowPower && !reduceMotion {
+                    Button { beat.toggle() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: beat.listening ? "waveform" : "mic")
+                                .symbolEffect(.variableColor.iterative, isActive: beat.listening)
+                            beat.listening ? Text("Stäng av mikrofon") : Text("Följ takten")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LugnColor.lilac)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(PressDownButtonStyle())
+                    .disabled(!canListen)
+                }
             }
-            .frame(minHeight: 130)
-            .padding(.horizontal, ShellMetrics.gutter)
-            .contentShape(.rect)
+            RoomFace(room: room, mood: mood, running: animate && live, beat: beat)
+                .containerRelativeFrame(.horizontal) { width, _ in min(160, width * 0.35) }
+                .onScrollVisibilityChange(threshold: 0.6) { visible = $0 }
         }
-        .buttonStyle(PressDownButtonStyle(scale: 0.985))
-        .animation(.easeInOut(duration: 0.3), value: store.intendedScene)
-        .accessibilityLabel(Text("Byt ljusscen. Vald scen är \(name)"))
-        .accessibilityValue(SceneHero.why(room, store: store))
-        .accessibilityIdentifier("scene-hero")
+        .frame(minHeight: 130)
+        .padding(.horizontal, ShellMetrics.gutter)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: store.intendedScene)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in beat.stop() }
+        .onDisappear { beat.stop() }
+        .onChange(of: canListen) { if !canListen { beat.stop() } }
+        .onChange(of: scenePhase) {
+            if live && canListen { beat.startIfPermitted() }
+            else if beat.listening || scenePhase == .background { beat.stop() }
+        }
+        .task(id: beat.requested) {
+            guard beat.requested else { return }
+            await beat.requestPermission()
+            if !Task.isCancelled && scenePhase == .active && canListen { beat.startIfPermitted() }
+        }
+        .alert(Text("Kunde inte starta mikrofonen"), isPresented: $beat.failed) {
+            Button("OK") {}
+        } message: {
+            Text("Kontrollera att Lugn har tillgång till mikrofonen i Inställningar och försök igen.")
+        }
+    }
+
+    static func heroCommand(_ store: RoomStore) -> PendingCommand? {
+        [store.pending(.scene), store.pending(.bedtime)]
+            .compactMap { $0 }
+            .filter { $0.phase != .confirmed && $0.phase != .failed(.superseded) }
+            .max { $0.issuedAt < $1.issuedAt }
     }
 
     static func whyFailed(_ store: RoomStore) -> Bool {
-        if let pending = store.pending(.scene), case let .failed(failure) = pending.phase, failure != .superseded { return true }
+        if case .failed = heroCommand(store)?.phase { return true }
         return false
     }
 
@@ -93,8 +150,10 @@ struct SceneHero: View {
     /// lamps that are lit. Server text is shown as written.
     @MainActor
     static func why(_ room: StateView, store: RoomStore) -> Text {
-        if let pending = store.pending(.scene), pending.phase != .confirmed {
-            if case .failed(.superseded) = pending.phase {} else { return Copy.phase(pending) }
+        if let pending = heroCommand(store) { return Copy.phase(pending) }
+        if Bedtime.isRunning(room) { return Text("Godnatt · Ljuset tonas ned") }
+        if let night = room.routines?.bedtime, night.ready != nil && night.morningAvailable {
+            return Text("God morgon är redo")
         }
         let lights = room.lighting.lights.filter { $0.availability != .unavailable }
         let lit = lights.filter { Intended.isOn($0, store: store) }.count

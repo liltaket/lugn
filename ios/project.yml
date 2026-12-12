@@ -57,11 +57,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(LUGN_BUNDLE_ID)
         PRODUCT_NAME: Lugn
         # Hand-written plist (same for Debug and Release): NSAllowsLocalNetworking,
-        # Local Network and camera usage strings, the lugn:// URL scheme.
+        # Local Network, camera and microphone usage strings, the lugn:// URL scheme.
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Lugn.entitlements
         MARKETING_VERSION: 0.1.0
-        CURRENT_PROJECT_VERSION: 1
+        CURRENT_PROJECT_VERSION: 2
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         STRING_CATALOG_GENERATE_SYMBOLS: NO
 

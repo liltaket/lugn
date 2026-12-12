@@ -12,13 +12,15 @@ struct RibbonMood: Equatable {
     var scale: Double
     var twist: Double
     var palette: [RGB]
+    var sleep = 0.0
+    var cinema = 0.0
 
     /// The values the engine eases between.
     var vector: [Double] {
-        [speed, pulse, scale, twist] + palette.prefix(3).flatMap { [$0.r, $0.g, $0.b] }
+        [speed, pulse, scale, twist, sleep, cinema] + palette.prefix(3).flatMap { [$0.r, $0.g, $0.b] }
     }
 
-    static let off = RibbonMood(speed: 0.1, pulse: 0, scale: 0.8, twist: 0, palette: [RGB(0xBCBFCE), RGB(0x64697B), RGB(0x9598AD)])
+    static let off = RibbonMood(speed: 0.1, pulse: 0, scale: 0.8, twist: 0, palette: [RGB(0xBCBFCE), RGB(0x64697B), RGB(0x9598AD)], sleep: 1)
 
     /// The computer's state as Dynamisk reads it: 0 at work, 1 resting, 2
     /// full-screen video.
@@ -34,20 +36,24 @@ struct RibbonMood: Equatable {
         let lights = room.lighting.lights.filter { $0.availability != .unavailable }
         let scene = room.lighting.scene(store.intendedScene)
         let levels = lights.map { Intended.lampLevel($0, store: store) }
-        let dark = scene?.allOff == true || !levels.contains { $0 >= 0.5 }
+        let dark = !levels.contains { $0 >= 0.5 }
+        let morning = room.routines?.bedtime?.ready != nil && room.routines?.bedtime?.morningAvailable == true
+        let bedtime = Bedtime.isRunning(room)
         let dynamic = scene?.id == HomeScenes.dynamic
-        let musicScene = scene?.id == HomeScenes.music
         let context = dynamic ? Self.context(room) : 0
         let target = room.music.primary
         let playing = target.map { $0.availability == .available && Intended.isPlaying($0, store: store) } ?? false
-        let followsMusic = playing && (dynamic || musicScene)
+        let cinema = context == 2 || scene?.icon == .film
+        let followsMusic = playing && !cinema && !bedtime && !morning
         let volume = target.flatMap { Intended.volume($0, store: store) } ?? 0.3
-        let pulse = followsMusic && !dark && context != 2 ? 0.22 + 0.78 * min(max(volume, 0), 1) : 0
+        let pulse = followsMusic && !dark ? 0.5 + 0.5 * min(max(volume, 0), 1) : 0
         let level = levels.isEmpty ? 0 : levels.reduce(0, +) / Double(levels.count) / 100
-        let quiet = dark || context == 2 || scene?.icon == .film
+        let quiet = (dark || cinema || bedtime) && !morning
 
         let palette: [RGB]
-        if dark {
+        if morning {
+            palette = [RGB(0xFFAB67), RGB(0xF77985), RGB(0xFFE395)]
+        } else if dark {
             palette = RibbonMood.off.palette
         } else if followsMusic, let target {
             palette = coverPalette(Track(target, spotify: room.spotify?.target(target.id)).tint(.dark))
@@ -56,11 +62,13 @@ struct RibbonMood: Equatable {
         }
         let order = HomeScenes.ordered(room.lighting.scenes).firstIndex { $0.id == scene?.id } ?? 0
         return RibbonMood(
-            speed: quiet ? 0.1 : context == 1 ? 0.22 : pulse > 0 ? 0.49 : 0.24,
+            speed: quiet ? 0.15 : pulse > 0 ? 0.48 + 0.55 * pulse : 0.32,
             pulse: pulse,
             scale: quiet ? 0.8 : 0.9 + 0.12 * level,
             twist: Double(context) * 0.55 + Double(order) * 0.27,
-            palette: palette
+            palette: palette,
+            sleep: morning ? 0 : dark || bedtime ? 1 : context == 1 && !playing ? 0.55 : 0,
+            cinema: cinema && !dark && !morning && !bedtime ? 1 : 0
         )
     }
 
@@ -100,7 +108,7 @@ struct RibbonMood: Equatable {
 final class RibbonEngine {
     private var current: [Double] = []
     private var phase = 0.0
-    private var beat = 0.0
+    private var elapsed = 0.0
     private var last: Date?
 
     struct Frame {
@@ -109,11 +117,12 @@ final class RibbonEngine {
         var scale: Double
         var pulse: Double
         var palette: [RGB]
+        var expression: SIMD4<Float>
     }
 
     /// One frame at `date`. `running` false holds the flow still and snaps
     /// to the mood (Reduce Motion, background, Low Power Mode).
-    func frame(at date: Date, mood: RibbonMood, running: Bool) -> Frame {
+    func frame(at date: Date, mood: RibbonMood, running: Bool, hit: Date? = nil) -> Frame {
         let target = mood.vector
         if current.count != target.count { current = target }
         if running, let last {
@@ -121,34 +130,31 @@ final class RibbonEngine {
             let ease = 1 - exp(-dt * 5)
             for i in current.indices { current[i] += (target[i] - current[i]) * ease }
             phase += dt * current[0]
-            beat = (beat + dt * 1.25).truncatingRemainder(dividingBy: 1)
+            elapsed += dt
         } else if !running {
             current = target
         }
         last = running ? date : nil
-        let strength = current[1]
-        let pulse = strength * pow((1 + cos(beat * 2 * .pi)) * 0.5, 4)
-        let palette = stride(from: 4, to: current.count - 2, by: 3).map { RGB(r: current[$0], g: current[$0 + 1], b: current[$0 + 2]) }
-        return Frame(phase: phase, twist: current[3], scale: current[2], pulse: pulse, palette: palette)
+        // A short attack, then a soft release. Never invent a tempo between hits.
+        let age = hit.map { max(0, date.timeIntervalSince($0)) } ?? .infinity
+        let pulse = running ? current[1] * (1 - exp(-age * 90)) * exp(-age * 7) * 1.32 : 0
+        let blinkTime = elapsed.truncatingRemainder(dividingBy: 9.7)
+        let blink = running ? max(0, 1 - min(abs(blinkTime - 3.2), abs(blinkTime - 7.6)) / 0.105) : 0
+        let expression = SIMD4<Float>(Float(current[4]), Float(current[5]), Float(blink), Float(current[1]))
+        let palette = stride(from: 6, to: current.count - 2, by: 3).map { RGB(r: current[$0], g: current[$0 + 1], b: current[$0 + 2]) }
+        return Frame(phase: phase, twist: current[3], scale: current[2], pulse: pulse, palette: palette, expression: expression)
     }
 }
 
-/// The ring itself. Runs at up to 30 frames a second only while it is on
-/// screen, the app is in front, motion is allowed and Low Power Mode is off;
-/// otherwise it rests on one still frame.
 struct RibbonView: View {
     let mood: RibbonMood
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    let running: Bool
+    let hit: Date?
     @State private var engine = RibbonEngine()
-    @State private var visible = false
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-
-    private var running: Bool { visible && scenePhase == .active && !reduceMotion && !lowPower }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running)) { context in
-            let frame = engine.frame(at: context.date, mood: mood, running: running)
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running)) { context in
+            let frame = engine.frame(at: context.date, mood: mood, running: running, hit: hit)
             Rectangle()
                 .fill(.white)
                 .colorEffect(ShaderLibrary.lugnRibbon(
@@ -157,6 +163,7 @@ struct RibbonView: View {
                     .float(frame.twist),
                     .float(frame.scale),
                     .float(frame.pulse),
+                    .float4(frame.expression.x, frame.expression.y, frame.expression.z, frame.expression.w),
                     .color(frame.palette[0].color),
                     .color(frame.palette[1].color),
                     .color(frame.palette[2].color)
@@ -164,11 +171,6 @@ struct RibbonView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .shadow(color: RGB(0x5F60DF).color(opacity: 0.12), radius: 12, y: 10)
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

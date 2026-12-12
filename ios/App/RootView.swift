@@ -23,6 +23,7 @@ struct RootView: View {
         let _ = LaunchMetrics.markSceneStart()
         let welcome = model.needsPairing && store.snapshot == nil
         MainShell(selection: $selection)
+            .environment(\.roomCovered, presented.wrappedValue != nil)
             .environment(\.skyPhase, skyPhase)
             .environment(\.roomSky, SkyState(phase: skyPhase, light: welcome ? RoomLook.welcome : RoomLook.field(store), tall: welcome))
             // The sky (lamp pages, wake) changes six times a day: sleep until

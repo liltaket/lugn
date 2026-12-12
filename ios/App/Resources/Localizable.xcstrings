@@ -2629,6 +2629,16 @@
       },
       "extractionState" : "stale"
     },
+    "Följ takten" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Följ takten"
+          }
+        }
+      }
+    },
     "Följ telefonen" : {
       "localizations" : {
         "sv" : {
@@ -2932,6 +2942,16 @@
         }
       }
     },
+    "God morgon är redo" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "God morgon är redo"
+          }
+        }
+      }
+    },
     "God morgon-knappen" : {
       "localizations" : {
         "sv" : {
@@ -2978,6 +2998,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Godnatt släcker på"
+          }
+        }
+      }
+    },
+    "Godnatt · Ljuset tonas ned" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Godnatt · Ljuset tonas ned"
           }
         }
       }
@@ -3224,6 +3254,16 @@
         }
       }
     },
+    "Hoppa över morgonens väckning" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hoppa över morgonens väckning"
+          }
+        }
+      }
+    },
     "Hoppa över nästa" : {
       "localizations" : {
         "sv" : {
@@ -3326,12 +3366,32 @@
         }
       }
     },
+    "Håll för %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Håll för %@"
+          }
+        }
+      }
+    },
     "Håll för lampornas värden" : {
       "localizations" : {
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Håll för lampornas värden"
+          }
+        }
+      }
+    },
+    "Håll in för %@" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Håll in för %@"
           }
         }
       }
@@ -4132,6 +4192,16 @@
         }
       }
     },
+    "Kontrollera att Lugn har tillgång till mikrofonen i Inställningar och försök igen." : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontrollera att Lugn har tillgång till mikrofonen i Inställningar och försök igen."
+          }
+        }
+      }
+    },
     "Kopia av %@" : {
       "localizations" : {
         "sv" : {
@@ -4208,6 +4278,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kunde inte sparas"
+          }
+        }
+      }
+    },
+    "Kunde inte starta mikrofonen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kunde inte starta mikrofonen"
           }
         }
       }
@@ -4566,6 +4646,16 @@
         }
       },
       "extractionState" : "stale"
+    },
+    "Ljuset tonas ned tills det är släckt. Hur vill du vakna?" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ljuset tonas ned tills det är släckt. Hur vill du vakna?"
+          }
+        }
+      }
     },
     "Ljuset tänds sakta" : {
       "localizations" : {
@@ -5347,6 +5437,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Musik när något spelar"
+          }
+        }
+      }
+    },
+    "Musik på morgonen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik på morgonen"
           }
         }
       }
@@ -7212,8 +7312,7 @@
             "value" : "Släck"
           }
         }
-      },
-      "extractionState" : "stale"
+      }
     },
     "Släck %@" : {
       "localizations" : {
@@ -7959,6 +8058,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stäng"
+          }
+        }
+      }
+    },
+    "Stäng av mikrofon" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stäng av mikrofon"
           }
         }
       }
@@ -9029,6 +9138,16 @@
         }
       }
     },
+    "Visa God morgon-knappen" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa God morgon-knappen"
+          }
+        }
+      }
+    },
     "Visa God morgon-knappen %@" : {
       "localizations" : {
         "sv" : {
@@ -9228,6 +9347,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Väck mig %@ med ljus"
+          }
+        }
+      }
+    },
+    "Väck mig med ljus" : {
+      "localizations" : {
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Väck mig med ljus"
           }
         }
       }

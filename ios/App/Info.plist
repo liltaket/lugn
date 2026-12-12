@@ -73,6 +73,8 @@
 	<string>Lugn visar din sömn, aktivitet, puls och det klockan mäter i vyn Jag, och sparar dagliga sammanfattningar på din egen Lugn-server. Ingen annan får dem.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Lugn räknar steg och ser om du går eller sitter still, för vyn Jag. Uppgifterna stannar på telefonen.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>När du väljer Följ takten använder Lugn mikrofonen för att låta ansiktet dansa till musiken i rummet. Ljudet analyseras på telefonen och sparas eller skickas aldrig.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Kameran används bara för att läsa parkopplingskoden från Lugns kontrollpanel.</string>
 	<key>CFBundleURLTypes</key>
